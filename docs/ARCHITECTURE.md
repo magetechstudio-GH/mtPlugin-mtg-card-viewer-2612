@@ -103,11 +103,11 @@
 
 仓库所有者从本仓分支发往 `main` 的开放 PR 由 Mac Studio 自动检查。本机服务以 GitHub 的账号与仓库 ID 核对作者和分支来源，并在执行前重新确认 PR 的提交和仓库写权限。它检查该提交的 Node.js 22 和 Python 3.13，用独立工作目录运行 `npm run test`，向 GitHub 回写 `Mac Studio / macOS Smoke` 提交状态。同一提交已有结论时跳过。执行日志位于本机 `~/.local/share/mtg-macos-ci/logs/`。
 
-外部 PR 的 macOS 验证由所有者在 **Actions → macOS Smoke → Run workflow** 手动发起。先审查 PR，选择 `main` 上的工作流，再输入 PR 编号与已审查的完整头提交 SHA。GitHub 托管作业会比对当前提交后执行，结果在相应 Actions 运行页查看。Linux 的自动检查仍由主 CI 工作流执行。
+外部 PR 只运行 GitHub 托管的 Linux 检查，macOS 检查免跑。仓库所有者的 PR 同时运行主 CI 工作流中的 Linux 检查和 Mac Studio 上的 macOS 检查。
 
 Mac Studio 使用已在钥匙串登录的仓库所有者 CLI 配置。装好并核对 ARM64 Node.js 22 与 Python 3.13 后，用 Python 3.13 运行 `scripts/install_macos_smoke.py --node-bin <Node 22 的 bin 目录> --gh-config-dir <所有者的 gh 配置目录>`。服务随该 macOS 用户登录启动。可通过 `launchctl print gui/<UID>/com.magetechstudio.mtg-macos-smoke` 和 `~/.local/share/mtg-macos-ci/service.log` 核对状态。
 
 | 设计沿革 | macOS 作业调度 |
 | --- | --- |
 | GitHub 独立检查 | 所有 PR 自动排入 GitHub 托管 macOS 队列。 |
-| Mac Studio 检查 | 本仓所有者 PR 自动使用 Mac Studio，外部 PR 的 macOS 检查由所有者手动发起。 |
+| Mac Studio 检查 | 本仓所有者 PR 自动使用 Mac Studio，外部 PR 免跑 macOS 检查。 |
