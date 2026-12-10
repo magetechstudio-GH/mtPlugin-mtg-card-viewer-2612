@@ -35,6 +35,7 @@ summary { font-weight:650 }
 .mention .en { margin-left:6px; font-size:.8rem; font-weight:400; color:var(--cv-muted) }
 .mention .badge { flex:none }
 .badge { display:inline-block; width:fit-content; border:1px solid currentColor; border-radius:4px; font:600 .72rem/1.5 system-ui; padding:0 4px; color:var(--cv-muted) }
+.badge.unowned { color:var(--cv-muted); border:1px dashed currentColor }
 .identity { color:var(--cv-accent) }
 .owned,.genuine { color:var(--cv-green) }
 .gc { color:var(--cv-purple) }

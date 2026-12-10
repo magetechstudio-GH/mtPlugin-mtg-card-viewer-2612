@@ -120,12 +120,14 @@ async function startPanel(detail, { imageResponse, urlClass = URL, host, search 
     return nodes.get(id);
   };
   let seen;
+  const filters = [...html.matchAll(/<button data-filter="([^"]+)">([^<]+)<\/button>/g)]
+    .map(([,filter,textContent]) => ({...element('button'),dataset:{filter},textContent}));
   const modes = ['en','zh'].map(mode => ({...element('button'),dataset:{mode}}));
   const window = {__MTG_HOST__:host, addEventListener(){},matchMedia:()=>({matches:false,addEventListener(){}})};
   const context = { AbortController, Blob, URL:urlClass, URLSearchParams, window, history:{replaceState(){}},
     location:{search,href:'http://localhost/decks?deck=01&project=p',origin:'http://localhost'},
     document:{getElementById:get,documentElement:element('html'),createTextNode:text=>({...element('text'),textContent:text}),createElement:element,addEventListener(){},
-      querySelector:q=>q.startsWith('meta')?{content:metaValue}:get(q),querySelectorAll:q=>q==='[data-mode]'?modes:[]},
+      querySelector:q=>q.startsWith('meta')?{content:metaValue}:get(q),querySelectorAll:q=>({'[data-mode]':modes,'[data-filter]':filters}[q] || [])},
     IntersectionObserver:class {
       constructor(cb,opts) { seen=cb; assert.equal(opts.rootMargin,'250px'); }
       observe(n) { observed.add(n); } disconnect() { observed.clear(); }
@@ -150,8 +152,31 @@ async function startPanel(detail, { imageResponse, urlClass = URL, host, search 
   get('group').value = 'category';
   runInNewContext(script,context);
   await wait();
-  return {context,get,observed,timers,calls,signals,pending,seen,modes};
+  return {context,get,observed,timers,calls,signals,pending,seen,modes,filters};
 }
+
+test('未持有按张数统计、筛选和分组，两种卡表视图均显示槽位备注', async () => {
+  const cards = [slot('Planned','地牌',0,{qty:3,physical_status:'unowned',note:'待划拨'}),slot('Owned','神器',1)];
+  const stats = deckStats(cards);
+  assert.equal(stats.unowned_count,3);
+  assert.equal(stats.proxy_count,0);
+  assert.equal(stats.in_transit_count,0);
+  const {get,filters} = await startPanel({deck,cards,stats,tactics:[]});
+  const metric = get('numbers').children.find(row=>row.children[0].textContent === '未持有');
+  assert.equal(metric.children[1].textContent,3);
+  const button = filters.find(b=>b.dataset.filter === 'unowned');
+  assert.equal(button.textContent,'仅未持有');
+  button.onclick();
+  assert.equal(get('shown').textContent,'3 张');
+  get('group').value = 'state'; get('group').onchange();
+  for (const mode of ['text','visual']) {
+    get(mode).onclick();
+    const [group] = get('groups').children;
+    assert.equal(group.children[0].textContent,'未持有');
+    assert.match(group.querySelector('.meta').textContent,/未持有.*待划拨/);
+  }
+  assert.match(asset('decks.css'),/\.badge\.unowned\s*\{[^}]*var\(--dv-muted\)[^}]*dashed/);
+});
 
 test('实际面板脚本：文本/卡图切换、曲线筛选、增量补图、浮窗抢占和旧响应隔离', async () => {
   const cards = [slot('Forest','地牌',0,{qty:94}),slot('Front','主将',2,{role:'commander'}),
@@ -178,11 +203,14 @@ test('实际面板脚本：文本/卡图切换、曲线筛选、增量补图、�
   const details = (name, uri) => reply({card:{id,en_name:name,scryfall_uri:uri,layout:'modal_dfc',separate_images:true,has_zh_print:true,
     faces:[{name,oracle_text:'Test rule.',printed_text:'测试规则。\n地\n{T}：加{G}。',printed_type_line:'法术'},
       {name:'Back',printed_type_line:'地',oracle_text:'Back.'}]},
-    vault:{found:true,own_deck_cards:[],friend_deck_cards:[],binder_items:[],idle_proxies:[],in_transit_items:[],precon_maybe_items:[]}});
+    vault:{found:true,own_deck_cards:[{physical_status:'unowned',note:'待购',qty:1}],friend_deck_cards:[],binder_items:[],idle_proxies:[],in_transit_items:[],precon_maybe_items:[]}});
   pending[1](details('A','https://SCRYFALL.com/card/a')); await newer; pending[0](details('Front')); await opening;
   assert.equal(get('external').hidden,false);
   assert.equal(get('external').href,'https://scryfall.com/card/a');
   assert.equal(get('title').textContent,'A'); assert.equal(get('assets').children.length,6);
+  const planned = get('assets').children[0].children[1];
+  assert.match(planned.textContent,/待购/);
+  assert.equal(planned.children[0].textContent,'未持有');
   assert.equal(get('rule-text').children.at(-1).textContent,'测试规则。');
   modes[0].onclick(); assert.equal(get('rule-text').children.at(-1).textContent,'Test rule.');
   get('flip').onclick(); assert.equal(get('rule-text').children.at(-1).textContent,'Back.');

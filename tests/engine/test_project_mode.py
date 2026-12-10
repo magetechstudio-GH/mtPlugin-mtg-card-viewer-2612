@@ -118,7 +118,7 @@ class ProjectTest(unittest.TestCase):
         for key in ("db", "docs_dir"):
             config.write_text(json.dumps(dict(DEFAULT_CONFIG, **{key: "escape/outside"})))
             self.assertIn("逃出", str(self.call("sync", ok=False)["errors"]))
-        config.write_text(json.dumps(dict(DEFAULT_CONFIG, engine_min_version="4")))
+        config.write_text(json.dumps(dict(DEFAULT_CONFIG, engine_min_version="5")))
         self.assertIn("升级", str(self.call("sync", ok=False)["errors"]))
         config.write_text(json.dumps(DEFAULT_CONFIG))
         for key, value in (("schema_version", "99"), ("state_key_mode", "absolute")):
@@ -129,7 +129,7 @@ class ProjectTest(unittest.TestCase):
             self.call("backup", "list", ok=False)
             self.assertEqual(self.database.read_bytes(), before)
             with closing(db.connect(self.database)) as conn:
-                db.set_meta(conn, key, "3" if key == "schema_version" else "logical")
+                db.set_meta(conn, key, "4" if key == "schema_version" else "logical")
 
     def test_init_conflicts_and_empty_vault(self):
         for name in ("deck_lists.py", "vault", "01_x.txt", "dk_abcdef12_x.txt"):
@@ -456,7 +456,95 @@ sys.exit(cli.main(sys.argv[1:]))
         self.assertFalse(wal.exists() and wal.stat().st_size)
         self.audit()
 
-    def test_schema_v2_to_v3_migration_readonly_and_rollback(self):
+    def test_v3_migration_preserves_slot_identity_and_checks_backup_ddl(self):
+        self.call("init")
+        did = self.import_deck("--owner")["data"]["deck_id"]
+        with closing(db.connect(self.database)) as conn:
+            # A v1-origin table acquired collector_number after note via ALTER TABLE.
+            conn.execute("ALTER TABLE deck_cards RENAME TO fixture_slots")
+            conn.execute(f"CREATE TABLE deck_cards {db.DECK_CARDS_DEFINITION}".replace("'unowned', ", "").replace(
+                "    collector_number TEXT NOT NULL DEFAULT '',\n", ""))
+            conn.execute("ALTER TABLE deck_cards ADD COLUMN collector_number TEXT NOT NULL DEFAULT ''")
+            cols = ", ".join(r[1] for r in conn.execute("PRAGMA table_info(deck_cards)"))
+            conn.execute(f"INSERT INTO deck_cards(rowid, {cols}) SELECT rowid * 3, {cols} FROM fixture_slots")
+            conn.execute("DROP TABLE fixture_slots")
+            conn.execute("UPDATE deck_cards SET note='旧备注', collector_number='007'")
+            db.set_meta(conn, "schema_version", "3")
+            query = "SELECT rowid, en_name, qty, physical_status, collector_number, note FROM deck_cards ORDER BY rowid"
+            before = list(conn.execute(query))
+            conn.execute("BEGIN IMMEDIATE")
+            self.assertTrue(db.ensure_schema(conn)["v4"])
+            self.assertEqual(conn.execute("PRAGMA foreign_keys").fetchone()[0], 1)
+            self.assertFalse(db.ensure_schema(conn)["v4"])
+            self.assertEqual(list(conn.execute(query)), before)
+            conn.rollback()
+            self.assertEqual(db.assert_schema_lineage(conn), "3")
+
+        self.call("deck", "set-slot", did, "Forest", "--status", "unowned", "--dry-run")
+        with closing(db.connect(self.database)) as conn:
+            self.assertEqual(db.meta(conn, "schema_version"), "3")
+            self.assertEqual(list(conn.execute(query)), before)
+        backup_id = self.call("binder", "add", "Forest")["data"]["backup_id"]
+        folder = self.database.parent/"backups"/backup_id
+        with closing(db.connect(self.database)) as main:
+            self.assertEqual(db.assert_schema_lineage(main), "4")
+            self.assertEqual(list(main.execute(query)), before)
+            with closing(db.connect(folder/"vault.sqlite3")) as saved:
+                self.assertEqual(db.assert_schema_lineage(saved), "3")
+                db.set_meta(saved, "schema_version", "4")
+            with self.assertRaisesRegex(db.VaultError, "SCHEMA_COLLISION"):
+                cli.restore(main, folder)
+            self.assertEqual(list(main.execute(query)), before)
+
+    def test_planned_deck_import_notes_and_inventory(self):
+        self.call("init")
+        notes = self.base/"slot-notes.json"
+        args = ("--owner", "--default-source", "unowned", "--slot-notes-json", notes)
+        for invalid in ([], {"Forest": 1}, {"Front": "a", "Front // Back": "b"}, {"Absent": "x"}):
+            notes.write_text(json.dumps(invalid))
+            self.import_deck(*args, ok=False)
+        self.assertEqual(self.call("deck", "list")["data"], [])
+        notes.write_text(json.dumps({"Front": "共享", "Forest": "待划拨"}))
+        did = self.import_deck(*args)["data"]["deck_id"]
+        cards = self.call("deck", "show", did)["data"]["cards"]
+        self.assertEqual({r["physical_status"] for r in cards}, {"unowned"})
+        self.assertEqual(sum(r["qty"] for r in cards), 100)
+        self.assertEqual({r["en_name"]: r["note"] for r in cards if r["note"]},
+                         {"Front // Back": "共享", "Forest": "待划拨"})
+        binder = self.repo/"vault"/"我的牌册.md"
+        self.assertIn("、规划：", binder.read_text())
+        self.assertIn("｜100 张未持有", binder.read_text())
+        with closing(db.connect(self.database)) as conn:
+            broken = binder.read_text().replace("、规划：", "、规划：[[坏链接]]")
+            errors, _ = projections.audit_links(conn, SimpleNamespace(docs=binder.parent), {binder: broken.encode()})
+            self.assertEqual(errors, [{"code": "LEGACY_LINK", "field": "我的牌册.md.deck_heading"}])
+        self.audit()
+        self.assertFalse(self.call("card", "lookup", "Forest")["data"]["owned"])
+        self.call("deck", "set-slot", did, "Forest", "--status", "genuine", "--source", "new")
+        self.assertIn("、在用：", binder.read_text())
+        self.assertIn("｜3 张未持有", binder.read_text())
+        self.call("deck", "set-slot", did, "Forest", "--status", "unowned")
+        self.call("deck", "set-slot", did, "Front", "--status", "unowned", "--note", "  待购  ")
+        self.call("transit", "add", "Front", "--deck-id", did, "--notes", "订单备注")
+        lookup = self.call("card", "lookup", "Front")["data"]
+        self.assertEqual(lookup["deck_cards"][0]["note"], "待购")
+        self.assertEqual(lookup["in_transit_items"][0]["note"], "订单备注")
+        self.call("transit", "cancel", "Front", "--source", "unowned")
+        swap = ("deck", "swap", did, "--out", "Sol Ring", "--in-spec",
+                json.dumps([{"name": "Planned Artifact", "source": "unowned", "category": "神器"}]))
+        self.assertIn("不能流向", str(self.call(*swap, "--out-dest", "binder", ok=False)["errors"]))
+        self.call(*swap)
+        self.call("deck", "meta", did, "--friend", "测试牌友", "--release-to", "binder")
+        forest = self.call("card", "lookup", "Forest")["data"]
+        self.assertEqual(forest["binder_items"][0]["qty"], 97)
+        self.assertEqual(forest["deck_cards"][0]["note"], "待划拨")
+        with closing(db.connect(self.database)) as conn:
+            self.assertEqual([tuple(r) for r in conn.execute("SELECT en_name, qty FROM binder_items")], [("Forest", 97)])
+            self.assertEqual(conn.execute("SELECT count(*) FROM idle_proxies").fetchone()[0], 0)
+            self.assertEqual([r[0] for r in conn.execute("SELECT status FROM in_transit_items")], ["cancelled"])
+        self.audit()
+
+    def test_schema_v2_to_v4_migration_readonly_and_rollback(self):
         self.call("init")
         did = self.import_deck("--owner", "--title", "测试 (森)")["data"]["deck_id"]
         # Simulate a legacy schema v2 database on disk with the old column name and bootstrapped_at
@@ -478,12 +566,12 @@ sys.exit(cli.main(sys.argv[1:]))
         self.audit()
         self.assertEqual(self.database.read_bytes(), disk_before)
 
-        # First write command upgrades disk DB to v3 with zero phantom deck updates in audit_log
+        # First write command upgrades disk DB to v4 with zero phantom deck updates in audit_log
         write_res = self.call("binder", "add", "Forest", "--qty", "1")
         tx_id = write_res["tx_id"]
         backup_id = write_res["data"]["backup_id"]
         with closing(db.connect(self.database)) as conn:
-            self.assertEqual(db.meta(conn, "schema_version"), "3")
+            self.assertEqual(db.meta(conn, "schema_version"), "4")
             self.assertTrue(db.meta(conn, "initialized_at"))
             cols = {r["name"] for r in db.rows(conn, "PRAGMA table_info(decks)")}
             self.assertIn("note_filename", cols)
@@ -491,10 +579,10 @@ sys.exit(cli.main(sys.argv[1:]))
             deck_logs = db.rows(conn, "SELECT * FROM audit_log WHERE tx_id=? AND entity_type='decks'", (tx_id,))
             self.assertEqual(deck_logs, [])
 
-        # Rollback to the pre-upgrade v2 backup must map legacy column and re-ensure schema v3
+        # Rollback to the pre-upgrade v2 backup must map legacy column and re-ensure schema v4
         self.call("rollback", backup_id, "--sync")
         with closing(db.connect(self.database)) as conn:
-            self.assertEqual(db.meta(conn, "schema_version"), "3")
+            self.assertEqual(db.meta(conn, "schema_version"), "4")
             self.assertEqual(db.rows(conn, "SELECT note_filename FROM decks")[0]["note_filename"], f"{did}_测试 (森).md")
         self.assertFalse(self.call("inventory", "search", "--scope", "binder")["data"])
         self.audit()
@@ -645,7 +733,7 @@ sys.exit(cli.main(sys.argv[1:]))
             backup.execute("ALTER TABLE deck_cards ADD COLUMN edition TEXT")
             count = backup.execute("UPDATE deck_cards SET edition='archived'").rowcount
             self.assertGreater(count, 0)
-            for version in ("1", "2", "3"):
+            for version in ("1", "2", "3", "4"):
                 with self.subTest(version=version):
                     db.set_meta(backup, "schema_version", version)
                     with self.assertRaises(db.VaultError) as error:
@@ -671,6 +759,7 @@ sys.exit(cli.main(sys.argv[1:]))
     def test_v3_missing_column_in_sync_state_is_rejected(self):
         with closing(cli.db.connect(":memory:")) as conn:
             cli.db.initialize(conn)
+            db.set_meta(conn, "schema_version", "3")
             conn.execute("ALTER TABLE sync_state DROP COLUMN tx_id")
             with self.assertRaises(cli.db.VaultError) as error:
                 cli.db.assert_schema_lineage(conn)
@@ -684,6 +773,7 @@ sys.exit(cli.main(sys.argv[1:]))
 
         # Authentic v3 with sqlite_sequence and sqlite_stat1 must remain valid.
         with closing(db.connect(self.database)) as conn:
+            db.set_meta(conn, "schema_version", "3")
             conn.execute("ANALYZE")
             conn.execute("PRAGMA journal_mode=DELETE")
         self.assertEqual(self.call("status")["data"]["decks"], 1)

@@ -62,6 +62,8 @@ def english(cards):
 
 
 def status_text(s, label, binder):
+    if s == "unowned":
+        return f"规划：{label}（未持有）" if binder else "未持有"
     if s == "proxy":
         return f"**在用：{label}（代牌）**"
     if s == "in_transit":
@@ -273,13 +275,19 @@ def render(conn, paths, tactics=None, target="all"):
         gc = total(lambda r: r["is_game_changer"])
         proxies = total(lambda r: r["physical_status"] == "proxy")
         orders = total(lambda r: r["physical_status"] == "in_transit")
+        unowned = total(lambda r: r["physical_status"] == "unowned")
+        count = total(lambda r: True)
+        heading = "规划" if unowned and unowned == count else "在用"
         summaries.append(f"{d['binder_short_label']} {proxies} 张代牌、{orders} 张在途")
         summary = f"{gc} GC｜{proxies} 张代牌｜{orders} 张在途"
+        if unowned:
+            summaries[-1] += f"、{unowned} 张未持有"
+            summary += f"｜{unowned} 张未持有"
         if d["deck_layout_mode"] == "garnet_saga":
             sagas = total(lambda r: r["is_saga"])
             enchant = total(lambda r: r["is_enchantment"] or r["is_saga"] or r["note_section_label"] == "结界")
             summary = f"{sagas} 传记 / {enchant} 结界 / "+summary
-        body.extend([f"## {number(i)}、在用：{note_link(paths, d['note_filename'], d['title'])}（共 {total(lambda r: True)} 张｜{summary}）",
+        body.extend([f"## {number(i)}、{heading}：{note_link(paths, d['note_filename'], d['title'])}（共 {count} 张｜{summary}）",
                      "牌册备注（保留记录时的状态）" if d["binder_intro_note"] else "", d["binder_intro_note"], *deck_groups(d, cards, True)])
     raw = meta(conn, "binder_yaml")
     title = frontmatter("---\n"+raw+"\n---")[1]["title"]
@@ -445,7 +453,7 @@ def audit_links(conn, paths, outputs):
             examine(fields.get("source_repo_file", ""), path.name + ".source_repo_file", errors)
         elif path.name == "我的牌册.md":
             for heading, _ in sections(text, 2):
-                if "、在用：" in heading:
+                if "、在用：" in heading or "、规划：" in heading:
                     examine(heading, path.name + ".deck_heading", errors)
         elif path.name == "套牌总览.md":
             for heading, body in sections(text, 2):

@@ -55,9 +55,9 @@ def safe_stem(text, fallback="deck", max_len=60):
 
 
 CONFIG_NAME = ".mtg-vault.json"
-ENGINE_VERSION = 3
+ENGINE_VERSION = 4
 DEFAULT_CONFIG = {"schema": "mtg-vault.config.v1", "mode": "project",
-                  "engine_min_version": "3", "db": ".mtg-vault/vault.sqlite3",
+                  "engine_min_version": "4", "db": ".mtg-vault/vault.sqlite3",
                   "docs_dir": "vault", "markdown_style": "standard"}
 
 

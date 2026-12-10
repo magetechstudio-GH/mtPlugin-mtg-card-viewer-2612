@@ -21,6 +21,7 @@ function hint(row, decks) {
     case 'precon_maybe_items': return 'precon_maybe';
     case 'in_transit_items': return row.status === 'ordered' ? 'proxy_or_transit' : 'none';
     case 'deck_cards': {
+      if (row.physical_status === 'unowned') return 'none';
       const owner = decks.get(row.deck_id)?.is_owner_deck;
       if (owner === 0) return 'friend_deck_only';
       if (owner !== 1) return 'none';

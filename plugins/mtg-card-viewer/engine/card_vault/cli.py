@@ -100,9 +100,10 @@ def parser():
     arg("deck swap", "--in-spec")
     arg("deck swap", "--source", default="binder")
     arg("deck swap", "--out-dest", choices=["binder", "idle_proxy", "remove"])
-    arg("deck set-slot", "--status", required=True, choices=["genuine", "proxy", "in_transit"])
-    arg("deck set-slot", "--source", choices=["new", "binder", "proxy_new", "idle_proxy", "in_transit"])
-    arg("transit cancel", "--source", choices=["new", "binder", "proxy_new", "idle_proxy"])
+    arg("deck set-slot", "--status", required=True, choices=["genuine", "proxy", "in_transit", "unowned"])
+    arg("deck set-slot", "--source", choices=ops.IMPORT_SOURCES)
+    arg("deck set-slot", "--note", dest="slot_note")
+    arg("transit cancel", "--source", choices=["new", "binder", "proxy_new", "idle_proxy", "unowned"])
     for flag in ("--consume-binder", "--return-proxy"):
         arg("deck set-slot", flag, action="store_true")
     arg("deck import", "inputs", nargs="*")
@@ -115,6 +116,7 @@ def parser():
         authors.add_argument("--friend")
     arg("deck import", "--commander", action="append", default=[])
     arg("deck import|deck meta|deck copy", "--default-source", choices=ops.IMPORT_SOURCES)
+    arg("deck import", "--slot-notes-json", type=Path)
     arg("deck import|deck meta|deck copy", "--source-json", type=Path)
     arg("deck import", "--metadata-json", type=Path)
     arg("deck import", "--fetch-scryfall", action="store_true")
@@ -239,8 +241,8 @@ def restore(conn, folder):
         raise ValueError("不能回滚到初始化前的空快照")
     columns = {}
     for table in db.TABLE_KEYS:
-        if version == db.SCHEMA_VERSION:
-            # Both schemas match the same v3 column sets. Select by name so
+        if version in ("3", db.SCHEMA_VERSION):
+            # Both schemas match the same column sets. Select by name so
             # migrated databases can have a different physical column order.
             src = dst = sorted(db.V3_TABLE_COLUMNS[table])
         else:
@@ -363,7 +365,7 @@ def run(a):
             elif not p.db.exists():
                 conn = db.connect(":memory:")
             else:
-                conn = read_connection(p, tmp, writable_copy=a.dry_run and cmd not in READ)
+                conn = read_connection(p, tmp, writable_copy=a.dry_run and cmd not in READ and not checking)
             with closing(conn):
                 if not db.one(conn, "SELECT name FROM sqlite_master WHERE type='table' AND name='meta'"):
                     if cmd != "init":

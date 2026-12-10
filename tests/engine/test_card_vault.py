@@ -851,16 +851,22 @@ class VaultTest(unittest.TestCase):
         self.call("catalog", "sync-colors", ok=False)
         self.call("catalog", "sync-colors", "--from-json", str(saved), "--from-scryfall", ok=False)
 
-    def test_color_sync_upgrades_v1_schema_to_v3(self):
+    def test_color_sync_upgrades_v1_schema_to_v4(self):
         with closing(connect(self.db)) as conn:
             conn.execute("ALTER TABLE binder_items DROP COLUMN collector_number")
-            conn.execute("ALTER TABLE deck_cards DROP COLUMN collector_number")
+            conn.execute("ALTER TABLE deck_cards RENAME TO slots_before")
+            legacy_ddl = f"CREATE TABLE deck_cards {cli.db.DECK_CARDS_DEFINITION}".replace("'unowned', ", "").replace(
+                "    collector_number TEXT NOT NULL DEFAULT '',\n", "")
+            conn.execute(legacy_ddl)
+            cols = ", ".join(row[1] for row in conn.execute("PRAGMA table_info(deck_cards)"))
+            conn.execute(f"INSERT INTO deck_cards(rowid, {cols}) SELECT rowid, {cols} FROM slots_before")
+            conn.execute("DROP TABLE slots_before")
             conn.execute("UPDATE meta SET value='1' WHERE key='schema_version'")
         path = self.root/"colors.json"
         write(path, json.dumps({"Beta": ["G"]}))
         self.call("catalog", "sync-colors", "--from-json", str(path), "--agent", "test-agent", "--reason", "旧库回填")
         with closing(connect(self.db)) as conn:
-            self.assertEqual(conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0], "3")
+            self.assertEqual(conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0], "4")
         self.assertEqual(self.lookup("Beta")["card"]["color_identity"], "G")
         self.assertEqual(self.call("audit", "--check-projections")["errors"], [])
 

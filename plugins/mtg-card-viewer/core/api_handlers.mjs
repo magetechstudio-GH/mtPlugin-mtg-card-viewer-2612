@@ -18,7 +18,7 @@ export function parseManaValue(cost, isLand = false) {
 
 export function deckStats(cards) {
   const stats = { total_cards: 0, unique_cards: new Set(cards.map(c => c.en_name)).size,
-    true_land_count: 0, mdfc_land_count: 0, gc_count: 0, proxy_count: 0, in_transit_count: 0,
+    true_land_count: 0, mdfc_land_count: 0, gc_count: 0, proxy_count: 0, in_transit_count: 0, unowned_count: 0,
     mana_curve: Object.fromEntries(['0','1','2','3','4','5','6','7+'].map(key => [key, 0])) };
   for (const c of cards) {
     stats.total_cards += c.qty;
@@ -28,6 +28,7 @@ export function deckStats(cards) {
       stats.mana_curve[c.cmc >= 7 ? '7+' : Math.floor(c.cmc)] += c.qty;
     }
     if (c.is_game_changer) stats.gc_count++;
+    if (c.physical_status === 'unowned') stats.unowned_count += c.qty;
     if (c.physical_status === 'proxy') stats.proxy_count += c.qty;
     if (c.physical_status === 'in_transit') stats.in_transit_count += c.qty;
   }

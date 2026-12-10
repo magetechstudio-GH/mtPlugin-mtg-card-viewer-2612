@@ -29,6 +29,7 @@
 | Rev 2 | 自动生成不可变短 ID，独立卡表面板按 ID 定位，跨归属变更逐槽结算。 |
 | 宿主接入 | 嵌入面板可使用宿主查询服务，并将当前套牌交给浏览器打开。 |
 | Rev 2 修订 | MCP 将一位数字补齐到两位，将字母转为小写，再按规范 ID 去重、生成链接并聚焦套牌。 |
+| Schema v4 | 本人套牌可按张数统计、筛选未持有牌，并在卡表和查询面板显示槽位备注。 |
 
 本人套牌取得在途牌时，按订单 ID 顺序认领同牌名、未绑定的有效订单。部分认领保留原单余量，已绑定同套牌的订单合并数量，只有缺口增加全库在途总量。
 
@@ -42,8 +43,8 @@
 
 在用户确认的项目根目录执行 `init` 后，引擎管理以下文件：
 
-- `.mtg-vault.json`：项目配置（`schema: "mtg-vault.config.v1"`, `mode: "project"`, `engine_min_version: "3"`）。
-- `.mtg-vault/vault.sqlite3`：权威 SQLite 数据库（Schema v3，`decks.note_filename`）。读取和回滚逐表核对 v3 的全部列名，回滚在删除当前数据前完成核对。旧版备份允许已知旧列名与缺列默认值。
+- `.mtg-vault.json`：项目配置（`schema: "mtg-vault.config.v1"`, `mode: "project"`, `engine_min_version: "4"`）。
+- `.mtg-vault/vault.sqlite3`：权威 SQLite 数据库（Schema v4）。读取和回滚逐表核对 v3/v4 的全部列名，并校验 v4 槽位表支持 `unowned`，回滚在删除当前数据前完成核对。旧版备份允许已知旧列名与缺列默认值。
 - `.mtg-vault/backups/`：本机写前快照目录（最多保留最近 50 份，建议 `.gitignore`，仅承担本机撤销 `rollback`）。
 - `vault/我的牌册.md`、`vault/套牌总览.md`、`vault/套牌/*.md`：标准 Markdown 只读投影。
 - `dk_<8hex>_*.txt`、历史 `NN_*.txt` 与 `deck_lists.py`（`DECK_REGISTRY`）：面向套牌文本交换与可选 Commander Spellbook 战术同步的机器生成牌表及登记表。
@@ -53,9 +54,10 @@
 - **跨机器与完整灾备**：将 `.mtg-vault.json`、`.mtg-vault/vault.sqlite3`、`vault/` 与套牌 `.txt` 提交进项目的 Git 仓库（写入前先 `git pull`，提交前确认 `checkpoint` 清理 `-wal`）。
 - **本机误操作撤销**：使用 `backup list` 与 `rollback <backup_id> --sync` 从 `.mtg-vault/backups/` 还原。
 
-## Schema 演进与兼容性（v3）
+## Schema 演进与兼容性（v4）
 
-- `SCHEMA_VERSION = "3"`、`ENGINE_VERSION = 3`：将历史表列升级为 `decks.note_filename`，并记录 `initialized_at`。
+- v3 将历史表列升级为 `decks.note_filename`，并记录 `initialized_at`。
+- v4 保持外键开启，以显式列名和原 `rowid` 重建槽位表。`unowned` 表示本人套牌中尚未购入或划拨的张数。导入可用 `--default-source unowned` 与 `--slot-notes-json`，之后用 `deck set-slot --note` 更新备注。移除规划槽位不会增加库存。
 - 写命令在 `BEGIN IMMEDIATE` 事务内、对旧库先完成 `before` 快照与预写备份后幂等执行 `ensure_schema()`，并在 `restore()` 还原旧版备份时通过 `LEGACY_COLUMN_ALIASES` 自动做列名映射且重跑 `ensure_schema()`。
-- 只读命令遇到未升级的 v1/v2 库时自动在内存副本完成迁移，不触碰磁盘。
+- 只读命令遇到未升级的 v1/v2/v3 库时自动在内存副本完成迁移，不触碰磁盘。
 - 历史 `deck_layout_mode` 枚举值保留以保证既有数据兼容，后续版本可平滑演进。

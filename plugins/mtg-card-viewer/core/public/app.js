@@ -8,7 +8,7 @@ const el = (tag, text = '', cls = '') => {
 };
 const badge = (text, cls = '') => el('span', text, 'badge ' + cls);
 const hints = { owned:'已持有', proxy_or_transit:'代牌/在途', precon_maybe:'预组可能', friend_deck_only:'朋友套牌', none:'未入库' };
-const states = { genuine:'正版', proxy:'代牌', in_transit:'在途', untracked:'未追踪' };
+const states = { genuine:'正版', proxy:'代牌', in_transit:'在途', unowned:'未持有', untracked:'未追踪' };
 const host = window.__MTG_HOST__ || {};
 const params = key => new URLSearchParams(location.search).get(key) || new URLSearchParams(host.search).get(key);
 const meta = name => document.querySelector('meta[name="' + name + '"]').content;
@@ -159,7 +159,7 @@ function assets() {
   const join = values => values.filter(Boolean).join(' · ');
   const deck = r => {
     const node = el('p', join([r.deck_id, r.deck_title || r.deck_short_name, r.deck_author,
-      r.role === 'commander' ? '指挥官' : '主牌', r.collector_number]), 'asset');
+      r.role === 'commander' ? '指挥官' : '主牌', r.collector_number, r.note]), 'asset');
     node.append(badge(states[r.physical_status] || r.physical_status, r.physical_status));
     return node;
   };

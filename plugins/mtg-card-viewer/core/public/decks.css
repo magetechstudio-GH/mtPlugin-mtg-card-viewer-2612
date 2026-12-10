@@ -76,6 +76,7 @@ ul:empty,p:empty { display:none }
 @media(hover:hover) and (min-width:900px) {
   .list-card:hover .preview,.list-card:focus-visible .preview { display:block; position:absolute; pointer-events:none; bottom:95%; right:0; width:150px; border-radius:9px; z-index:2; box-shadow:0 6px 22px var(--dv-shadow) }
 }
+.badge.unowned { color:var(--dv-muted); border:1px dashed currentColor }
 .badge { display:inline-block; padding:2px 8px; border-radius:20px; background:var(--dv-tint); color:var(--dv-accent); font-size:.8rem; font-weight:650; margin-right:4px }
 dialog { background:var(--dv-panel); color:var(--dv-ink); border:1px solid var(--dv-line); border-radius:16px; padding:0; box-shadow:0 16px 70px var(--dv-shadow) }
 dialog::backdrop { background:#071613bb }

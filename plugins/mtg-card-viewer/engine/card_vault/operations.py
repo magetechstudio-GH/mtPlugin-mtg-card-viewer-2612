@@ -162,6 +162,10 @@ def release(conn, d, s, q, dest, reason):
     name, status = s["en_name"], s["physical_status"]
     if not d["is_owner_deck"]:
         return
+    if status == "unowned":
+        if dest not in (None, "remove"):
+            raise ValueError(f"{status} 不能流向 {dest}")
+        return
     if status == "genuine" and dest == "remove" and not reason.strip():
         raise ValueError("移除正版槽位需要 --reason")
     if status == "in_transit":
@@ -198,6 +202,8 @@ def acquire(conn, d, name, q, source, note=""):
         raise ValueError("跨套牌移出需为另一套牌配对换牌以保持 100 张")
     if not d["is_owner_deck"]:
         return "untracked"
+    if source == "unowned":
+        return "unowned"
     if source == "binder":
         consume(conn, "binder_items", name, q)
     elif source == "idle_proxy":
@@ -273,7 +279,7 @@ def swap(conn, args):
                          (q, d["deck_id"], name, s["role"]))
     for spec in incoming:
         requested = spec.get("en_name") or spec.get("card") or spec["name"]
-        if spec.get("source", args.source) in ("new", "proxy_new", "in_transit") and spec.get("category"):
+        if spec.get("source", args.source) in ("new", "proxy_new", "in_transit", "unowned") and spec.get("category"):
             requested = register(conn, requested, spec.get("zh_name", ""), spec.get("mana_cost", ""), spec["category"])
         c = card(conn, requested)
         name, q = c["en_name"], positive(spec.get("qty", 1))
@@ -296,20 +302,23 @@ def swap(conn, args):
     update(conn, "decks", dict(updated_at=now()), "deck_id=?", (d["deck_id"],))
 
 
-def set_slot(conn, did, name, status, source, reason="", note="", collector_number=None):
+def set_slot(conn, did, name, status, source, reason="", transit_note="", slot_note=None, collector_number=None):
     d = deck(conn, did)
     did = d["deck_id"]
     if not d["is_owner_deck"]:
         raise ValueError("牌友套牌不管理实体状态")
     s = slot(conn, did, name)
-    if s["physical_status"] == status and collector_number is None:
+    if s["physical_status"] == status and collector_number is None and slot_note is None:
         raise ValueError("槽位已是目标状态")
     if s["physical_status"] != status:
-        if source not in {"genuine": ("binder", "new"), "proxy": ("idle_proxy", "proxy_new"), "in_transit": ("in_transit",)}[status]:
+        if source not in {"genuine": ("binder", "new"), "proxy": ("idle_proxy", "proxy_new"), "in_transit": ("in_transit",),
+                          "unowned": ("unowned",)}[status]:
             raise ValueError("来源与槽位状态不符")
         release(conn, d, s, s["qty"], None, reason)
-        acquire(conn, d, name, s["qty"], source, note)
+        acquire(conn, d, name, s["qty"], source, transit_note)
     changes = {"physical_status": status}
+    if slot_note is not None:
+        changes["note"] = slot_note.strip()
     if collector_number is not None:
         changes["collector_number"] = collector_number.strip()
     update(conn, "deck_cards", changes, "deck_id=? AND en_name=?", (did, name))
@@ -323,7 +332,7 @@ def transit(conn, args, command):
             did = deck(conn, args.deck_id)["deck_id"]
             if slot(conn, did, name)["qty"] != positive(args.qty):
                 raise ValueError("在途数量须覆盖整个槽位")
-            set_slot(conn, did, name, "in_transit", "in_transit", note=args.notes)
+            set_slot(conn, did, name, "in_transit", "in_transit", transit_note=args.notes)
         else:
             order(conn, name, args.qty, note=args.notes)
         return
@@ -351,7 +360,7 @@ def transit(conn, args, command):
            "id=?", (r["id"],))
 
 
-IMPORT_SOURCES = ("new", "binder", "proxy_new", "idle_proxy", "in_transit")
+IMPORT_SOURCES = ("new", "binder", "proxy_new", "idle_proxy", "in_transit", "unowned")
 
 
 def generate_deck_id(conn):
@@ -470,6 +479,8 @@ def deck_meta(conn, args):
             raise ValueError("将本人套牌转为牌友且移除正版槽位需要提供 --reason")
         for s in slots:
             dest = "idle_proxy" if args.release_to == "binder" and s["physical_status"] == "proxy" else args.release_to
+            if s["physical_status"] == "unowned":
+                dest = "remove"
             release(conn, d, s, s["qty"], dest, args.reason)
         update(conn, "deck_cards", dict(physical_status="untracked"), "deck_id=?", (did,))
         fields.update(is_owner_deck=0, binder_section_order=None)
@@ -515,6 +526,9 @@ def deck_import(conn, args):
     if len(set(commanders)) != len(commanders) or not 1 <= len(commanders) <= 2 or not set(commanders) <= names:
         raise ValueError("主将必须在牌表内且为一至两张不同的牌")
     args.commanders = len(commanders)
+    slot_notes = {resolve(conn, key): note for key, note in args.raw_slot_notes.items()}
+    if len(slot_notes) != len(args.raw_slot_notes) or not slot_notes.keys() <= names:
+        raise ValueError("slot-notes-json 包含重复牌名或牌表外的牌名")
     sources = resolve_sources(conn, args.sources, names, args.default_source, owner)
     position = next_position(conn)
     put(conn, "decks", dict(deck_id=did, title=title, short_name=short, note_filename=note,
@@ -532,7 +546,7 @@ def deck_import(conn, args):
             raise ValueError(f"{name} 尚缺分类或标识色，请检查元数据快照")
         cat = "主将" if role == "commander" else category_for(conn, c)
         put(conn, "deck_cards", dict(deck_id=did, en_name=name, qty=q, role=role, note_section_label=cat,
-            binder_section_label=cat, physical_status=acquire(conn, d, name, q, sources.get(name, args.default_source or "new"))))
+            note=slot_notes.get(name, ""), binder_section_label=cat, physical_status=acquire(conn, d, name, q, sources.get(name, args.default_source or "new"))))
     result = {"deck_id": did}
     if auto and args.dry_run:
         result["preview_deck_id_ephemeral"] = True
@@ -575,11 +589,11 @@ def mutate(conn, args, command):
         return deck_meta(conn, args)
     if command == "deck set-slot":
         src = args.source or {"genuine": "binder", "proxy": "idle_proxy",
-                              "in_transit": "in_transit"}[args.status]
+                              "in_transit": "in_transit", "unowned": "unowned"}[args.status]
         if args.consume_binder and src != "binder":
             raise ValueError("--consume-binder 与来源冲突")
         return set_slot(conn, args.deck_id, resolve(conn, args.card), args.status, src, args.reason,
-                        collector_number=args.collector_number)
+                        slot_note=args.slot_note, collector_number=args.collector_number)
     if command.startswith("transit "):
         return transit(conn, args, command.split()[1])
     if command == "catalog sync-colors":

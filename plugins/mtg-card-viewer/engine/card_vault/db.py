@@ -1,4 +1,4 @@
-"""SQLite schema, safe v3 migrations, and transaction support."""
+"""SQLite schema, safe schema migrations, and transaction support."""
 import json
 import os
 import shutil
@@ -13,7 +13,23 @@ from .config import VaultError, guard_location
 
 LEGACY_NOTE_COL = "obsi" + "dian_note_name"
 
-SCHEMA = """
+DECK_CARDS_DEFINITION = """(
+    deck_id TEXT NOT NULL,
+    en_name TEXT NOT NULL,
+    role TEXT NOT NULL CHECK(role IN ('commander', 'main')),
+    qty INTEGER NOT NULL CHECK(qty >= 1),
+    binder_section_label TEXT NOT NULL DEFAULT '',
+    note_section_label TEXT NOT NULL DEFAULT '',
+    physical_status TEXT NOT NULL DEFAULT 'genuine'
+        CHECK(physical_status IN ('genuine', 'proxy', 'in_transit', 'unowned', 'untracked')),
+    collector_number TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (deck_id, en_name, role),
+    FOREIGN KEY (deck_id) REFERENCES decks(deck_id) ON DELETE CASCADE,
+    FOREIGN KEY (en_name) REFERENCES cards(en_name)
+)"""
+
+SCHEMA = f"""
 CREATE TABLE meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
@@ -53,21 +69,7 @@ CREATE TABLE decks (
         CHECK(deck_layout_mode IN ('standard', 'garnet_saga')),
     updated_at TEXT NOT NULL
 );
-CREATE TABLE deck_cards (
-    deck_id TEXT NOT NULL,
-    en_name TEXT NOT NULL,
-    role TEXT NOT NULL CHECK(role IN ('commander', 'main')),
-    qty INTEGER NOT NULL CHECK(qty >= 1),
-    binder_section_label TEXT NOT NULL DEFAULT '',
-    note_section_label TEXT NOT NULL DEFAULT '',
-    physical_status TEXT NOT NULL DEFAULT 'genuine'
-        CHECK(physical_status IN ('genuine', 'proxy', 'in_transit', 'untracked')),
-    collector_number TEXT NOT NULL DEFAULT '',
-    note TEXT NOT NULL DEFAULT '',
-    PRIMARY KEY (deck_id, en_name, role),
-    FOREIGN KEY (deck_id) REFERENCES decks(deck_id) ON DELETE CASCADE,
-    FOREIGN KEY (en_name) REFERENCES cards(en_name)
-);
+CREATE TABLE deck_cards {DECK_CARDS_DEFINITION};
 CREATE TABLE binder_items (
     en_name TEXT PRIMARY KEY,
     bucket TEXT NOT NULL CHECK(bucket IN ('地牌','白色','蓝色','黑色','红色','绿色','多色','神器与无色')),
@@ -143,8 +145,8 @@ TABLE_KEYS = {
     "idle_proxies": ("en_name",), "meta": ("key",),
 }
 
-SCHEMA_VERSION = "3"
-SUPPORTED_SCHEMA_VERSIONS = ("1", "2", SCHEMA_VERSION)
+SCHEMA_VERSION = "4"
+SUPPORTED_SCHEMA_VERSIONS = ("1", "2", "3", SCHEMA_VERSION)
 LEGACY_COLUMN_ALIASES = {"decks": {LEGACY_NOTE_COL: "note_filename"}}
 V3_TABLES = frozenset(TABLE_KEYS) | {"audit_log", "sync_state"}
 
@@ -234,6 +236,11 @@ def _v3_table_columns():
 V3_TABLE_COLUMNS: dict[str, frozenset[str]] = _v3_table_columns()
 
 
+def _supports_unowned(conn, schema):
+    ddl = conn.execute(f"SELECT sql FROM {schema}.sqlite_master WHERE type='table' AND name='deck_cards'").fetchone()
+    return ddl is not None and "'unowned'" in ddl[0]
+
+
 def assert_schema_lineage(conn, *, schema="main"):
     """Check table and column names before reading, migrating or restoring a vault."""
     if schema not in ("main", "saved"):
@@ -268,11 +275,13 @@ def assert_schema_lineage(conn, *, schema="main"):
         if extra or missing:
             raise VaultError("SCHEMA_COLLISION", "数据库列与声明的版本不符", table=table,
                              extra_columns=sorted(extra), missing_columns=sorted(missing))
+    if version == SCHEMA_VERSION and not _supports_unowned(conn, schema):
+        raise VaultError("SCHEMA_COLLISION", "槽位表缺少未持有状态", table="deck_cards")
     return version
 
 
 def ensure_schema(conn):
-    """Idempotently migrate schema v1/v2 databases to v3; reject newer or colliding schemas."""
+    """Idempotently migrate schema v1/v2/v3 databases to v4; reject newer or colliding schemas."""
     raw_version = meta(conn, "schema_version") or "1"
     try:
         numeric = int(raw_version)
@@ -284,7 +293,7 @@ def ensure_schema(conn):
         raise VaultError("UNSUPPORTED_SCHEMA", f"不支持的 schema_version {raw_version!r}")
     assert_schema_lineage(conn)
 
-    migrated = {"v2": False, "v3": False, "meta_updated": False}
+    migrated = {"v2": False, "v3": False, "v4": False, "meta_updated": False}
     for table in ("binder_items", "deck_cards"):
         cols = _table_columns(conn, table)
         if "collector_number" not in cols:
@@ -297,6 +306,15 @@ def ensure_schema(conn):
             raise VaultError("SQLITE_TOO_OLD", "当前 Python 链接的 SQLite 低于 3.25，请升级 Python 后重试迁移")
         conn.execute(f"ALTER TABLE decks RENAME COLUMN {LEGACY_NOTE_COL} TO note_filename")
         migrated["v3"] = True
+
+    if not _supports_unowned(conn, "main"):
+        conn.execute(f"CREATE TABLE deck_cards_v4 {DECK_CARDS_DEFINITION}")
+        columns = ("rowid, deck_id, en_name, role, qty, binder_section_label, note_section_label, "
+                   "physical_status, collector_number, note")
+        conn.execute(f"INSERT INTO deck_cards_v4 ({columns}) SELECT {columns} FROM deck_cards ORDER BY rowid")
+        conn.execute("DROP TABLE deck_cards")
+        conn.execute("ALTER TABLE deck_cards_v4 RENAME TO deck_cards")
+        migrated["v4"] = True
 
     if not meta(conn, "initialized_at") and meta(conn, "bootstrapped_at"):
         set_meta(conn, "initialized_at", meta(conn, "bootstrapped_at"))
@@ -438,7 +456,7 @@ def _needs_memory_migration(conn):
     if "meta" not in tables or "decks" not in tables:
         return False
     version = meta(conn, "schema_version")
-    return version in ("1", "2")
+    return version in ("1", "2", "3")
 
 
 def read_connection(p, tmp, *, writable_copy=False):
@@ -470,6 +488,8 @@ def read_connection(p, tmp, *, writable_copy=False):
     with closing(source):
         conn = connect(":memory:")
         source.backup(conn)
-    if migrate_in_mem:
-        ensure_schema(conn)
+    if migrate_in_mem and not writable_copy:
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            ensure_schema(conn)
     return conn
