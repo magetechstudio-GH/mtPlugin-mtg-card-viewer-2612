@@ -57,7 +57,9 @@
 ## Schema 演进与兼容性（v4）
 
 - v3 将历史表列升级为 `decks.note_filename`，并记录 `initialized_at`。
-- v4 保持外键开启，以显式列名和原 `rowid` 重建槽位表。`unowned` 表示本人套牌中尚未购入或划拨的张数。导入可用 `--default-source unowned` 与 `--slot-notes-json`，之后用 `deck set-slot --note` 更新备注。移除规划槽位不会增加库存。
+- v4 保持外键开启，以显式列名和原 `rowid` 重建槽位表。`unowned` 表示本人套牌中尚未购入或划拨的张数。纯规划导入（`--owner --default-source unowned` 且逐牌来源均为 `unowned`）复用已在套牌中的目录记录，双面牌全名可映射到已有正面名，保留现役套牌投影。
+- `--slot-notes-json <文件>` 按牌名导入单行备注，也可用 `deck set-slot <编号> <牌名> --status unowned --note "待购"` 更新。Markdown 表格支持竖线、数字标签和手写反引号往返。
+- `inventory search` 默认排除 `unowned` 槽位。需要同时查看规划时传 `--include-unowned`。同名卡本库存独立计数。移除规划槽位不会增加库存。
 - 写命令在 `BEGIN IMMEDIATE` 事务内、对旧库先完成 `before` 快照与预写备份后幂等执行 `ensure_schema()`，并在 `restore()` 还原旧版备份时通过 `LEGACY_COLUMN_ALIASES` 自动做列名映射且重跑 `ensure_schema()`。
 - 只读命令遇到未升级的 v1/v2/v3 库时自动在内存副本完成迁移，不触碰磁盘。
 - 历史 `deck_layout_mode` 枚举值保留以保证既有数据兼容，后续版本可平滑演进。

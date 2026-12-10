@@ -24,9 +24,11 @@ description: 当用户说“检查项目牌册”“创建本地牌册”“初�
 3. 遇到 `BINDER_OVERLAP`，把 `data.overlap` 逐张列给用户看，包括牌名、所需数量和卡本可用数量。每张由用户选 `binder`（从卡本取）或 `new`（另有实体）。将确认结果写为英文牌名到来源的 JSON 对象，追加 `--source-json <文件>` 重跑预演。仅当用户明确声明整套来源才使用 `--default-source`。保留真实来源，核对预演数量和主将。
 4. 用户确认预演后，正式执行同一条命令去掉 `--dry-run`，查看返回编号与 warnings。用 `deck show <编号>`、`card lookup <牌名>` 和 `audit --check-projections` 回读归属、实体变化与投影。发生 `EXTERNAL_DRIFT` 时停下核对差异。
 
+**规划本人套牌。** 待购或尚未划拨的槽位使用 `unowned`。整套规划导入时给 `deck import` 追加 `--owner --default-source unowned`。可用 `--slot-notes-json <文件>` 提供英文牌名到单行备注的 JSON 对象，双面牌用正面名或全名择一填写。单独调整槽位用 `deck set-slot <编号> <牌名> --status unowned --note "待购"`。
+
 **换牌。** 用 `deck show <编号>` 核对当前槽位，与用户确认换入来源和换出去向。使用 `deck swap <编号> --out <牌名> --in <牌名> --source <来源> --out-dest <去向> --dry-run` 预演，确认后去掉 `--dry-run` 执行，并回读套牌和库存。
 
-**查库存（`/mtg-vault`）**。查牌选牌用 `mtg_vault_search`，可传 `color` 或 `within_colors`。卡本、本人套牌、代牌、在途和牌友槽位要按来源说明。预组行必须写「可能存在（预组出处）」并列具体出处，找到实物后才用 `precon promote`。卡本用 `binder add`，闲置代牌用 `proxy add`，订单用 `transit add/arrive/cancel`。每个写操作均沿用状态返回的前缀和审计参数。提交前确认 `.mtg-vault/vault.sqlite3-wal` 不存在或为空。有内容或收到 `WAL_NOT_CHECKPOINTED` 时用同一前缀运行 `checkpoint` 再检查。将项目数据库、配置和投影一起提交，忽略 backups、lock、wal、shm。
+**查库存（`/mtg-vault`）**。查牌选牌用 `mtg_vault_search`，可传 `color` 或 `within_colors`。`inventory search` 默认排除未持有槽位。需要同时查看规划时用 `inventory search --include-unowned`。卡本、本人套牌、代牌、在途和牌友槽位要按来源说明。预组行必须写「可能存在（预组出处）」并列具体出处，找到实物后才用 `precon promote`。卡本用 `binder add`，闲置代牌用 `proxy add`，订单用 `transit add/arrive/cancel`。每个写操作均沿用状态返回的前缀和审计参数。提交前确认 `.mtg-vault/vault.sqlite3-wal` 不存在或为空。有内容或收到 `WAL_NOT_CHECKPOINTED` 时用同一前缀运行 `checkpoint` 再检查。将项目数据库、配置和投影一起提交，忽略 backups、lock、wal、shm。
 
 **卡表名称默认带链接。** 输出或列举已入库套牌时，先调用 `mtg_list_decks`，把名称本身写成 `[套牌名称](<deck_url>)`，使用该行返回的真实链接。同名套牌按 `deck_id` 和作者区分。需要聚焦某套时调用 `mtg_open_deck_viewer` 并传 `deck_id`。链接以当前服务会话为准，服务重启后端口可能变化，应重新调用 `mtg_list_decks`。
 

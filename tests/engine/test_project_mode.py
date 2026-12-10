@@ -503,6 +503,8 @@ sys.exit(cli.main(sys.argv[1:]))
         for invalid in ([], {"Forest": 1}, {"Front": "a", "Front // Back": "b"}, {"Absent": "x"}):
             notes.write_text(json.dumps(invalid))
             self.import_deck(*args, ok=False)
+        notes.write_text('{"Forest":"a","Forest":"b"}')
+        self.assertIn("重复", str(self.import_deck(*args, ok=False)["errors"]))
         self.assertEqual(self.call("deck", "list")["data"], [])
         notes.write_text(json.dumps({"Front": "共享", "Forest": "待划拨"}))
         did = self.import_deck(*args)["data"]["deck_id"]

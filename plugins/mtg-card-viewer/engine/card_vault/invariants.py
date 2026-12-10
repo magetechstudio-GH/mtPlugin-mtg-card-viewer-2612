@@ -2,6 +2,7 @@
 from .colors import CANONICAL_IDENTITY
 from .config import GC, UNLIMITED, LIMITS
 from .db import rows
+from .formats import normalize_slot_note
 
 
 def validate_all(conn):
@@ -18,6 +19,11 @@ def validate_all(conn):
     for r in rows(conn, "SELECT deck_id,en_name,sum(qty) qty FROM deck_cards GROUP BY deck_id,en_name HAVING sum(qty)>1"):
         if r["en_name"] not in UNLIMITED and r["qty"] > LIMITS.get(r["en_name"], 1):
             errors.append({"code": "SINGLETON", **r})
+    for row in rows(conn, "SELECT deck_id,en_name,note FROM deck_cards WHERE note!=''"):
+        try:
+            normalize_slot_note(row.pop("note"))
+        except ValueError:
+            errors.append({"code": "INVALID_SLOT_NOTE", **row})
     check("PRECON_OVERLAP", "SELECT en_name FROM binder_items INNER JOIN precon_maybe_items USING(en_name)")
     check("PHYSICAL_STATUS", """SELECT deck_id,en_name FROM deck_cards JOIN decks USING(deck_id)
         WHERE is_owner_deck=(physical_status='untracked')""")

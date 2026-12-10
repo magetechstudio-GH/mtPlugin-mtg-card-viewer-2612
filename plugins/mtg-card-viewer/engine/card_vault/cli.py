@@ -138,6 +138,7 @@ def parser():
     arg("inventory search", "--within-colors")
     arg("inventory search", "--gc", action="store_true")
     arg("inventory search", "--unverified", action="store_true")
+    arg("inventory search", "--include-unowned", action="store_true", help="在库存结果中包含未持有的规划槽位")
     arg("inventory search|precon promote", "--source", default="")
     arg("history", "--card")
     arg("history", "--deck")
@@ -195,6 +196,7 @@ def inspect(conn, a, p):
         return queries.deck_diff(conn, a.deck_id, a.file, a.other, p)
     if cmd == "inventory search":
         return queries.inventory(conn, a.term, scope=a.scope, gc=a.gc, unverified=a.unverified,
+                                 include_unowned=a.include_unowned,
                                  source=a.source, bucket=a.bucket, color=a.color, within_colors=a.within_colors)
     if cmd == "history":
         return queries.history(conn, a.tx_id, a.deck, a.card, a.limit)

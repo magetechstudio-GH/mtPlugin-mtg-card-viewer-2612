@@ -177,8 +177,8 @@ export class VaultClient {
   async loadDictionary() {
     try {
       const [deckRows, inventory, gcRows] = await Promise.all([
-        this.command(['deck', 'list']), this.command(['inventory', 'search', '', '--scope', 'all']),
-        this.command(['inventory', 'search', '', '--scope', 'all', '--gc']),
+        this.command(['deck', 'list']), this.command(['inventory', 'search', '', '--scope', 'all', '--include-unowned']),
+        this.command(['inventory', 'search', '', '--scope', 'all', '--include-unowned', '--gc']),
       ]);
       const decks = new Map(deckRows.map(deck => [deck.deck_id, deck]));
       const gc = new Set(gcRows.map(row => row.en_name));
@@ -189,7 +189,9 @@ export class VaultClient {
           en_name: row.en_name, zh_name: (row.zh_name || '').replace(/\*+$/, ''), color_identity: row.color_identity || '',
           is_game_changer: gc.has(row.en_name), in_vault_hint: 'none',
         };
-        if (row.location === 'deck_cards' && decks.get(row.deck_id)?.is_owner_deck === 1) ownSlots.add(row.en_name);
+        if (row.location === 'deck_cards' && row.physical_status !== 'unowned' && decks.get(row.deck_id)?.is_owner_deck === 1) {
+          ownSlots.add(row.en_name);
+        }
         const value = hint(row, decks);
         if (priority.indexOf(value) > priority.indexOf(card.in_vault_hint)) card.in_vault_hint = value;
         cards.set(row.en_name, card);

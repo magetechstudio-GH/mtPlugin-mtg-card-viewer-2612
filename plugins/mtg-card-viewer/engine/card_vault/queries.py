@@ -143,7 +143,7 @@ INVENTORY_TABLES = {"binder": "binder_items", "precon": "precon_maybe_items", "p
 
 
 def inventory(conn, term, *, bucket=None, gc=False, unverified=False, source=None, scope="all",
-              color=None, within_colors=None):
+              color=None, within_colors=None, include_unowned=False):
     filters = []
     color_params = {}
     for flag, raw in (("--color", color), ("--within-colors", within_colors)):
@@ -170,6 +170,8 @@ def inventory(conn, term, *, bucket=None, gc=False, unverified=False, source=Non
             if "collector_number" in cols:
                 term_expr += " OR instr(casefold(i.collector_number),:term)"
         clauses = [term_expr + ")", *filters]
+        if location == "deck" and not include_unowned:
+            clauses.append("i.physical_status <> 'unowned'")
         params = {"term": term.casefold(), **color_params}
         if gc:
             clauses.append("c.is_game_changer=1")

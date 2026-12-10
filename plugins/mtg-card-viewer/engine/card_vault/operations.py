@@ -8,7 +8,7 @@ from .colors import normalize_color_identity
 from .config import VaultError, BUCKETS, CATEGORIES, GC, filename, safe_stem, DECK_ID_RE, DECK_PREFIX_RE
 from .db import meta, set_meta, now, one, put, rows
 from .catalog import catalog
-from .formats import infer_bucket, txt_entries
+from .formats import infer_bucket, normalize_slot_note, txt_entries
 from .queries import deck, lookup, resolve
 
 
@@ -261,6 +261,8 @@ def swap(conn, args):
         specs = read_json(args.in_spec)
         if not isinstance(specs, list) or not all(isinstance(s, dict) for s in specs):
             raise ValueError("--in-spec 需要 JSON 数组")
+        for spec in specs:
+            spec["note"] = normalize_slot_note(spec.get("note", ""))
         incoming.extend(specs)
     outgoing = [parse_card_spec(x) for x in args.out]
     if not outgoing or sum(s["qty"] for s in outgoing) != sum(positive(s.get("qty", 1)) for s in incoming):
@@ -310,15 +312,15 @@ def set_slot(conn, did, name, status, source, reason="", transit_note="", slot_n
     s = slot(conn, did, name)
     if s["physical_status"] == status and collector_number is None and slot_note is None:
         raise ValueError("槽位已是目标状态")
+    changes = {"physical_status": status}
+    if slot_note is not None:
+        changes["note"] = normalize_slot_note(slot_note)
     if s["physical_status"] != status:
-        if source not in {"genuine": ("binder", "new"), "proxy": ("idle_proxy", "proxy_new"), "in_transit": ("in_transit",),
-                          "unowned": ("unowned",)}[status]:
+        if source not in {"genuine": ("binder", "new"), "proxy": ("idle_proxy", "proxy_new"),
+                          "in_transit": ("in_transit",), "unowned": ("unowned",)}[status]:
             raise ValueError("来源与槽位状态不符")
         release(conn, d, s, s["qty"], None, reason)
         acquire(conn, d, name, s["qty"], source, transit_note)
-    changes = {"physical_status": status}
-    if slot_note is not None:
-        changes["note"] = slot_note.strip()
     if collector_number is not None:
         changes["collector_number"] = collector_number.strip()
     update(conn, "deck_cards", changes, "deck_id=? AND en_name=?", (did, name))
@@ -388,6 +390,8 @@ def resolve_sources(conn, raw, names, default, owner, *, require_all=False):
     if not isinstance(raw, dict):
         raise ValueError("source-json 需要牌名与来源的对象")
     sources = {resolve(conn, n): source for n, source in raw.items()}
+    if len(sources) != len(raw):
+        raise ValueError("source-json 中多个名称对应同一槽位")
     if sources.keys() - names or any(v not in IMPORT_SOURCES for v in sources.values()):
         raise ValueError("source-json 含无效牌名或来源")
     missing = names - sources.keys()
@@ -503,7 +507,7 @@ def deck_meta(conn, args):
 
 
 def deck_import(conn, args):
-    from .deck_input import apply_metadata
+    from .deck_input import apply_metadata, metadata_classification
     auto = args.deck_id == "auto"
     did = generate_deck_id(conn) if auto else args.deck_id.lower().zfill(2)
     if not DECK_ID_RE.fullmatch(did) or one(conn, "SELECT deck_id FROM decks WHERE deck_id=?", (did,)):
@@ -517,19 +521,43 @@ def deck_import(conn, args):
     if not file.startswith(did+"_"):
         raise ValueError("套牌文件名必须含相同编号")
     owner = args.author == "本人"
-    apply_metadata(conn, args.metadata, [name for name, _, _ in args.list_entries])
-    entries = [(register(conn, name), q, head) for name, q, head in args.list_entries]
-    commanders = [resolve(conn, name) for name in args.commander] or [n for n, _, head in entries if head]
-    if not commanders:
-        commanders = [n for n, _, _ in entries[-args.commanders:]]
-    names = {n for n, _, _ in entries}
-    if len(set(commanders)) != len(commanders) or not 1 <= len(commanders) <= 2 or not set(commanders) <= names:
-        raise ValueError("主将必须在牌表内且为一至两张不同的牌")
+    list_names = [n for n, _, _ in args.list_entries]
+
+    def resolve_import(aliases):
+        def import_name(name):
+            return aliases.get(name.strip().casefold(), name)
+
+        # Active catalog rows stay read-only, including when register would fill missing fields.
+        entries = []
+        for raw_name, qty, head in args.list_entries:
+            name = resolve(conn, import_name(raw_name), allow_new=True)
+            if name.casefold() not in aliases:
+                catalog(conn, name)
+            entries.append((name, qty, head))
+        commanders = [resolve(conn, import_name(n)) for n in args.commander] or [n for n, _, head in entries if head]
+        if not commanders:
+            commanders = [n for n, _, _ in entries[-args.commanders:]]
+        names = {n for n, _, _ in entries}
+        if len(set(commanders)) != len(commanders) or not 1 <= len(commanders) <= 2 or not set(commanders) <= names:
+            raise ValueError("主将必须在牌表内且为一至两张不同的牌")
+        slot_notes = {resolve(conn, import_name(name)): normalize_slot_note(value)
+                      for name, value in args.raw_slot_notes.items()}
+        if len(slot_notes) != len(args.raw_slot_notes):
+            raise ValueError("slot-notes-json 中多个名称对应同一槽位")
+        if not slot_notes.keys() <= names:
+            raise ValueError("slot-notes-json 含牌表以外的牌名")
+        raw_sources = {import_name(n): source for n, source in args.sources.items()}
+        if len(raw_sources) != len(args.sources):
+            raise ValueError("source-json 中多个名称对应同一槽位")
+        sources = resolve_sources(conn, raw_sources, names, args.default_source, owner)
+        return entries, commanders, slot_notes, sources
+
+    aliases = apply_metadata(conn, args.metadata, list_names, preserve_existing_decks=owner)
+    entries, commanders, slot_notes, sources = resolve_import(aliases)
+    if owner and not all(v == "unowned" for v in sources.values()):
+        aliases = apply_metadata(conn, args.metadata, list_names, preserve_existing_decks=False)
+        entries, commanders, slot_notes, sources = resolve_import(aliases)
     args.commanders = len(commanders)
-    slot_notes = {resolve(conn, key): note for key, note in args.raw_slot_notes.items()}
-    if len(slot_notes) != len(args.raw_slot_notes) or not slot_notes.keys() <= names:
-        raise ValueError("slot-notes-json 包含重复牌名或牌表外的牌名")
-    sources = resolve_sources(conn, args.sources, names, args.default_source, owner)
     position = next_position(conn)
     put(conn, "decks", dict(deck_id=did, title=title, short_name=short, note_filename=note,
         repo_txt_file=file, author=args.author, is_owner_deck=int(owner), num_commanders=args.commanders, colors=args.colors,
@@ -539,14 +567,26 @@ def deck_import(conn, args):
     for name, q, _ in entries:
         quantities[name] = quantities.get(name, 0) + q
     d = deck(conn, did)
+    active_metadata = {}
+    for record in args.metadata:
+        key = (record.get("name") or record["en_name"]).casefold()
+        if key in aliases:
+            active_metadata[aliases[key]] = record
     for name, q in quantities.items():
         role = "commander" if name in commanders else "main"
         c = card(conn, name)
+        if name in active_metadata:
+            record = active_metadata[name]
+            _, category = metadata_classification(record)
+            c["primary_category"] = c["primary_category"] or category
+            identity = normalize_color_identity(record.get("color_identity"))
+            c["color_identity"] = c["color_identity"] or identity
         if hasattr(args, "metadata_snapshot") and (not c["primary_category"] or not c["color_identity"]):
             raise ValueError(f"{name} 尚缺分类或标识色，请检查元数据快照")
         cat = "主将" if role == "commander" else category_for(conn, c)
+        status = acquire(conn, d, name, q, sources[name])
         put(conn, "deck_cards", dict(deck_id=did, en_name=name, qty=q, role=role, note_section_label=cat,
-            note=slot_notes.get(name, ""), binder_section_label=cat, physical_status=acquire(conn, d, name, q, sources.get(name, args.default_source or "new"))))
+            binder_section_label=cat, physical_status=status, note=slot_notes.get(name, "")))
     result = {"deck_id": did}
     if auto and args.dry_run:
         result["preview_deck_id_ephemeral"] = True

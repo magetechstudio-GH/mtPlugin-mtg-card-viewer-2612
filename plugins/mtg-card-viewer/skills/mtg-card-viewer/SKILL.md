@@ -21,4 +21,6 @@ description: 当用户说“查牌”“看万智牌卡图”“查万智牌规�
 
 **卡表名称默认带链接。** 输出或列举已入库套牌时，先调用 `mtg_list_decks`，把名称本身写成 `[套牌名称](<deck_url>)`，使用该行返回的真实链接。同名套牌按 `deck_id` 和作者区分。需要聚焦某套时调用 `mtg_open_deck_viewer` 并传 `deck_id`。链接以当前服务会话为准，服务重启后端口可能变化，应重新调用 `mtg_list_decks`。
 
+套牌中的 `unowned` 表示待购或尚未划拨。用引擎查询时，`inventory search` 默认排除这些槽位，传 `--include-unowned` 可一并查看。规划本人套牌用 `deck import --owner --default-source unowned`，可用 `--slot-notes-json <文件>` 指定每张牌的单行备注。编辑单个槽位用 `deck set-slot <编号> <牌名> --status unowned --note "待购"`。
+
 使用引擎前缀执行 `deck meta <ID> --title <新名>` 或 `--author <作者>`。本人转牌友需指定 `--friend <姓名> --release-to binder|remove`，移除正版需给出业务原因。牌友转本人用 `--owner`，明确 `--default-source` 或用 `--source-json` 覆盖每张牌。改名保留 ID，并更新 Markdown 文件名。`deck copy <ID>` 默认创建独立参考牌表；复制成本人套牌同样需要显式来源。自动 ID 形如 `dk_a1b2c3d4`，预演返回的 ID 仅在本次预演有效。

@@ -1,9 +1,35 @@
 """Pure Markdown table, YAML frontmatter, deck TXT, and registry format helpers."""
 import ast
+import html
 import json
 import re
 
 from .config import BUCKETS
+
+
+def normalize_slot_note(value):
+    if not isinstance(value, str):
+        raise ValueError("槽位备注必须为文本")
+    if len((value + "x").splitlines()) > 1:
+        raise ValueError("槽位备注必须为单行文本，不能包含换行")
+    return value.strip()
+
+
+# Mark literal text only when Markdown code spans would make tag protection ambiguous.
+_LITERAL_NOTE = "<span data-slot-note>"
+
+
+def slot_note_cell(note):
+    if note.startswith(_LITERAL_NOTE) or ("`" in note and re.search(r"#\d+", note)):
+        text = html.escape(note, quote=False).replace("#", "&num;").replace("`", "&grave;")
+        return _LITERAL_NOTE + text + "</span>"
+    return note
+
+
+def read_slot_note(cell):
+    if cell.startswith(_LITERAL_NOTE) and cell.endswith("</span>"):
+        return html.unescape(cell[len(_LITERAL_NOTE):-len("</span>")])
+    return re.sub(r"`(#\d+)`", r"\1", cell)
 
 
 def frontmatter(text):

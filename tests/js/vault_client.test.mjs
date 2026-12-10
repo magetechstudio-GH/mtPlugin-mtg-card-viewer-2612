@@ -23,7 +23,7 @@ function setup(t) {
     "if (!Object.hasOwn(data,key)) process.exit(2);",
     "console.log(JSON.stringify({ok:true,data:data[key]}));",
   ].join('\n'),{mode:0o700});
-  const inventory = 'inventory search  --scope all';
+  const inventory = 'inventory search  --scope all --include-unowned';
   const row = (en_name,location,extra) => ({en_name,location,zh_name:'测试牌*',color_identity:'U',...extra});
   const data = {
     'deck list': [{deck_id:'01',title:'本人牌组',short_name:'我的',author:'我',is_owner_deck:1},
@@ -34,6 +34,7 @@ function setup(t) {
   for (const name of ['Owned','Proxy','Maybe']) data[inventory].push(row(name,'precon_maybe_items',{}));
   for (const name of ['Owned','Proxy']) data[inventory].push(row(name,'idle_proxies',{qty:1}));
   data[inventory].push(row('Owned','binder_items',{qty:1}),row('None','in_transit_items',{status:'arrived'}),
+    row('Friend','deck_cards',{deck_id:'01',physical_status:'unowned'}),
     row('Plan','deck_cards',{deck_id:'01',physical_status:'unowned'}),
     row('Genuine','deck_cards',{deck_id:'01',physical_status:'genuine'}),
     row('DeckProxy','deck_cards',{deck_id:'01',physical_status:'proxy'}),
@@ -216,4 +217,30 @@ test('自定义命令与初始化判定可独立于项目运行', async () => {
   assert.deepEqual((await vault.getDeck('01')).deck,deck);
   assert.equal((await vault.lookupCard('Card')).vault_initialized,true);
   assert.ok(calls.includes('deck show --by-id 01') && calls.includes('card lookup Card'));
+  assert.ok(calls.includes('inventory search  --scope all --include-unowned'));
+});
+
+test('真实引擎下仅未持有槽位的牌仍进入本地词典且不计入默认库存', async t => {
+  const dir = mkdtempSync(join(tmpdir(),'mtg-unowned-dict-'));
+  t.after(() => rmSync(dir,{recursive:true,force:true}));
+  const client = new VaultClient(dir);
+  await client.command(['init', '--agent', 'test', '--reason', 'init']);
+  const deckPath = join(dir,'input_plan.txt');
+  const metaPath = join(dir,'meta.json');
+  writeFileSync(deckPath,'99 Forest\n1 Planned Only\n');
+  writeFileSync(metaPath, JSON.stringify({data:[
+    {name:'Forest', type_line:'Basic Land — Forest', color_identity:['G'], zh_name:'树林'},
+    {name:'Planned Only', type_line:'Legendary Creature', color_identity:['G'], zh_name:'仅规划主将'},
+  ]}));
+  await client.command(['deck','import','01',deckPath,'--owner','--default-source','unowned',
+    '--commander','Planned Only','--repo-txt-file','01_plan.txt','--metadata-json',metaPath,'--agent','test','--reason','plan']);
+  assert.deepEqual(await client.command(['inventory','search','','--scope','all']), []);
+  await client.refresh();
+  const entry = client.dictionary.find(row => row.en_name === 'Planned Only');
+  assert.equal(entry?.zh_name, '仅规划主将');
+  assert.equal(entry?.in_vault_hint, 'none');
+  const lookup = await client.lookupCard('Planned Only');
+  assert.equal(lookup.found, true);
+  assert.equal(lookup.owned, false);
+  assert.equal(lookup.own_deck_cards[0].physical_status, 'unowned');
 });

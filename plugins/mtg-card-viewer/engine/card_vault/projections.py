@@ -18,7 +18,7 @@ from pathlib import Path
 from . import db
 from .config import CONFIG_NAME, ROOT, guard_location, BUCKETS, CATEGORIES, filename
 from .db import initialized_at, meta, rows
-from .formats import frontmatter, read_registry, sections, table
+from .formats import frontmatter, read_registry, sections, slot_note_cell, table
 from .queries import slots
 
 
@@ -102,7 +102,7 @@ def deck_groups(d, cards, binder=True):
             if d["is_owner_deck"]:
                 row.append(status_text(r["physical_status"], d["binder_short_label"], binder))
             if with_notes:
-                row.append(r["note"])
+                row.append(slot_note_cell(r["note"]))
             records.append(row)
         yield md_table(group_headers, records)
 
