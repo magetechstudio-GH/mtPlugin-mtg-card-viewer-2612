@@ -98,3 +98,16 @@
 批量入册先逐条核对版本张数。版本合计超过该条申报张数时，整批以 `PRINTING_OVERFLOW` 拒绝。校验通过后，卡本按 `max` 或 `keep-verified` 合并时，版本分配受库存实际增量限制。总数未增加时，已登记的同系列、编号、语言和工艺保留原数量，新版本仅可使用尚未分配的张数。
 
 版本图与普通卡图共用本地鉴权的 `GET /api/image`。版本查询以 `set`、`cn`、`lang`、`face` 与英文牌名定位，先查指定语言。简中返回 404 时按系列和编号核对 mtgch.com 中文图，其余情况可回退到同一印刷的默认语言。发生回退时，响应头 `X-Printing-Lang-Fallback` 给出实际语言。版本元数据按系列、编号及请求语言独立缓存 30 天。Scryfall 返回 404 且找不到版本时缓存 24 小时。读取共享版本元数据后，才核对本次请求的英文牌名；不符时返回空。版本图与普通图共用 500 MB 图片缓存。
+
+## macOS 持续集成
+
+仓库所有者从本仓分支发往 `main` 的开放 PR 由 Mac Studio 自动检查。本机服务以 GitHub 的账号与仓库 ID 核对作者和分支来源，并在执行前重新确认 PR 的提交和仓库写权限。它检查该提交的 Node.js 22 和 Python 3.13，用独立工作目录运行 `npm run test`，向 GitHub 回写 `Mac Studio / macOS Smoke` 提交状态。同一提交已有结论时跳过。执行日志位于本机 `~/.local/share/mtg-macos-ci/logs/`。
+
+外部 PR 的 macOS 验证由所有者在 **Actions → macOS Smoke → Run workflow** 手动发起。先审查 PR，选择 `main` 上的工作流，再输入 PR 编号与已审查的完整头提交 SHA。GitHub 托管作业会比对当前提交后执行，结果在相应 Actions 运行页查看。Linux 的自动检查仍由主 CI 工作流执行。
+
+Mac Studio 使用已在钥匙串登录的仓库所有者 CLI 配置。装好并核对 ARM64 Node.js 22 与 Python 3.13 后，用 Python 3.13 运行 `scripts/install_macos_smoke.py --node-bin <Node 22 的 bin 目录> --gh-config-dir <所有者的 gh 配置目录>`。服务随该 macOS 用户登录启动。可通过 `launchctl print gui/<UID>/com.magetechstudio.mtg-macos-smoke` 和 `~/.local/share/mtg-macos-ci/service.log` 核对状态。
+
+| 设计沿革 | macOS 作业调度 |
+| --- | --- |
+| GitHub 独立检查 | 所有 PR 自动排入 GitHub 托管 macOS 队列。 |
+| Mac Studio 检查 | 本仓所有者 PR 自动使用 Mac Studio，外部 PR 的 macOS 检查由所有者手动发起。 |
