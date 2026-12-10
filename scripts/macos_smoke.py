@@ -117,12 +117,12 @@ def scan(args: argparse.Namespace) -> None:
         if not eligible(pr):
             continue
         number, sha = pr["number"], pr["head"]["sha"]
-        combined = github(f"repos/{REPO}/commits/{sha}/status?per_page=100")
-        if any(
-            item["context"] == CONTEXT and (item["creator"] or {}).get("id") == OWNER_ID
-            and item["state"] in {"success", "failure"}
-            for item in combined["statuses"]
-        ):
+        entries = github(f"repos/{REPO}/commits/{sha}/statuses?per_page=100", paginate=True)
+        last_status = next((
+            entry["state"] for entry in entries
+            if entry["context"] == CONTEXT and (entry["creator"] or {}).get("id") == OWNER_ID
+        ), None)
+        if last_status in {"success", "failure"}:
             continue
 
         collaborators = github(f"repos/{REPO}/collaborators?per_page=100", paginate=True)
