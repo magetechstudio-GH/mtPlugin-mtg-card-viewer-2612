@@ -1,0 +1,25 @@
+plugins/mtg-card-viewer/core/scryfall_client.mjs
+  s_29dc7080365d34::t_893b6d4f4391d1 112-117,354-355,382-383
+plugins/mtg-card-viewer/engine/card_vault/deck_input.py
+  s_29dc7080365d34::t_4d368632f6982f 49-56,87-90
+tests/engine/test_project_mode.py
+  s_29dc7080365d34::t_52411e6909f42a 1164-1195
+tests/js/scryfall_cache.test.mjs
+  s_29dc7080365d34::t_48a6552a54c504 949-1026
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "197a657d434b469a4fbf04ad818115562d6a296c",
+  "prompts": {},
+  "sessions": {
+    "s_29dc7080365d34": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "01a260cc-ab8a-77a2-9079-855951d2a604",
+        "model": "unknown"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}

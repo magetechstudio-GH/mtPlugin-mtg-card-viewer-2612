@@ -1,0 +1,14 @@
+scripts/macos_smoke.py
+  h_51b6c5233d39ff 120-125
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "64508d2b349e93c5f59281d62e03898dc7b35631",
+  "prompts": {},
+  "humans": {
+    "h_51b6c5233d39ff": {
+      "author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}

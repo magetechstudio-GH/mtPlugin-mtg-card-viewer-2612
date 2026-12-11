@@ -1,0 +1,59 @@
+plugins/mtg-card-viewer/engine/card_vault/queries.py
+  s_505e68c676cf3c::t_6d5f638e6545a9 146,173-174
+plugins/mtg-card-viewer/engine/card_vault/operations.py
+  s_505e68c676cf3c::t_6d5f638e6545a9 11,264-265,315-317,319-320,393-394,510,529,554,570-574,578-583,587,589
+  s_505e68c676cf3c::t_2c5b0103afced8 526-528
+  s_505e68c676cf3c::t_091c4675a0b712 530-532,551-553
+  s_505e68c676cf3c::t_d4f3f51b08fafb 555-557
+  s_579a5d72c24468::t_a851b000f3c370 524-525,533-550,558-559
+docs/ARCHITECTURE.md
+  s_505e68c676cf3c::t_70a4d30d0c5ad6 60-62
+plugins/mtg-card-viewer/core/vault_client.mjs
+  s_505e68c676cf3c::t_6d5f638e6545a9 192-194
+plugins/mtg-card-viewer/skills/mtg-project-vault/SKILL.md
+  s_505e68c676cf3c::t_70a4d30d0c5ad6 27-28,31
+plugins/mtg-card-viewer/engine/card_vault/deck_input.py
+  s_505e68c676cf3c::t_6d5f638e6545a9 16,93-99,117-118,120-123,144-159,166,168,170-172,178-179,181,193
+plugins/mtg-card-viewer/engine/card_vault/formats.py
+  s_505e68c676cf3c::t_6d5f638e6545a9 3,10-32
+  s_505e68c676cf3c::t_36b5c38b78fe8e 33-34
+tests/engine/test_card_vault.py
+  s_505e68c676cf3c::t_46cec6d40ea42a 24,32,398-537
+  s_505e68c676cf3c::t_13244fa3ed318f 538
+tests/js/vault_client.test.mjs
+  s_505e68c676cf3c::t_46cec6d40ea42a 37
+plugins/mtg-card-viewer/engine/card_vault/projections.py
+  s_505e68c676cf3c::t_6d5f638e6545a9 21,105
+plugins/mtg-card-viewer/skills/mtg-card-viewer/SKILL.md
+  s_505e68c676cf3c::t_70a4d30d0c5ad6 24-25
+plugins/mtg-card-viewer/engine/card_vault/cli.py
+  s_505e68c676cf3c::t_6d5f638e6545a9 141,199
+tests/engine/test_project_mode.py
+  s_505e68c676cf3c::t_46cec6d40ea42a 506-507
+plugins/mtg-card-viewer/engine/card_vault/invariants.py
+  s_505e68c676cf3c::t_6d5f638e6545a9 5,22-26
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "a9207765807ab61f67ddbd24093441fe88f42ab0",
+  "prompts": {},
+  "sessions": {
+    "s_505e68c676cf3c": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25e94-f668-77c0-9bdc-13f3162a1a7d",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    },
+    "s_579a5d72c24468": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "01a25eab-38e2-7032-96d7-bb8e20db48e5",
+        "model": "unknown"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}

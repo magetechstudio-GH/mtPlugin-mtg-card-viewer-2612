@@ -1,0 +1,19 @@
+tests/js/scryfall_cache.test.mjs
+  s_6fdf3085ea6586::t_b0a174ed6fd97f 58,61,63,68,70,77-78
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "9cebd96204fdb4fbc4f107deaf5b5c3c8096f579",
+  "prompts": {},
+  "sessions": {
+    "s_6fdf3085ea6586": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "01a26368-cbb5-7f23-8749-494e495252a6",
+        "model": "unknown"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}

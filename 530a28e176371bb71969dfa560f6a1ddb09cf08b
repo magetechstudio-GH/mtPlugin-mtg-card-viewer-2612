@@ -1,0 +1,19 @@
+docs/ARCHITECTURE.md
+  s_1d72757ed2c867::t_cab8879ae222ba 69
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "530a28e176371bb71969dfa560f6a1ddb09cf08b",
+  "prompts": {},
+  "sessions": {
+    "s_1d72757ed2c867": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "626d3c82-716a-41b1-bc7a-24522a7db994",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}

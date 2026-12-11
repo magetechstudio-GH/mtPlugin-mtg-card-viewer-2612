@@ -1,0 +1,25 @@
+scripts/macos_smoke.py
+  s_7d7c2b08768a4b::t_ba708d776cd5b4 1-174
+docs/ARCHITECTURE.md
+  s_7d7c2b08768a4b::t_ba708d776cd5b4 101-113
+scripts/install_macos_smoke.py
+  s_7d7c2b08768a4b::t_ba708d776cd5b4 1-65
+.github/workflows/macos.yml
+  s_7d7c2b08768a4b::t_ba708d776cd5b4 2,6-14,21,26-37,39-41,48
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "0e88fff189a9d68b76163fb1d21c045716dca6ae",
+  "prompts": {},
+  "sessions": {
+    "s_7d7c2b08768a4b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1a595-7726-7300-9bb7-5ebbf13d4cc7",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}

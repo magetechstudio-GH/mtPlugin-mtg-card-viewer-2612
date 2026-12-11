@@ -1,0 +1,21 @@
+plugins/mtg-card-viewer/engine/card_vault/migrate.py
+  s_1d72757ed2c867::t_9652d73c21c2a0 280-281,307
+tests/engine/test_project_mode.py
+  s_1d72757ed2c867::t_1a97fa4d42398a 13,654-675
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "0f213c18e660b13f4da3ee9b2603e6bd149d2a88",
+  "prompts": {},
+  "sessions": {
+    "s_1d72757ed2c867": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "626d3c82-716a-41b1-bc7a-24522a7db994",
+        "model": "unknown"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}

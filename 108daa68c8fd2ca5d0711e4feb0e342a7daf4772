@@ -1,0 +1,21 @@
+.github/workflows/ci.yml
+  s_1eac2ea4dec658::t_d3072cc7644536 30-31,49-50,56
+.github/workflows/macos.yml
+  s_1eac2ea4dec658::t_054dccce73c4c8 1-25
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "108daa68c8fd2ca5d0711e4feb0e342a7daf4772",
+  "prompts": {},
+  "sessions": {
+    "s_1eac2ea4dec658": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "01a260b3-3fa8-7020-8212-ca3fec6a833c",
+        "model": "unknown"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}

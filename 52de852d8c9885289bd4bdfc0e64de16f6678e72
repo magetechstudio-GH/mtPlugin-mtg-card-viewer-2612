@@ -1,0 +1,14 @@
+docs/ARCHITECTURE.md
+  h_51b6c5233d39ff 106,113
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "838c4201275ab13fba1c566fd18badedf7f1ce96",
+  "prompts": {},
+  "humans": {
+    "h_51b6c5233d39ff": {
+      "author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}

@@ -1,0 +1,16 @@
+plugins/mtg-card-viewer/engine/card_vault/operations.py
+  h_51b6c5233d39ff 683,685-708
+tests/engine/test_project_mode.py
+  h_51b6c5233d39ff 371,373,375,377-379,381,383-384
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "7e38215f63059c4a276151891205e3a236c1695c",
+  "prompts": {},
+  "humans": {
+    "h_51b6c5233d39ff": {
+      "author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}

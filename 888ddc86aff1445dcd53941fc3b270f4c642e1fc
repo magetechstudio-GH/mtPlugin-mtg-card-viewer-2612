@@ -1,0 +1,23 @@
+docs/ARCHITECTURE.md
+  s_1d72757ed2c867::t_a7b9130ef2ff86 136-138
+plugins/mtg-card-viewer/engine/card_vault/migrate.py
+  s_1d72757ed2c867::t_b02fbfb4fc8ff1 289-290,295-296,305-312,412,416
+tests/engine/test_project_mode.py
+  s_1d72757ed2c867::t_d67cc3d161f966 618-627,632-651
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "2790b38292c1fda81a578a056a14a2a569df30a4",
+  "prompts": {},
+  "sessions": {
+    "s_1d72757ed2c867": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "626d3c82-716a-41b1-bc7a-24522a7db994",
+        "model": "unknown"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}

@@ -1,0 +1,29 @@
+plugins/mtg-card-viewer/core/scryfall_client.mjs
+  s_177e5214c6f7a7::t_922c7585eb4801 112-117,386-387,414-415
+plugins/mtg-card-viewer/core/vault_client.mjs
+  s_177e5214c6f7a7::t_c9d72e7b963575 354-355
+plugins/mtg-card-viewer/engine/card_vault/deck_input.py
+  s_177e5214c6f7a7::t_69fd5309097325 49-56,87-90
+plugins/mtg-card-viewer/engine/card_vault/queries.py
+  s_177e5214c6f7a7::t_1891ea8658157f 48,50-52
+tests/engine/test_project_mode.py
+  s_177e5214c6f7a7::t_49fffff7f935e3 715-728,1178-1209
+tests/js/vault_client.test.mjs
+  s_177e5214c6f7a7::t_f404eefb51f489 8-12,49,51-52,54,99-112,209,212,217-219
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "a124b53e09ede3282025a30625000a0d1c100773",
+  "prompts": {},
+  "sessions": {
+    "s_177e5214c6f7a7": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a262cc-fc1a-7b13-be2a-bc150795e8c2",
+        "model": "unknown"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}

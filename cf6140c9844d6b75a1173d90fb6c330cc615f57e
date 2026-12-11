@@ -1,0 +1,70 @@
+plugins/mtg-card-viewer/engine/card_vault/config.py
+  s_3f12dcb133d577::t_bba188aa9e5c1a 58,60
+plugins/mtg-card-viewer/engine/card_vault/deck_input.py
+  s_1153882b5d9ae5::t_de94516231828b 110-113
+plugins/mtg-card-viewer/core/api_handlers.mjs
+  s_3f12dcb133d577::t_ec838bd8ae7f5b 21,31
+plugins/mtg-card-viewer/core/public/decks.css
+  s_1153882b5d9ae5::t_b1a6f138bcc33f 79
+docs/ARCHITECTURE.md
+  s_3f12dcb133d577::t_b57a9b2e62bbc5 46-47,57,59-60,62
+  s_1153882b5d9ae5::t_eae1809ca1dac1 32
+plugins/mtg-card-viewer/core/vault_client.mjs
+  s_3f12dcb133d577::t_d24cecd2949d65 24
+plugins/mtg-card-viewer/engine/card_vault/db.py
+  s_3f12dcb133d577::t_993c68fc3eaf6d 18-23,25-31
+  s_3f12dcb133d577::t_7418b382746924 16-17,32,72,311
+  s_3f12dcb133d577::t_b3899ef07df624 24,148-149,239-243,278-279,284,296,310,312-318,459,492-494
+  s_3f12dcb133d577::t_18b9cc14555e10 1
+  s_1153882b5d9ae5::t_d29959c86a8fcd 491
+tests/js/decks_viewer.test.mjs
+  s_1153882b5d9ae5::t_98a7401215430d 123-124,130,155,158-180,206,211-213
+tests/js/vault_client.test.mjs
+  s_1153882b5d9ae5::t_bbae9c652835f2 37,70
+tests/engine/test_project_mode.py
+  s_1153882b5d9ae5::t_3bfa76487d01f5 121,132,459-544,569
+  s_1153882b5d9ae5::t_d9fbf45efc709c 545-547,574,582,585,736,762,776
+tests/engine/test_card_vault.py
+  s_1153882b5d9ae5::t_1ffefda8b66da8 854,857,859-863,869
+  s_3f12dcb133d577::t_b2d1e7531620d5 858
+plugins/mtg-card-viewer/engine/card_vault/operations.py
+  s_3f12dcb133d577::t_1f3847e0b550b2 165-168,205-206,282,305,311,314-315,318,320-321,335,363,482-483,529-531,549,592,596
+plugins/mtg-card-viewer/core/public/app.js
+  s_1153882b5d9ae5::t_535259e95268dd 11,162
+plugins/mtg-card-viewer/core/public/decks.html
+  s_3f12dcb133d577::t_c01edd3af34092 39
+plugins/mtg-card-viewer/core/public/decks.js
+  s_3f12dcb133d577::t_62005bbb4d7faa 10,119,194-197,508
+plugins/mtg-card-viewer/core/public/styles.css
+  s_1153882b5d9ae5::t_9b79db209d9bcf 38
+plugins/mtg-card-viewer/engine/card_vault/cli.py
+  s_1153882b5d9ae5::t_2fc8f4226cc892 103-106,119,244-245,368
+plugins/mtg-card-viewer/engine/card_vault/projections.py
+  s_1153882b5d9ae5::t_3abb40e549dac8 65-66,278-280,283-285,290,456
+tests/js/viewer.test.mjs
+  s_1153882b5d9ae5::t_307c9d07330f6f 594-605
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "cf6140c9844d6b75a1173d90fb6c330cc615f57e",
+  "prompts": {},
+  "sessions": {
+    "s_1153882b5d9ae5": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "01a25e09-13c5-7070-b2fc-f3e14a289260",
+        "model": "unknown"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    },
+    "s_3f12dcb133d577": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25e09-13c5-7070-b2fc-f3e14a289260",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}

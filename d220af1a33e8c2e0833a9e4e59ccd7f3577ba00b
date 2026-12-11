@@ -1,0 +1,28 @@
+plugins/mtg-card-viewer/core/binder_payload.mjs
+  h_51b6c5233d39ff 142-146
+plugins/mtg-card-viewer/core/public/app.js
+  h_51b6c5233d39ff 398-399,420-421,452,454,477-482,513,609-616
+plugins/mtg-card-viewer/core/public/binders.js
+  h_51b6c5233d39ff 333-334,355-356,385-386,455-459,497,1078-1080
+plugins/mtg-card-viewer/core/public/decks.js
+  h_51b6c5233d39ff 756-757,778-779,808-809,877-881,919
+plugins/mtg-card-viewer/core/scryfall_client.mjs
+  h_51b6c5233d39ff 224-228,763-775,777-792,796-804,806-819,821,823-824,856-858
+tests/js/binders_viewer.test.mjs
+  h_51b6c5233d39ff 703-717
+tests/js/scryfall_cache.test.mjs
+  h_51b6c5233d39ff 1855-1911
+tests/js/viewer.test.mjs
+  h_51b6c5233d39ff 1039-1073
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "173736fcd079a6518bcca97e20e2b84a1b960291",
+  "prompts": {},
+  "humans": {
+    "h_51b6c5233d39ff": {
+      "author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}

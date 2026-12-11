@@ -1,0 +1,19 @@
+tests/js/mcp_server.test.mjs
+  s_7d7c2b08768a4b::t_a6730396a1f240 470-472
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "09a276142de4626da7be7bbbfd7b2fe437b2bc32",
+  "prompts": {},
+  "sessions": {
+    "s_7d7c2b08768a4b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a1a595-7726-7300-9bb7-5ebbf13d4cc7",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}

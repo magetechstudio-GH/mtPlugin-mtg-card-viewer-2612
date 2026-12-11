@@ -1,0 +1,16 @@
+.github/workflows/release.yml
+  h_51b6c5233d39ff 7-12,19,60,79,104-106,110-111,113-115,119-130,135,137-138,161-172
+README.md
+  h_51b6c5233d39ff 15
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "40c20f010d0df4b4330b43bec80f3202afbad946",
+  "prompts": {},
+  "humans": {
+    "h_51b6c5233d39ff": {
+      "author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}

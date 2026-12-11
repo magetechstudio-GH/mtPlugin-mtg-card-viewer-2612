@@ -1,0 +1,127 @@
+.codebuddy-plugin/marketplace.json
+  s_1d72757ed2c867::t_70808c84dc2736 3,14
+CHANGELOG.md
+  s_1d72757ed2c867::t_a61158c6083b41 8-13
+README.md
+  s_1d72757ed2c867::t_6bdf14b0045925 5-9
+docs/ARCHITECTURE.md
+  s_1d72757ed2c867::t_fc60dc99a08ca5 8,18-25,28,51-52,116-121
+package.json
+  s_1d72757ed2c867::t_223f2b2580f12d 3
+plugins/mtg-card-viewer/.codebuddy-plugin/plugin.json
+  s_1d72757ed2c867::t_9ff68d01d22590 4
+plugins/mtg-card-viewer/README.md
+  s_1d72757ed2c867::t_80464f46f6e99b 15-19
+plugins/mtg-card-viewer/core/api_handlers.mjs
+  s_1d72757ed2c867::t_bdb772dab51b8e 7-8,41-49,161-219,328-332
+plugins/mtg-card-viewer/core/binder_payload.mjs
+  s_1d72757ed2c867::t_ece4310b6c85b6 1-148
+plugins/mtg-card-viewer/core/cache_store.mjs
+  s_1d72757ed2c867::t_ccde68d54cab56 48-56
+plugins/mtg-card-viewer/core/public/app.js
+  s_1d72757ed2c867::t_7f699daa938dc2 229-234,630-635
+plugins/mtg-card-viewer/core/public/binders.css
+  s_1d72757ed2c867::t_af59cf9ebfb896 1-50
+plugins/mtg-card-viewer/core/public/binders.html
+  s_1d72757ed2c867::t_851b7c03a21f84 1-106
+plugins/mtg-card-viewer/core/public/binders.js
+  s_1d72757ed2c867::t_591ece70f05549 1-1455
+plugins/mtg-card-viewer/core/public/decks.html
+  s_1d72757ed2c867::t_c75eb57aeba2e3 21
+plugins/mtg-card-viewer/core/public/decks.js
+  s_1d72757ed2c867::t_1bb7c85c4b32d4 595-600,1036-1038,1085-1090
+plugins/mtg-card-viewer/core/public/index.html
+  s_1d72757ed2c867::t_c97c2c53405552 21
+plugins/mtg-card-viewer/core/public/viewer_singleton.js
+  s_1d72757ed2c867::t_101d1aeeb3e3d8 7,11-12,24-25,27,29,33-38,41,65,74,148-157,167-171,225-233,237,292,339-358
+plugins/mtg-card-viewer/core/scryfall_client.mjs
+  s_1d72757ed2c867::t_137dbaf2049836 112-117,153,242-273,347-355,386-387,414-415
+plugins/mtg-card-viewer/core/vault_client.mjs
+  s_1d72757ed2c867::t_14fec82710f823 1,13,37-73,163,177-180,186-187,190-192,194,202-243,245,348,354-355
+plugins/mtg-card-viewer/core/version.mjs
+  s_1d72757ed2c867::t_02a1bb690761c4 8
+plugins/mtg-card-viewer/engine/card_vault/binders.py
+  s_1d72757ed2c867::t_5173143124a363 1-712
+plugins/mtg-card-viewer/engine/card_vault/cli.py
+  s_1d72757ed2c867::t_f5ae2f95c602ff 15,40-45,68,103-122,234-239,297,327,333,376,391,445-449,568,593-594,608-613,654
+plugins/mtg-card-viewer/engine/card_vault/config.py
+  s_1d72757ed2c867::t_2c0aabfb902810 10,58,60
+plugins/mtg-card-viewer/engine/card_vault/db.py
+  s_1d72757ed2c867::t_5e6a08998cc56b 2,204-265,268-269,271-272,274-276,278-280,284-285,289-292,378-380,421,423,438,454-486,517-518,520-521,650,691
+plugins/mtg-card-viewer/engine/card_vault/deck_input.py
+  s_1d72757ed2c867::t_576275f0275eeb 13,49-56,87-90,156-157,164-166
+plugins/mtg-card-viewer/engine/card_vault/doctor.py
+  s_1d72757ed2c867::t_f9dc7c9f978346 68-69,72-74
+plugins/mtg-card-viewer/engine/card_vault/invariants.py
+  s_1d72757ed2c867::t_7de5e1db952d55 2-3,8,79-117,120-121
+plugins/mtg-card-viewer/engine/card_vault/migrate.py
+  s_1d72757ed2c867::t_651dd7b375982b 44-54,58,74,77-82,86-98,109-110,150,187-188,212-213,258,292,306
+plugins/mtg-card-viewer/engine/card_vault/operations.py
+  s_1d72757ed2c867::t_7ad30ed9b7a018 7,46,55,61,65,67,69,81,84-96,98,104,108,124,133,135-136,142-143,149,219,229,235-238,263,280-283,285-286,481,793-809,835-836,842,869-873,903-904
+plugins/mtg-card-viewer/engine/card_vault/printings.py
+  s_1d72757ed2c867::t_f5e9819b875935 64-68,70,75,82-86,89-95,104,119,134,158-159
+plugins/mtg-card-viewer/engine/card_vault/projections.py
+  s_1d72757ed2c867::t_5706db0ae329f5 19,71,75-78,188,194-210,226-227,237-238,245-255,373,376-377,438
+plugins/mtg-card-viewer/engine/card_vault/queries.py
+  s_1d72757ed2c867::t_e42c0b857d4aae 48,50-52,56-58,159
+plugins/mtg-card-viewer/package.json
+  s_1d72757ed2c867::t_cedae90630fe12 3
+plugins/mtg-card-viewer/server/http_server.mjs
+  s_1d72757ed2c867::t_2fa76fe310a2dd 5-8,10,26,29,31,35,47,52,65,68-69,90-99,112-117,123-124,149-150,160,162-163
+plugins/mtg-card-viewer/server/mcp_server.mjs
+  s_1d72757ed2c867::t_c8055ebd14b04a 3,8,27-28,90-91,93,108-109,125-134
+plugins/mtg-card-viewer/skills/mtg-card-viewer/SKILL.md
+  s_1d72757ed2c867::t_576c939f5fabaf 18-22
+scripts/validate.mjs
+  s_1d72757ed2c867::t_2858aeb49de806 47,49,52
+tests/engine/test_binder_suite.py
+  s_1d72757ed2c867::t_50208399243393 1-7
+tests/engine/test_card_vault.py
+  s_1d72757ed2c867::t_ea899d3dbeef29 231,309-310,619,1359
+tests/engine/test_project_mode.py
+  s_4582769ef1bd28::t_5a6a303d9bd66e 439,450,460-461,627,638,731-744,1089,1114,1143,1154,1194-1225,1291-1292
+tests/js/binders_viewer.test.mjs
+  s_1d72757ed2c867::t_ee1f9e0534181d 1-466
+tests/js/build_package.test.mjs
+  s_1d72757ed2c867::t_f0d7cac8d24211 34,45
+tests/js/decks_viewer.test.mjs
+  s_1d72757ed2c867::t_b97d263d6f492a 161-162
+tests/js/http_server.test.mjs
+  s_1d72757ed2c867::t_67ddae092563b3 152-270
+tests/js/mcp_server.test.mjs
+  s_1d72757ed2c867::t_6f1901cece327a 51,100,278-318
+tests/js/scryfall_cache.test.mjs
+  s_1d72757ed2c867::t_7dec3a6e4028ce 928-1081
+tests/js/vault_client.test.mjs
+  s_1d72757ed2c867::t_aa90cd8818e827 8-12,49,51-52,54,99-112,209,212,217-219,282-306
+tests/js/viewer.test.mjs
+  s_1d72757ed2c867::t_6148d065772eff 772-773,786-790
+tests/js/viewer_singleton.test.mjs
+  s_1d72757ed2c867::t_eac28b19341b0c 16,25,63,65,467-469,472,476-507
+tests/python/test_binders_v5.py
+  s_1d72757ed2c867::t_c3553fd680ae56 1-398
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "8d59b74d450169a9a799f9cae0f8dc016207817f",
+  "prompts": {},
+  "sessions": {
+    "s_1d72757ed2c867": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "626d3c82-716a-41b1-bc7a-24522a7db994",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    },
+    "s_4582769ef1bd28": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "01a26324-b074-7b02-a21e-84ea9d58c271",
+        "model": "unknown"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}
