@@ -139,7 +139,11 @@ export async function enrichBatch(batch, dictionary, cached, scryfall) {
     if (known || card) cards.set(op.en_name, cardMetadata(op.en_name, known, card));
     if (!op.set_code || !op.collector_number) continue;
     if (!lists.has(name)) lists.set(name, (await scryfall.getCardPrintings(card?.en_name || name)).printings);
-    const printing = lists.get(name).find(p => p.set_code === op.set_code && p.collector_number === op.collector_number);
+    const strippedCn = op.collector_number.replace(/^0+(?=[1-9])/, '');
+    const printing = lists.get(name).find(p => p.set_code === op.set_code && p.collector_number === op.collector_number)
+      || (strippedCn !== op.collector_number
+        ? lists.get(name).find(p => p.set_code === op.set_code && p.collector_number === strippedCn)
+        : undefined);
     // The engine accepts trusted printing metadata on the operation itself.
     if (printing) for (const key of ['set_name', 'rarity', 'released_at', 'scryfall_id']) op[key] = printing[key];
   }

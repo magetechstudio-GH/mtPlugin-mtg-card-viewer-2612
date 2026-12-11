@@ -221,6 +221,11 @@ async function withImageSlot(pool, limit, signal, fn) {
 // Match Python str.strip()/re \s, including NEL and the four ASCII separators.
 const stripPrintingField = value => value.replace(/^[\p{White_Space}\x1c-\x1f]+|[\p{White_Space}\x1c-\x1f]+$/gu, '');
 
+function collectorNumberCandidates(cn) {
+  const stripped = cn.replace(/^0+(?=[1-9])/, '');
+  return stripped && stripped !== cn ? [cn, stripped] : [cn];
+}
+
 export function printingFields(setCode, collectorNumber, language) {
   if ([setCode, collectorNumber, language].some(value => typeof value !== 'string')) return null;
   const set = stripPrintingField(setCode).toLowerCase();
@@ -749,64 +754,74 @@ export class ScryfallClient {
   }
 
   async loadPrinting(key, set, cn, lang) {
-    const path = api + '/cards/' + [set, cn].map(encodeURIComponent).join('/');
     const deferChinese = () => {
       const previous = this.store.readPrinting(key);
       const record = previous?.status === 'ok' ? previous : { status: 'unavailable' };
       return this.store.writePrinting(key, { ...record, savedAt: Date.now(),
         zhPrintingVersion: 1, zhRetryAt: Date.now() + RETRY_MS });
     };
-    let localized, retry = false;
-    if (lang) {
-      try {
-        const response = await this.request(path + '/' + encodeURIComponent(lang));
-        if (response) localized = await response.json();
-      } catch (error) {
-        if (lang !== 'zhs') throw error;
-        if (error.code === 'SCRYFALL_RATE_LIMITED') return deferChinese();
-        retry = true;
-      }
-    }
-    if (lang === 'zhs' && !localized && !retry) {
-      const result = await this.mtgchRequest('card', { set, collector_number: cn });
-      retry = result.outcome === 'unavailable';
-      const data = result.data;
-      if (result.outcome === 'hit' && data.set.toLowerCase() === set && data.collector_number === cn) {
-        const faces = mtgchFaces(data);
-        const images = faces.map(f => allowedMtgchImage(f.zhs_image?.image_uris));
-        if (images.some(Boolean)) {
-          const sharedLayout = data.separate_images === false || ['split', 'adventure', 'flip', 'room'].includes(data.layout);
-          if (sharedLayout) {
-            const shared = images[0] || images.find(Boolean);
-            images.fill(shared);
-          }
-          return this.store.writePrinting(key, { savedAt: Date.now(), status: 'ok', id: data.scryfall_id || '',
-            en_name: data.name, set_code: set, collector_number: cn, lang, resolved_lang: 'zhs',
-            zhPrintingVersion: 2, images, separate_images: !sharedLayout && Boolean(images[1] && images[0] !== images[1]) });
+    let anyRetry = false;
+    for (const candidate of collectorNumberCandidates(cn)) {
+      const path = api + '/cards/' + [set, candidate].map(encodeURIComponent).join('/');
+      let localized, retry = false;
+      if (lang) {
+        try {
+          const response = await this.request(path + '/' + encodeURIComponent(lang));
+          if (response) localized = await response.json();
+        } catch (error) {
+          if (lang !== 'zhs') throw error;
+          if (error.code === 'SCRYFALL_RATE_LIMITED') return deferChinese();
+          retry = true;
         }
       }
-    }
-    let data = localized;
-    if (!data) {
-      try {
-        const response = await this.request(path);
-        if (response) data = await response.json();
-      } catch (error) {
-        if (lang !== 'zhs') throw error;
-        return deferChinese();
+      if (lang === 'zhs' && !localized && !retry) {
+        const result = await this.mtgchRequest('card', { set, collector_number: candidate });
+        retry = result.outcome === 'unavailable';
+        const data = result.data;
+        if (result.outcome === 'hit' && data.set.toLowerCase() === set && data.collector_number === candidate) {
+          const faces = mtgchFaces(data);
+          const images = faces.map(f => allowedMtgchImage(f.zhs_image?.image_uris));
+          if (images.some(Boolean)) {
+            const sharedLayout = data.separate_images === false || ['split', 'adventure', 'flip', 'room'].includes(data.layout);
+            if (sharedLayout) {
+              const shared = images[0] || images.find(Boolean);
+              images.fill(shared);
+            }
+            return this.store.writePrinting(key, { savedAt: Date.now(), status: 'ok', id: data.scryfall_id || '',
+              en_name: data.name, set_code: set, collector_number: cn, lang, resolved_lang: 'zhs',
+              zhPrintingVersion: 2, images, separate_images: !sharedLayout && Boolean(images[1] && images[0] !== images[1]) });
+          }
+        }
       }
+      let data = localized;
+      if (!data) {
+        try {
+          const response = await this.request(path);
+          if (response) data = await response.json();
+        } catch (error) {
+          if (lang !== 'zhs') throw error;
+          return deferChinese();
+        }
+      }
+      if (data) {
+        const record = { savedAt: Date.now(), status: 'ok' };
+        if (lang === 'zhs') {
+          record.zhPrintingVersion = retry ? 1 : 2;
+          if (retry) record.zhRetryAt = Date.now() + RETRY_MS;
+        }
+        const faces = data.card_faces || [data];
+        Object.assign(record, { id: data.id, en_name: data.name, set_code: set,
+          collector_number: cn, lang, resolved_lang: data.lang || 'en',
+          images: faces.map(f => image(f.image_uris) || image(data.image_uris)),
+          separate_images: faces.length > 1 && faces.every(f => image(f.image_uris)) });
+        return this.store.writePrinting(key, record);
+      }
+      anyRetry ||= retry;
     }
-    const record = { savedAt: Date.now(), status: 'not_found' };
+    const record = { savedAt: Date.now(), status: 'not_found', cnFallbackVersion: 1 };
     if (lang === 'zhs') {
-      record.zhPrintingVersion = retry ? 1 : 2;
-      if (retry) record.zhRetryAt = Date.now() + RETRY_MS;
-    }
-    if (data) {
-      const faces = data.card_faces || [data];
-      Object.assign(record, { status: 'ok', id: data.id, en_name: data.name, set_code: set,
-        collector_number: cn, lang, resolved_lang: data.lang || 'en',
-        images: faces.map(f => image(f.image_uris) || image(data.image_uris)),
-        separate_images: faces.length > 1 && faces.every(f => image(f.image_uris)) });
+      record.zhPrintingVersion = anyRetry ? 1 : 2;
+      if (anyRetry) record.zhRetryAt = Date.now() + RETRY_MS;
     }
     return this.store.writePrinting(key, record);
   }
@@ -838,7 +853,9 @@ export class ScryfallClient {
     const ttl = record?.status === 'not_found' ? DAY : 30 * DAY;
     const upgrade = lang === 'zhs' && record?.status === 'ok' && record.zhRetryAt == null
       && !this.mtgchDisabled && (record.zhPrintingVersion || 1) < 2 && record.resolved_lang !== 'zhs';
-    if (!record || Date.now() - record.savedAt >= ttl || chineseRetryDue(record) || upgrade) {
+    const legacyNotFound = record?.status === 'not_found' && collectorNumberCandidates(cn).length > 1
+      && (record.cnFallbackVersion || 0) < 1;
+    if (!record || Date.now() - record.savedAt >= ttl || chineseRetryDue(record) || upgrade || legacyNotFound) {
       // Metadata is shared across faces and callers. Each image download keeps its own signal.
       if (!this.pendingPrintings.has(key)) {
         this.pendingPrintings.set(key, this.loadPrinting(key, set, cn, lang)

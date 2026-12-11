@@ -395,7 +395,8 @@ rulingsBox.ontoggle = () => {
   if (rulingsBox.open) return loadRulings();
 };
 
-let artRequest, artObject, artController;
+let artRequest, artObject, artController, printingFallback = false;
+const failedPrintingArt = new Set();
 async function displayArt(src) {
   if (artRequest === src) return;
   artController?.abort();
@@ -416,6 +417,8 @@ async function displayArt(src) {
     if (!controller.signal.aborted) {
       artRequest = null;
       if (artLang === 'printing' && card?.faces[face]?.image_url_en && src !== card.faces[face].image_url_en) {
+        failedPrintingArt.add(src);
+        printingFallback = true;
         artLang = 'en';
         renderDetail();
       } else $('zoom').hidden = true;
@@ -446,8 +449,9 @@ function renderDetail() {
   if (vault.is_game_changer || card?.is_game_changer) traits.append(badge('GC', 'gc'));
   const p = [...(vault.own_deck_cards || []), ...(vault.binder_items || []), ...(vault.idle_proxies || [])]
     .find(row => row.printings?.length)?.printings[0] || vault.unbound_transit_printings?.[0];
-  const versionImage = p && '/api/image?' + new URLSearchParams({ set: p.set_code, cn: p.collector_number,
+  const rawVersionImage = p && '/api/image?' + new URLSearchParams({ set: p.set_code, cn: p.collector_number,
     lang: p.lang || '', face, name: p.en_name || card?.en_name || selected });
+  const versionImage = rawVersionImage && !failedPrintingArt.has(rawVersionImage) ? rawVersionImage : null;
   $('art-printing').hidden = !versionImage;
   const selectedArt = artLang === 'printing' && !versionImage ? 'en' : artLang;
   const img = selectedArt === 'printing' ? versionImage : f?.['image_url_' + selectedArt];
@@ -470,7 +474,12 @@ async function selectCard(name, manual = true, refresh = false) {
   pinned = manual;
   const same = selected === name;
   selected = name;
-  if (!same) { face = 0; mode = 'zh'; artLang = 'printing'; resetRulings(); }
+  if (refresh) {
+    failedPrintingArt.clear();
+    if (printingFallback) { printingFallback = false; artLang = 'printing'; }
+    artRequest = null;
+  }
+  if (!same) { face = 0; mode = 'zh'; printingFallback = false; artLang = 'printing'; resetRulings(); }
   card = null;
   // Keep the previous layout in place while the next card loads.
   $('detail').inert = true;
@@ -501,7 +510,7 @@ async function selectCard(name, manual = true, refresh = false) {
   }
 }
 
-for (const lang of ['printing','en','zh']) $('art-' + lang).onclick = () => { artLang = lang; renderDetail(); };
+for (const lang of ['printing','en','zh']) $('art-' + lang).onclick = () => { printingFallback = false; artLang = lang; renderDetail(); };
 $('flip').onclick = () => {
   face = (face + 1) % card.faces.length;
   if (artLang === 'zh' && !card.faces[face].image_url_zh) artLang = 'en';
@@ -597,7 +606,14 @@ $('stock').onclick = async () => {
 };
 $('refresh').onclick = () => {
   poll();
-  if (rulingsBox.open) return loadRulings(true);
+  if (rulingsBox.open) {
+    if (failedPrintingArt.size) {
+      failedPrintingArt.clear();
+      if (printingFallback) { printingFallback = false; artLang = 'printing'; }
+      if (selected && card) renderDetail();
+    }
+    return loadRulings(true);
+  }
   if (selected) return selectCard(selected, pinned, true);
 };
 $('extract').onclick = async () => {

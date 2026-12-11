@@ -753,7 +753,8 @@ rulingsBox.ontoggle = () => {
   if (rulingsBox.open) return loadRulings();
 };
 
-let artRequest, artObject, artController;
+let artRequest, artObject, artController, printingFallback = false;
+const failedPrintingArt = new Set();
 async function displayArt(src) {
   if (artRequest === src) return;
   artController?.abort();
@@ -774,6 +775,8 @@ async function displayArt(src) {
     if (!controller.signal.aborted) {
       artRequest = null;
       if (artLang === 'printing' && card?.faces[face]?.image_url_en && src !== card.faces[face].image_url_en) {
+        failedPrintingArt.add(src);
+        printingFallback = true;
         artLang = 'en';
         renderDetail();
       } else $('zoom').hidden = true;
@@ -802,7 +805,8 @@ function renderDetail() {
   const legality = card?.commander_legal;
   if (legality) traits.append(badge(({ legal: 'EDH 合法', banned: 'EDH 禁牌' })[legality] || 'Commander · ' + legality));
   if (vault.is_game_changer || card?.is_game_changer) traits.append(badge('GC', 'gc'));
-  const versionImage = face ? selectedSlot?.printing_image_url_back : selectedSlot?.printing_image_url;
+  const rawVersionImage = face ? selectedSlot?.printing_image_url_back : selectedSlot?.printing_image_url;
+  const versionImage = rawVersionImage && !failedPrintingArt.has(rawVersionImage) ? rawVersionImage : null;
   $('art-printing').hidden = !versionImage;
   const selectedArt = artLang === 'printing' && !versionImage ? 'en' : artLang;
   const img = selectedArt === 'printing' ? versionImage : f?.['image_url_' + selectedArt];
@@ -870,7 +874,11 @@ async function openCard(name, refresh = false, slot) {
   const index = navigation.indexOf(name);
   $('position').textContent = '第 ' + (index + 1) + ' / ' + navigation.length + ' 张';
   $('previous').disabled = index <= 0; $('next').disabled = index >= navigation.length - 1;
-  if (name !== selected || !refresh) { face = 0; mode = 'zh'; artLang = 'printing'; resetRulings(); }
+  if (refresh) {
+    failedPrintingArt.clear();
+    if (printingFallback) { printingFallback = false; artLang = 'printing'; }
+  }
+  if (name !== selected || !refresh) { face = 0; mode = 'zh'; printingFallback = false; artLang = 'printing'; resetRulings(); }
   void displayArt(null);
   selected = name; card = null; $('detail').hidden = true;
   $('status').textContent = '正在读取 ' + name + '…';
@@ -908,7 +916,7 @@ $('stock').onclick = async () => {
     if (seq === modalSeq) { vault = result; assets(); renderDetail(); }
   } catch (e) { if (seq === modalSeq) $('status').textContent = e.message; }
 };
-for (const lang of ['printing','en','zh']) $('art-' + lang).onclick = () => { artLang = lang; renderDetail(); };
+for (const lang of ['printing','en','zh']) $('art-' + lang).onclick = () => { printingFallback = false; artLang = lang; renderDetail(); };
 $('flip').onclick = () => {
   face = (face + 1) % card.faces.length;
   if (artLang === 'zh' && !card.faces[face].image_url_zh) artLang = 'en';

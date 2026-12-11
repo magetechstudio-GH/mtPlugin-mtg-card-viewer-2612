@@ -1852,3 +1852,60 @@ test('冷启动 scanCards 跳过不可读缓存文件，其余牌照常登记', 
   assert.equal(cold.metaByName.get('good card')?.zh_name, '正常译名');
   assert.equal(cold.metaByName.has('blocked card'), false);
 });
+
+test('带前导零的印刷编号在精确查询 404 后自动回退去前导零（含 Scryfall 与 mtgch）', async t => {
+  const { store, client, calls } = setup(t, u => {
+    if (u.hostname === 'api.scryfall.com') {
+      if (u.pathname === '/cards/fic/287/en') return { ...base, name: "Stitcher's Supplier", lang: 'en', set: 'fic', collector_number: '287' };
+      if (u.pathname === '/cards/tst/007/en') return { ...base, name: 'Exact Leading Zero', lang: 'en', set: 'tst', collector_number: '007' };
+      return null;
+    }
+    if (u.hostname === 'mtgch.com') {
+      if (u.searchParams.get('set') === 'fic' && u.searchParams.get('collector_number') === '287') {
+        return { ...mtgchItem, name: "Stitcher's Supplier", set: 'fic', collector_number: '287' };
+      }
+      return null;
+    }
+    if (u.origin === 'https://images.mtgch.com') return new Response(webp);
+    if (u.hostname === 'cards.scryfall.io') return new Response(jpeg);
+    return null;
+  });
+
+  const enHit = await client.getPrintingImage('fic', '0287', 'en', 0, { expectedName: "Stitcher's Supplier" });
+  assert.deepEqual(enHit, { bytes: jpeg, resolvedLang: 'en', fallback: false });
+  assert.equal(store.readPrinting(printingKey('fic', '0287', 'en')).status, 'ok');
+  assert.ok(calls.some(c => c.url.pathname === '/cards/fic/0287/en'));
+  assert.ok(calls.some(c => c.url.pathname === '/cards/fic/287/en'));
+
+  const zhHit = await client.getPrintingImage('fic', '0287', 'zhs', 0, { expectedName: "Stitcher's Supplier" });
+  assert.deepEqual(zhHit, { bytes: webp, resolvedLang: 'zhs', fallback: false });
+  assert.equal(store.readPrinting(printingKey('fic', '0287', 'zhs')).resolved_lang, 'zhs');
+
+  const exactHit = await client.getPrintingImage('tst', '007', 'en', 0, { expectedName: 'Exact Leading Zero' });
+  assert.deepEqual(exactHit, { bytes: jpeg, resolvedLang: 'en', fallback: false });
+  assert.ok(!calls.some(c => c.url.pathname.startsWith('/cards/tst/7')));
+});
+
+test('旧版带前导零 not_found 缓存自动升级重查，真实不存在的版本写入版本号避免重复请求', async t => {
+  const { store, client, calls } = setup(t, u => {
+    if (u.hostname === 'api.scryfall.com' && u.pathname === '/cards/fic/287/en') {
+      return { ...base, name: "Stitcher's Supplier", lang: 'en', set: 'fic', collector_number: '287' };
+    }
+    if (u.hostname === 'cards.scryfall.io') return new Response(jpeg);
+    return null;
+  });
+
+  // Simulate a pre-fix 24h not_found cache without cnFallbackVersion.
+  store.writePrinting(printingKey('fic', '0287', 'en'), { savedAt: Date.now(), status: 'not_found' });
+  const upgraded = await client.getPrintingImage('fic', '0287', 'en', 0, { expectedName: "Stitcher's Supplier" });
+  assert.deepEqual(upgraded, { bytes: jpeg, resolvedLang: 'en', fallback: false });
+  assert.equal(store.readPrinting(printingKey('fic', '0287', 'en')).status, 'ok');
+
+  // Truly missing leading-zero collector number caches cnFallbackVersion=1 and skips repeat queries within 24h.
+  const missingKey = printingKey('fic', '09999', 'en');
+  assert.equal(await client.getPrintingImage('fic', '09999', 'en', 0), null);
+  assert.equal(store.readPrinting(missingKey).cnFallbackVersion, 1);
+  const countAfterFirst = calls.length;
+  assert.equal(await client.getPrintingImage('fic', '09999', 'en', 0), null);
+  assert.equal(calls.length, countAfterFirst);
+});

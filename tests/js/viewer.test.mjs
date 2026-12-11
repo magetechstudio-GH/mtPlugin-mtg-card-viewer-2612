@@ -1036,3 +1036,38 @@ test('三页顶栏导航保持固定顺序的单卡/套牌/牌册页签且当前
     assert.ok(tabs.every(t => (t.current ? t.tag === 'span' : t.tag === 'a')), file);
   }
 });
+
+test('版本卡图 404 回退英文后隐藏牌册版本按钮避免闪烁，手动刷新（含判例展开态）后自动重试版本图', async () => {
+  const card = { ...balaGed, faces: balaGed.faces.map((f, i) => ({ ...f, image_url_en: `/api/image?id=${balaGed.id}&face=${i}&lang=en` })) };
+  const row = { qty: 1, printings: [{ qty: 1, set_code: 'fic', collector_number: '0287', lang: 'en', finish: 'foil' }] };
+  const vault = { found: true, own_deck_cards: [], binder_items: [row], idle_proxies: [],
+    friend_deck_cards: [], precon_maybe_items: [], in_transit_items: [], unbound_transit_printings: [] };
+  let failPrinting = true;
+  const ui = await viewer(card, vault, {
+    getImage: params => params.get('set') && failPrinting ? new Response('', { status: 404 }) : new Response('image'),
+    getRulings: () => ({ rulings: [] }),
+  });
+  await nextRender();
+  assert.equal(ui.byId('art-printing').hidden, true);
+  assert.equal(ui.byId('art-en').attributes['aria-pressed'], 'true');
+  // Even with rulings drawer open, manual refresh clears failedPrintingArt and retries printing art.
+  await ui.toggle(true);
+  failPrinting = false;
+  await ui.byId('refresh').onclick();
+  await nextRender();
+  assert.equal(ui.byId('rulings-box').open, true);
+  assert.equal(ui.byId('art-printing').hidden, false);
+  assert.equal(ui.byId('art-printing').attributes['aria-pressed'], 'true');
+  // Collapse rulings, trigger failure again, then verify normal refresh also auto-retries printing art.
+  await ui.toggle(false);
+  failPrinting = true;
+  await ui.byId('refresh').onclick();
+  await nextRender();
+  assert.equal(ui.byId('art-printing').hidden, true);
+  assert.equal(ui.byId('art-en').attributes['aria-pressed'], 'true');
+  failPrinting = false;
+  await ui.byId('refresh').onclick();
+  await nextRender();
+  assert.equal(ui.byId('art-printing').hidden, false);
+  assert.equal(ui.byId('art-printing').attributes['aria-pressed'], 'true');
+});

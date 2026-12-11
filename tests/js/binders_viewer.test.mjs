@@ -700,3 +700,18 @@ for (const separate of [false,true]) test('牌册详情 · ' + (separate ? '冷�
   } else assert.deepEqual(titles(),[card.zh_name,card.en_name]);
   ui.get('dismiss').click();
 });
+
+test('牌册编辑弹窗中带前导零编号自动匹配无前导零印刷下拉项并保留原输入值', async () => {
+  const state = snapshot();
+  state.entries = [makeEntry('az','Alpha',1,{set_code:'cmm',collector_number:'0410',lang:'zhs',finish:'foil'})];
+  const p = await panel({state});
+  p.get('view-list').click();
+  p.find('编辑').click();
+  await wait();
+  assert.equal(p.get('set-code').value,'cmm');
+  assert.equal(p.get('collector-number').value,'0410');
+  assert.equal(p.get('printings').value,'0');
+  assert.equal(p.get('lang').disabled,false);
+  assert.equal(p.get('lang').value,'zhs');
+  assert.equal(p.get('finish').value,'foil');
+});
