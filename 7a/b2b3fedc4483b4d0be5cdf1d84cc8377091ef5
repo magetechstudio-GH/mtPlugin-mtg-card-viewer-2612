@@ -1,0 +1,21 @@
+plugins/mtg-card-viewer/core/public/decks.js
+  s_b213c9a9650da2::t_389aa23e3a2b0d 61,503,524,951-958,1076-1079,1139
+tests/js/decks_viewer.test.mjs
+  s_b213c9a9650da2::t_f50b37ffa97625 768-814
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "7ab2b3fedc4483b4d0be5cdf1d84cc8377091ef5",
+  "prompts": {},
+  "sessions": {
+    "s_b213c9a9650da2": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "01a26580-573d-77e1-ad27-803f4e0eac3d",
+        "model": "unknown"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}
