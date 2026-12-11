@@ -1,0 +1,19 @@
+plugins/mtg-card-viewer/core/public/styles.css
+  s_9b0142d379d504::t_b136089b14804c 23
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "f07112dfb643ceccd09f6f02b3413e322baa379d",
+  "prompts": {},
+  "sessions": {
+    "s_9b0142d379d504": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "01a265b6-d336-7ff3-bf82-b30c41fb692f",
+        "model": "unknown"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}
