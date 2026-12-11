@@ -1,0 +1,24 @@
+plugins/mtg-card-viewer/core/scryfall_client.mjs
+  s_a7772d41136df8::t_20babf92bd1971 156-158,292,391-394,404-419,432,724-726,728,730,733-734,736-737,741-744,746,752-772,774-783,785-792
+docs/ARCHITECTURE.md
+  s_a7772d41136df8::t_91636c6e4830c9 36-38,62
+tests/js/scryfall_cache.test.mjs
+  s_a7772d41136df8::t_cd6ce88f2ef0c3 1813-1839
+  s_a7772d41136df8::t_a3e082c1172da3 10,759,856-980,982-983,994-1059,1081-1082,1085
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "3b5c66494571b3e011e1ff0f82f0fd6a26cfc996",
+  "prompts": {},
+  "sessions": {
+    "s_a7772d41136df8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26580-573d-77e1-ad27-803f4e0eac3d",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}
