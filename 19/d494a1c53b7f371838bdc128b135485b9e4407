@@ -1,0 +1,43 @@
+tests/js/decks_viewer.test.mjs
+  s_35215f6734a527::t_9b5a8d437c0a71 673-767
+plugins/mtg-card-viewer/core/api_handlers.mjs
+  s_35215f6734a527::t_06f57605f7e1de 23-24,34-36,190,202
+plugins/mtg-card-viewer/core/public/app.js
+  s_b257b1bfdfb130::t_4027cd7fd91979 11,221,229-230
+plugins/mtg-card-viewer/core/public/binders.js
+  s_b257b1bfdfb130::t_65240e19f42883 10,152,160-161
+plugins/mtg-card-viewer/core/public/decks.css
+  s_b257b1bfdfb130::t_a05949c37fdd83 85-90
+plugins/mtg-card-viewer/core/public/decks.html
+  s_b257b1bfdfb130::t_c6bf5e75f8cd30 47
+plugins/mtg-card-viewer/core/public/decks.js
+  s_b257b1bfdfb130::t_4e5c62e5686dd9 10-35,120,122-124,126,129,136,146-151,178-188,245,621,629-630,1066-1069
+plugins/mtg-card-viewer/core/public/styles.css
+  s_b257b1bfdfb130::t_8dddba8e90a0a5 39
+plugins/mtg-card-viewer/engine/card_vault/queries.py
+  s_35215f6734a527::t_cd0df675b13095 111-131,135-136
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "19d494a1c53b7f371838bdc128b135485b9e4407",
+  "prompts": {},
+  "sessions": {
+    "s_35215f6734a527": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "01a2656d-a8e0-7f51-839c-e860ce01aed7",
+        "model": "unknown"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    },
+    "s_b257b1bfdfb130": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2656d-a8e0-7f51-839c-e860ce01aed7",
+        "model": "unknown"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}
