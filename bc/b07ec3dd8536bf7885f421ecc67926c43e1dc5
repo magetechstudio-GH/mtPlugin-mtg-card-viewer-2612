@@ -1,0 +1,30 @@
+plugins/mtg-card-viewer/core/scryfall_client.mjs
+  s_c18beef9b2df24::t_6a83905d2a0a94 740
+  s_c18beef9b2df24::t_977317d7f00c14 788
+  s_c18beef9b2df24::t_09266f60d8889f 2,294,376-378,396-398,408-420,437,439-440,447,497,741-743,751,759,761,763-764,768-769,789-790,802,804-805,809
+docs/ARCHITECTURE.md
+  s_c18beef9b2df24::t_6a83905d2a0a94 36,38,62
+tests/js/scryfall_cache.test.mjs
+  s_c18beef9b2df24::t_fe00b5fb6edb99 904-907,911-912,921-929,934,937-944,946-952,1002-1005,1016,1020,1022-1023,1030-1031,1035-1069,1087-1114,1157-1175,1177-1194
+  s_c18beef9b2df24::t_e6cc91116f8f4c 908-909,913-920,930-933,935-936,2023-2024,2054
+  s_c18beef9b2df24::t_77ead068536f64 1195,1762-1785,2021-2022,2025-2033,2035-2053,2055-2062,2074-2076
+  s_c18beef9b2df24::t_f32b8a276486cc 910,1176
+  s_c18beef9b2df24::t_977317d7f00c14 945,2034
+  s_c18beef9b2df24::t_bd477ff2ec49ae 1196,2077
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "bcb07ec3dd8536bf7885f421ecc67926c43e1dc5",
+  "prompts": {},
+  "sessions": {
+    "s_c18beef9b2df24": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2658f-e09c-7710-8301-f05902f52c60",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}
