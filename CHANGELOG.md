@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.0] - 2026-12-12
+
+- Add a live, read-only **套牌池 (`decks`)** scope to `/binders`, `binder show --decks`, `mtg_open_binder_viewer`, and the viewer singleton protocol, and include it in **全部馆藏 (`all`)**: shows owner-deck `genuine`, `proxy`, and `in_transit` cards with printing expansion (capping over-allocated printings to slot quantity), deterministic `de_*` IDs, clickable deck links, commander/status badges, multi-select deck-status chips (`正版` / `代牌` / `在途`), deck name/ID/status search, deterministic `all` group ordering (`physical binders → 未入册牌仓 → 套牌池`), auto-exit from binder simulation when focusing `decks`, Schema v4 read-only browsing, and an independent `deck_pool_revision` that refreshes deck entries without colliding with binder drafts (#36).
+- Share public card metadata and the 500 MiB card image cache across projects under the same cache directory (keeping per-project sessions isolated), store Chinese aliases alongside card records, deduplicate images by full source URL, and read printing artwork and resolved language atomically from the same printing record to prevent concurrent alias overwrites or mislabeled artwork languages (#38).
+- Remove the 10 s HTTP-layer refresh cooldown (relying on Scryfall/mtgch tiered rate limits), unify cached Chinese lookup state into `zh: { status, source, checkedAt, retryAt }` and printing lookup state with backward-compatible migration on read, and track per-card in-flight refreshes across `/`, `/decks`, and `/binders` so refresh buttons reliably disable while running and always recover on completion or error (#37).
+
 ## [1.5.4] - 2026-12-12
 
 - Replace single-select deck status buttons and `#physical` dropdown with multi-select presence-status chips (`正版` / `代牌` / `在途` / `在牌册中` / `未持有`) displaying live per-status card counts, combining cleanly with `仅 GC`, category, color identity, mana curve, and search filters, and auto-hiding on friend decks (#34).

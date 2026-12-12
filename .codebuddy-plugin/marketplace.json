@@ -1,6 +1,6 @@
 {
   "name": "magetechstudio-mtg-plugins",
-  "version": "1.5.4",
+  "version": "1.6.0",
   "description": "MageTech Studio 万智牌 WorkBuddy 插件市场（查牌、官方裁定译文与项目内牌册管理）",
   "owner": {
     "name": "MageTech Studio",
@@ -11,7 +11,7 @@
       "name": "mtg-card-viewer",
       "description": "万智牌查牌、官方裁定 AI 简体中文翻译与项目内牌册管理。",
       "description_en": "MTG card viewer with official Chinese text or English Oracle fallback, optional AI Simplified Chinese rulings translation, and project-local deck vault management.",
-      "version": "1.5.4",
+      "version": "1.6.0",
       "source": "./plugins/mtg-card-viewer",
       "category": "productivity",
       "author": {
