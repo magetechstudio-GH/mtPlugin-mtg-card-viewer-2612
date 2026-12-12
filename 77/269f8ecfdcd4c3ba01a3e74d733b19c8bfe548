@@ -1,0 +1,27 @@
+README.md
+  s_06cdb9e37a4125::t_1f0840796ec380 7
+plugins/mtg-card-viewer/core/public/binders.js
+  s_06cdb9e37a4125::t_70cec921d12da4 999,1018,1519-1534,1544
+plugins/mtg-card-viewer/engine/card_vault/binders.py
+  s_06cdb9e37a4125::t_1dae4070b21159 701-704
+tests/js/binders_viewer.test.mjs
+  s_06cdb9e37a4125::t_71d6965d445a8c 80-85,206-244
+tests/python/test_binders_v5.py
+  s_06cdb9e37a4125::t_893b7e69054747 183
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "77269f8ecfdcd4c3ba01a3e74d733b19c8bfe548",
+  "prompts": {},
+  "sessions": {
+    "s_06cdb9e37a4125": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "01a2682c-0b5a-7441-a533-941e7adba6e0",
+        "model": "unknown"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}
