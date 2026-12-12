@@ -106,7 +106,14 @@ export class CacheStore {
     const old = this.aliasesByName.get(name) || [];
     if (old.length !== aliases.length || aliases.some((alias, i) => alias !== old[i])) {
       for (const alias of old) {
-        if (this.aliases[alias] === en_name) delete this.aliases[alias];
+        if (aliases.includes(alias) || this.aliases[alias]?.toLowerCase() !== name) continue;
+        delete this.aliases[alias];
+        for (const [otherName, otherAliases] of this.aliasesByName) {
+          if (otherName !== name && otherAliases.includes(alias)) {
+            this.aliases[alias] = this.metaByName.get(otherName).en_name;
+            break;
+          }
+        }
       }
       for (const alias of aliases) this.aliases[alias] = en_name;
       this.aliasesByName.set(name, aliases);
@@ -156,8 +163,17 @@ export class CacheStore {
 
   writeCard(record) {
     if (!validId(record.card.id)) throw new Error('无效的牌张 ID');
-    atomicWrite(join(this.dir, 'cards', digest(record.card.en_name) + '.json'), JSON.stringify(record));
-    this.register(record);
+    const path = join(this.dir, 'cards', digest(record.card.en_name) + '.json');
+    let oldAliases;
+    try { oldAliases = readJson(path)?.aliases; }
+    catch { /* An unreadable previous record must not block a replacement. */ }
+    const aliases = [...new Set([
+      ...(Array.isArray(oldAliases) ? oldAliases : []),
+      ...(record.aliases ?? []),
+    ])];
+    const saved = { ...record, aliases };
+    atomicWrite(path, JSON.stringify(saved));
+    this.register(saved);
   }
 
   imageSource(id, face, lang) {
