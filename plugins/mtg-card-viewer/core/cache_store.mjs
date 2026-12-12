@@ -30,58 +30,30 @@ function readJson(path) {
 
 export const cacheDirectory = () => process.env.WORKBUDDY_MTG_CACHE_DIR || join(homedir(), '.local/share/workbuddy-mtg-card-viewer-cache');
 
-function cardWithChineseState(record, mtgchDisabled) {
-  if (!record || typeof record !== 'object') return null;
-  const { card } = record;
-  if (!card || typeof card !== 'object' || Array.isArray(card)) return null;
-  if (record.zh) return record;
-  const { zhChecked, zhCheckedVersion, zhRetryAt, ...entry } = record;
-  const { has_zh_print, zh_source } = card;
-  const legacyCheck = (zhCheckedVersion || 1) < 2;
-  const confirmed = zhChecked && !zhRetryAt && !legacyCheck;
-  // A completed legacy lookup can supply a fallback even if it needs another check.
-  const zh = { status: confirmed ? (has_zh_print ? 'found' : 'none') : 'unavailable',
-    source: zh_source || '', checkedAt: zhChecked ? entry.savedAt : null };
-  if (zhRetryAt != null) zh.retryAt = zhRetryAt;
-  else if (zhChecked && legacyCheck && !has_zh_print && !mtgchDisabled) zh.retryAt = 0;
-  return { ...entry, zh };
-}
-
-function printingWithRetry(record, lang, mtgchDisabled) {
-  if (!record) return record;
-  if (Object.hasOwn(record, 'retryAt')) {
-    if (Object.hasOwn(record, 'imageVersion')) return record;
-    // Records written before the image version was stored use the lookup outcome.
-    const imageVersion = (lang ?? record.lang) === 'zhs' && record.retryAt === null ? 2 : 1;
-    return { ...record, imageVersion };
-  }
-  const { zhPrintingVersion, zhRetryAt, ...entry } = record;
-  const imageVersion = zhPrintingVersion || 1;
-  // Legacy zhs records with an unresolved language must try mtgch once.
-  const unchecked = (lang ?? entry.lang) === 'zhs' && entry.status === 'ok' && entry.resolved_lang !== 'zhs'
-    && imageVersion < 2 && !mtgchDisabled;
-  return { ...entry, retryAt: zhRetryAt ?? (unchecked ? 0 : null), imageVersion };
-}
+export const imageKey = source => createHash('sha1').update(source).digest('hex');
 
 // Exact English names take precedence. A front face can identify just one full name.
-export function readCachedCard(store, name, options) {
-  const exact = store.readCard(name, options);
+export function readCachedCard(store, name) {
+  const exact = store.readCard(name);
   if (exact || name.includes(' // ')) return exact;
+  store.scanCards?.();
   const full = store.fullNameByFront?.get(name.toLowerCase());
-  return full ? store.readCard(full, options) : null;
+  return full ? store.readCard(full) : null;
 }
 
 export class CacheStore {
-  constructor(dir = cacheDirectory(),
+  constructor(dir = join(cacheDirectory(), 'shared-v3'),
     imageLimit = 500 * 1024 * 1024) {
     this.dir = dir;
     this.imageLimit = imageLimit;
     this.imageUrlById = new Map();
-    this.printingImageUrlByKey = new Map();
+    this.imageBytes = 0;
+    this.imageWrites = 0;
     this.metaByName = new Map();
     this.fullNameByFront = new Map();
-    this.scanned = false;
-    this.aliases = readJson(join(dir, 'zh-aliases.json')) || {};
+    this.cardStamps = new Map();
+    this.aliases = Object.create(null);
+    this.aliasesByName = new Map();
     this.version = 0;
   }
 
@@ -119,14 +91,6 @@ export class CacheStore {
     atomicWrite(join(this.dir, 'catalog-names.json'), JSON.stringify({ names, savedAt: Date.now() }));
   }
 
-  addAliases(entries) {
-    const aliases = { ...this.aliases, ...entries };
-    if (Object.entries(entries).every(([zh, en]) => this.aliases[zh] === en)) return;
-    atomicWrite(join(this.dir, 'zh-aliases.json'), JSON.stringify(aliases));
-    this.aliases = aliases;
-    this.version++;
-  }
-
   register(record) {
     if (!record?.card?.en_name || !validId(record.card.id)) return;
     this.imageUrlById.set(record.card.id, record.images);
@@ -136,11 +100,22 @@ export class CacheStore {
       if (!this.fullNameByFront.has(key)) this.fullNameByFront.set(key, en_name);
       else if (this.fullNameByFront.get(key)?.toLowerCase() !== en_name.toLowerCase()) this.fullNameByFront.set(key, null);
     }
-    const previous = this.metaByName.get(en_name.toLowerCase());
+    const name = en_name.toLowerCase();
+    const previous = this.metaByName.get(name);
+    const aliases = record.aliases || [];
+    const old = this.aliasesByName.get(name) || [];
+    if (old.length !== aliases.length || aliases.some((alias, i) => alias !== old[i])) {
+      for (const alias of old) {
+        if (this.aliases[alias] === en_name) delete this.aliases[alias];
+      }
+      for (const alias of aliases) this.aliases[alias] = en_name;
+      this.aliasesByName.set(name, aliases);
+      this.version++;
+    }
     if (previous && previous.id !== record.card.id) this.imageUrlById.delete(previous.id);
     if (!previous || previous.id !== record.card.id || previous.zh_name !== zh_name ||
         previous.color_identity !== color_identity || previous.is_game_changer !== is_game_changer) {
-      this.metaByName.set(en_name.toLowerCase(), { id: record.card.id, en_name, zh_name, color_identity, is_game_changer });
+      this.metaByName.set(name, { id: record.card.id, en_name, zh_name, color_identity, is_game_changer });
       this.version++;
     }
   }
@@ -154,71 +129,56 @@ export class CacheStore {
   }
 
   scanCards() {
-    if (this.scanned) return;
     const dir = join(this.dir, 'cards');
-    if (statSync(dir, { throwIfNoEntry: false })) {
-      for (const file of readdirSync(dir)) {
-        if (!file.endsWith('.json')) continue;
-        try { this.register(readJson(join(dir, file))); }
-        catch { /* Skip unreadable card cache files on startup. */ }
-      }
+    const stamp = statSync(dir, { bigint: true, throwIfNoEntry: false })?.mtimeNs;
+    if (stamp == null || stamp === this.cardsStamp) return;
+    for (const file of readdirSync(dir)) {
+      if (!file.endsWith('.json')) continue;
+      try {
+        const path = join(dir, file);
+        // Atomic replacement can publish a file written before our last scan.
+        const { mtimeNs, ino } = statSync(path, { bigint: true });
+        const previous = this.cardStamps.get(file);
+        if (previous?.mtimeNs === mtimeNs && previous.ino === ino) continue;
+        this.register(readJson(path));
+        this.cardStamps.set(file, { mtimeNs, ino });
+      } catch { /* Skip unreadable card cache files. */ }
     }
-    this.scanned = true;
+    this.cardsStamp = stamp;
   }
 
-  readCard(name, { mtgchDisabled = process.env.MTG_MTGCH_DISABLED === '1' } = {}) {
+  readCard(name) {
     const record = readJson(join(this.dir, 'cards', digest(name) + '.json'));
+    if (!record?.card || typeof record.card !== 'object' || Array.isArray(record.card)) return null;
     this.register(record);
-    return cardWithChineseState(record, mtgchDisabled);
+    return record;
   }
 
   writeCard(record) {
     if (!validId(record.card.id)) throw new Error('无效的牌张 ID');
-    const cardPath = join(this.dir, 'cards', digest(record.card.en_name) + '.json');
-    const previous = this.imageUrlById.get(record.card.id) ?? readJson(cardPath)?.images;
-    if (previous) {
-      for (const lang of ['en', 'zh']) {
-        for (const [face, source] of (previous[lang] || []).entries()) {
-          if (source && source !== record.images[lang]?.[face]) {
-            rmSync(join(this.dir, 'images', record.card.id + '_' + face + '_' + lang + '.jpg'), { force: true });
-          }
-        }
-      }
-    }
-    atomicWrite(cardPath, JSON.stringify(record));
+    atomicWrite(join(this.dir, 'cards', digest(record.card.en_name) + '.json'), JSON.stringify(record));
     this.register(record);
   }
 
   imageSource(id, face, lang) {
     if (!validId(id) || ![0, 1].includes(face) || !['en', 'zh'].includes(lang)) return null;
-    if (!this.imageUrlById.has(id)) this.scanCards();
+    this.scanCards();
     return this.imageUrlById.get(id)?.[lang]?.[face] || null;
   }
 
-  readPrinting(key, { lang, mtgchDisabled = process.env.MTG_MTGCH_DISABLED === '1' } = {}) {
+  readPrinting(key) {
     if (!validHash(key)) throw new Error('无效的版本缓存键');
-    if (!this.printingImageUrlByKey.has(key)) {
-      const record = readJson(join(this.dir, 'printings', key + '.json'));
-      if (record) this.printingImageUrlByKey.set(key, record);
-    }
-    return printingWithRetry(this.printingImageUrlByKey.get(key), lang, mtgchDisabled);
+    return readJson(join(this.dir, 'printings', key + '.json')) ?? undefined;
   }
 
-  writePrinting(key, record, { lang = record.lang, mtgchDisabled } = {}) {
-    const previous = this.readPrinting(key, { lang, mtgchDisabled });
-    const { imageVersion } = printingWithRetry(record, lang, mtgchDisabled);
-    for (const face of [0, 1]) {
-      if (previous?.images?.[face] !== record.images?.[face] || previous?.resolved_lang !== record.resolved_lang
-          || (previous?.imageVersion || 1) !== imageVersion) {
-        rmSync(join(this.dir, 'images', 'print_' + key + '_' + face + '.jpg'), { force: true });
-      }
-    }
+  writePrinting(key, record) {
+    if (!validHash(key)) throw new Error('无效的版本缓存键');
     atomicWrite(join(this.dir, 'printings', key + '.json'), JSON.stringify(record));
-    this.printingImageUrlByKey.set(key, record);
     return record;
   }
 
   readImage(key) {
+    if (!validHash(key)) throw new Error('无效的卡图缓存键');
     const path = join(this.dir, 'images', key);
     try {
       const data = readFileSync(path);
@@ -232,21 +192,32 @@ export class CacheStore {
   }
 
   writeImage(key, data) {
+    if (!validHash(key)) throw new Error('无效的卡图缓存键');
     const dir = join(this.dir, 'images');
-    atomicWrite(join(dir, key), data);
-    const entries = readdirSync(dir).filter(file => file.endsWith('.jpg')).map(file => {
+    const path = join(dir, key);
+    const oldSize = statSync(path, { throwIfNoEntry: false })?.size ?? 0;
+    atomicWrite(path, data);
+    this.imageBytes += data.byteLength - oldSize;
+    this.imageWrites++;
+    const now = Date.now();
+    if (this.imageScanAt != null && now - this.imageScanAt < 30000
+        && this.imageBytes < this.imageLimit * 0.8 && this.imageWrites < 32) return;
+
+    const entries = readdirSync(dir).filter(validHash).map(file => {
       const path = join(dir, file);
       const stat = statSync(path, { throwIfNoEntry: false });
       if (!stat) return null;
       const { size, atimeMs, mtimeMs } = stat;
       return { path, size, used: atimeMs || mtimeMs };
     }).filter(Boolean);
-    let total = entries.reduce((sum, item) => sum + item.size, 0);
-    if (total <= this.imageLimit) return;
+    this.imageScanAt = now;
+    this.imageWrites = 0;
+    this.imageBytes = entries.reduce((sum, item) => sum + item.size, 0);
+    if (this.imageBytes <= this.imageLimit) return;
     for (const item of entries.sort((a, b) => a.used - b.used)) {
       rmSync(item.path, { force: true });
-      total -= item.size;
-      if (total <= this.imageLimit) break;
+      this.imageBytes -= item.size;
+      if (this.imageBytes <= this.imageLimit) break;
     }
   }
 }

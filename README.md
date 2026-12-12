@@ -69,3 +69,4 @@ npm run build       # 构建 dist/marketplace 与确定性市场 zip
 - 本仓库源代码采用 [MIT License](LICENSE) 开源。
 - **Wizards of the Coast Fan Content Policy**：本项目是非官方粉丝内容（unofficial Fan Content），依据 Wizards of the Coast Fan Content Policy 允许创建，未经威世智批准或背书。万智牌（Magic: The Gathering）相关卡牌名称、卡图、法术力符号及规则文本之版权归 Wizards of the Coast LLC 所有，不适用本仓库的 MIT 协议。
 - **第三方数据源**：卡牌元数据、卡图与官方裁定由 [Scryfall API](https://scryfall.com/docs/api) 提供；可选战术组合同步由 [Commander Spellbook](https://commanderspellbook.com/) 提供。本插件内置缓存并遵循官方请求礼仪与自定义 `User-Agent`。
+- **本地缓存**：同一缓存根目录下的项目共用 `shared-v3/` 中的卡面、印刷版本、卡图、裁定、译文和牌名目录。卡图合计上限为 500 MiB。升级后按需重新下载，旧缓存不会自动迁移或删除。确认不再使用旧版后，可手动清理各项目目录下的旧卡牌缓存，请保留 `<项目标识>/sessions/` 中的会话记录。
