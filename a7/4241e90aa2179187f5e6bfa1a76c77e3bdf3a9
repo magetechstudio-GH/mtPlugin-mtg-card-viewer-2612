@@ -1,0 +1,20 @@
+docs/reviews/2026-12-11_设计修改方案.md
+  s_f1888927c437cd::t_4c21b0b6d3173b 94-113
+  s_f1888927c437cd::t_2663cf797a1fee 114-139
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "a74241e90aa2179187f5e6bfa1a76c77e3bdf3a9",
+  "prompts": {},
+  "sessions": {
+    "s_f1888927c437cd": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2686f-9b8a-78c3-9310-5bdd5fbac982",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}
