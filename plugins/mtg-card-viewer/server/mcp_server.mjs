@@ -171,7 +171,7 @@ async function bindSession(explicit, request, { warm = false } = {}) {
     throw new RpcError(-32602, '必须先设定一个工作区/项目目录并与用户确认；请在首次调用传入存在的项目绝对目录 repo_dir');
   }
   const projectId = createHash('sha256').update(repoDir).digest('hex').slice(0,12);
-  const store = new CacheStore(join(cacheDirectory(), projectId));
+  const store = new CacheStore();
   store.scanCards();
   const vault = new VaultClient(repoDir);
   let sessionId = process.env.CODEBUDDY_SESSION_ID?.trim() || process.env.CLAUDE_SESSION_ID?.trim() || undefined;

@@ -55,6 +55,7 @@ export function createApi({ store, vault, scryfall, session, translator, project
   const fail = (status, error) => Response.json({ error }, { status });
   let matcher, dictionaryKey;
   function dictionary() {
+    store?.scanCards?.();
     const key = [vault.version, scryfall?.catalog?.savedAt, store?.version].join('/');
     if (dictionaryKey !== key) {
       matcher = new CardMatcher(vault.dictionary, scryfall?.catalog?.names, store?.aliases, store?.metaByName);
@@ -96,7 +97,7 @@ export function createApi({ store, vault, scryfall, session, translator, project
   get('/api/vault/status', vaultStatus);
 
   const inFlight = new Set(), cooldownUntil = new Map(), zhCooldownUntil = new Map();
-  const cached = name => readCachedCard(store, name, { mtgchDisabled: scryfall?.mtgchDisabled });
+  const cached = name => readCachedCard(store, name);
   const safeCached = name => {
     try { return cached(name); } catch { return null; }
   };

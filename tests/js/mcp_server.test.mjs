@@ -17,11 +17,10 @@ function fixture(t) {
   const tmp = realpathSync(mkdtempSync(join(tmpdir(),'wb-mcp-'))), repo = join(tmp,"测试 (O'Brien)");
   mkdirSync(repo); t.after(()=>rmSync(tmp,{recursive:true,force:true}));
   const project = createHash('sha256').update(repo).digest('hex').slice(0,12);
-  const cache = join(tmp,'cache'), store = new CacheStore(join(cache,project));
+  const cache = join(tmp,'cache'), store = new CacheStore(join(cache,'shared-v3'));
   store.writeCatalog(['Sol Ring']);
-  store.writeCard({savedAt:Date.now(),zhChecked:true,images:{en:[],zh:[]},
+  store.writeCard({savedAt:Date.now(),zh:{status:'found',source:'scryfall',checkedAt:Date.now()},aliases:['阳光戒'],images:{en:[],zh:[]},
     card:{id,en_name:'Sol Ring',zh_name:'阳光戒',faces:[{name:'Sol Ring',oracle_text:'Add {C}{C}.'}]}});
-  store.addAliases({'阳光戒':'Sol Ring'});
   const ruling = 'An English ruling.';
   store.writeRulings(id,[{published_at:'2025-01-01',comment:ruling,source:'wotc'}]);
   const translationKey = createHash('sha1').update(JSON.stringify({v:1,kind:'rulings',cardName:'Sol Ring',texts:[ruling]})).digest('hex');
@@ -29,6 +28,28 @@ function fixture(t) {
   return {tmp,repo,project,env:{CODEBUDDY_PROJECT_DIR:'',CLAUDE_PROJECT_DIR:'',CODEBUDDY_SESSION_ID:'',CLAUDE_SESSION_ID:'',
     WORKBUDDY_MTG_CACHE_DIR:cache,MTG_TRANSLATE_API_KEY:'',OPENAI_API_KEY:'',MTG_TRANSLATE_OPENAI_API_KEY:'',GEMINI_API_KEY:'',GOOGLE_API_KEY:''}};
 }
+test('不同项目复用共享牌名，保留原会话且不迁移旧项目缓存', async t => {
+  const { tmp, repo, project, env } = fixture(t);
+  const cache = env.WORKBUDDY_MTG_CACHE_DIR;
+  const legacy = new CacheStore(join(cache, project));
+  legacy.writeCatalog(['Old']);
+  const other = join(tmp, 'second');
+  mkdirSync(other);
+  const session = join(cache, project, 'sessions', 'same.json');
+  mkdirSync(join(cache, project, 'sessions'));
+  writeFileSync(session, JSON.stringify({ version: 1, cards: [], focus: { card: 'Old', seq: 1 } }));
+  for (const dir of [repo, other]) {
+    const client = openClient(t, { cwd: tmp, env: { ...env, CODEBUDDY_PROJECT_DIR: dir, CODEBUDDY_SESSION_ID: 'same' } });
+    await client.init();
+    const result = await client.call('mtg_record_mentions', { cards: ['阳光戒'] });
+    assert.equal(result.card_links[0].en_name, 'Sol Ring');
+    const state = JSON.parse(readFileSync(join(cache, result.project_id, 'sessions', 'same.json'), 'utf8'));
+    assert.equal(state.cards[0].mentions, 1);
+    assert.equal(state.focus.card, dir === repo ? 'Old' : null);
+  }
+  assert.deepEqual(legacy.readCatalog().names, ['Old']);
+});
+
 test('WorkBuddy 环境自动绑定项目真实路径并按宿主会话保存提及', async t => {
   const {tmp, repo, env} = fixture(t);
   const workspace = join(tmp, 'workspace-link');

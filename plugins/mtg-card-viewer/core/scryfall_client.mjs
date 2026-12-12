@@ -1,5 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import { DAY, printingKey, readCachedCard, validId } from './cache_store.mjs';
+import { DAY, imageKey, printingKey, readCachedCard, validId } from './cache_store.mjs';
 
 import { USER_AGENT } from './version.mjs';
 
@@ -115,21 +115,20 @@ function applyChineseLookup(record, { zh, source, retry }) {
     zh_image_source: zh?.image_source || '', zh_print_set: zh?.set || '', zh_print_set_name: zh?.set_name || '' };
   delete card.zh_error;
   const sources = [];
-  const aliases = Object.fromEntries((zh?.aliases || []).map(alias => [alias, card.en_name]));
+  const aliases = new Set(zh?.aliases);
   card.faces = card.faces.map((face, i) => {
     const z = zh?.card_faces?.[i] || (card.faces.length === 1 ? zh : null);
     sources.push(image(z?.image_uris) || image(zh?.image_uris));
-    if (z?.printed_name) aliases[z.printed_name] = card.en_name;
+    if (z?.printed_name) aliases.add(z.printed_name);
     return { ...face, printed_name: z?.printed_name || '', printed_text: z?.printed_text || '',
       printed_type_line: z?.printed_type_line || '', image_url_zh: sources[i] ? imageRoute(card.id, i, 'zh') : null };
   });
   card.zh_name = zh?.printed_name || card.faces.map(f => f.printed_name).filter(Boolean).join(' // ');
-  if (card.zh_name) aliases[card.zh_name] = card.en_name;
+  if (card.zh_name) aliases.add(card.zh_name);
   const checkedAt = Date.now();
   const state = retry ? { status: 'unavailable', source, checkedAt, retryAt: checkedAt + RETRY_MS }
     : { status: zh ? 'found' : 'none', source, checkedAt };
-  const updated = { ...record, card, zh: state, images: { ...record.images, zh: sources } };
-  return { updated, aliases };
+  return { ...record, card, zh: state, aliases: [...aliases], images: { ...record.images, zh: sources } };
 }
 
 const oracleQuery = ids => '(' + ids.map(id => 'oracleid:' + id).join(' OR ') + ') lang:zhs';
@@ -394,7 +393,7 @@ export class ScryfallClient {
   }
 
   backgroundRecord({ enName, savedAt }) {
-    const current = this.store.readCard(enName, { mtgchDisabled: this.mtgchDisabled });
+    const current = this.store.readCard(enName);
     return current && current.savedAt === savedAt && !this.hasPendingCard(enName)
       && this.needsChinese(current, { requireOracleId: true }) ? current : null;
   }
@@ -402,8 +401,8 @@ export class ScryfallClient {
   commitBackgroundChinese(item, opSeq, lookup) {
     const current = this.backgroundRecord(item);
     if (!current) return false;
-    const { updated, aliases } = applyChineseLookup(current, lookup);
-    return this.commitCard(updated, opSeq, { degraded: lookup.retry, aliases }) === updated.card;
+    const updated = applyChineseLookup(current, lookup);
+    return this.commitCard(updated, opSeq, { degraded: lookup.retry }) === updated.card;
   }
 
   prefetchChinese(names, options) {
@@ -432,7 +431,7 @@ export class ScryfallClient {
     for (const [oid, entry] of this.batchZhsCache) if (entry.until <= now) this.batchZhsCache.delete(oid);
     for (const name of new Set(names)) {
       let record;
-      try { record = readCachedCard(this.store, name, { mtgchDisabled: this.mtgchDisabled }); }
+      try { record = readCachedCard(this.store, name); }
       catch {
         summary.failed.add(name.toLowerCase());
         continue;
@@ -700,16 +699,15 @@ export class ScryfallClient {
     return this.pending.get(key);
   }
 
-  commitCard(entry, opSeq, { degraded = false, aliases } = {}) {
+  commitCard(entry, opSeq, { degraded = false } = {}) {
     const name = entry.card.en_name;
     const canonical = name.toLowerCase();
-    const current = this.store.readCard(name, { mtgchDisabled: this.mtgchDisabled });
+    const current = this.store.readCard(name);
     if (opSeq < (this.cardCommittedSeq.get(canonical) || 0)) return current?.card || entry.card;
     if (degraded && (current?.zh.status === 'found' || current?.zh.status === 'none')
         && !(current.zh.retryAt > Date.now())
         && this.fresh(current) && !isPoisonedShellCard(current.card))
       return current.card;
-    if (aliases) this.store.addAliases(aliases);
     this.store.writeCard(entry);
     this.cardCommittedSeq.set(canonical, opSeq);
     return entry.card;
@@ -717,12 +715,7 @@ export class ScryfallClient {
 
   async loadCard(name, refresh) {
     const opSeq = ++this.cardOpSeq;
-    const options = { mtgchDisabled: this.mtgchDisabled };
-    let old = this.store.readCard(name, options);
-    if (!old) {
-      this.store.scanCards();
-      old = readCachedCard(this.store, name, options);
-    }
+    const old = readCachedCard(this.store, name);
     let record = old;
     if (!refresh && old?.zh.retryAt > Date.now()) return old.card;
     try {
@@ -741,8 +734,8 @@ export class ScryfallClient {
         const zh = { status: 'unavailable', source: fallback.zh.source, checkedAt: null, retryAt: Date.now() + RETRY_MS };
         return this.commitCard({ ...fallback, card, zh }, opSeq, { degraded: true });
       }
-      const { updated, aliases } = applyChineseLookup(record, lookup);
-      return this.commitCard(updated, opSeq, { degraded: lookup.retry, aliases });
+      const updated = applyChineseLookup(record, lookup);
+      return this.commitCard(updated, opSeq, { degraded: lookup.retry });
     } catch (error) {
       if (old?.zh.checkedAt != null) return old.card;
       if (!record) throw error;
@@ -752,13 +745,9 @@ export class ScryfallClient {
   }
 
   async loadPrinting(key, set, cn, lang) {
-    const options = { lang, mtgchDisabled: this.mtgchDisabled };
-    const save = record => {
-      const imageVersion = lang === 'zhs' && record.retryAt === null ? 2 : 1;
-      return this.store.writePrinting(key, { ...record, imageVersion }, options);
-    };
+    const save = record => this.store.writePrinting(key, record);
     const deferChinese = () => {
-      const previous = this.store.readPrinting(key, options);
+      const previous = this.store.readPrinting(key);
       const record = previous?.status === 'ok' ? previous : { status: 'unavailable' };
       const savedAt = Date.now();
       return save({ ...record, savedAt, retryAt: savedAt + RETRY_MS });
@@ -818,7 +807,7 @@ export class ScryfallClient {
       anyRetry ||= retry;
     }
     const savedAt = Date.now();
-    return save({ savedAt, status: anyRetry ? 'unavailable' : 'not_found', cnFallbackVersion: 1,
+    return save({ savedAt, status: anyRetry ? 'unavailable' : 'not_found',
       retryAt: anyRetry ? savedAt + RETRY_MS : null });
   }
 
@@ -845,12 +834,10 @@ export class ScryfallClient {
     lang = fields.lang;
     signal?.throwIfAborted();
     const key = printingKey(set, cn, lang);
-    let record = this.store.readPrinting(key, { lang, mtgchDisabled: this.mtgchDisabled });
+    let record = this.store.readPrinting(key);
     const ttl = record?.status === 'not_found' ? DAY : 30 * DAY;
-    const legacyNotFound = record?.status === 'not_found' && collectorNumberCandidates(cn).length > 1
-      && (record.cnFallbackVersion || 0) < 1;
     const retryDue = Number.isFinite(record?.retryAt) && Date.now() >= record.retryAt;
-    if (!record || Date.now() - record.savedAt >= ttl || retryDue || legacyNotFound) {
+    if (!record || Date.now() - record.savedAt >= ttl || retryDue) {
       // Metadata is shared across faces and callers. Each image download keeps its own signal.
       if (!this.pendingPrintings.has(key)) {
         this.pendingPrintings.set(key, this.loadPrinting(key, set, cn, lang)
@@ -864,7 +851,7 @@ export class ScryfallClient {
     const source = record.images[face];
     const url = allowedImageUrl(source);
     if (!url) return null;
-    const file = 'print_' + key + '_' + face + '.jpg';
+    const file = imageKey(source);
     let bytes = this.store.readImage(file);
     if (!detectImageMime(bytes)) {
       bytes = await this.downloadImage(url, signal);
@@ -880,7 +867,7 @@ export class ScryfallClient {
     const source = this.store.imageSource(id, face, lang);
     const url = allowedImageUrl(source);
     if (!url) return null;
-    const key = id + '_' + face + '_' + lang + '.jpg';
+    const key = imageKey(source);
     const cached = this.store.readImage(key);
     if (detectImageMime(cached)) return cached;
     const bytes = await this.downloadImage(url, signal);
