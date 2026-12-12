@@ -1,0 +1,67 @@
+plugins/mtg-card-viewer/core/public/app.js
+  s_f58ff02c9a3744::t_e710f93020cbba 18-23,33,89,96-100,102-108,142,631,637,647,700-701
+  s_f58ff02c9a3744::t_6bb4ebbc65aca3 702
+  s_f58ff02c9a3744::t_842db7724490be 112,654-655,722
+tests/js/viewer.test.mjs
+  s_f58ff02c9a3744::t_5181b6553715fc 79,130,916-918,1160-1161,1179-1182,1190-1194
+  s_f58ff02c9a3744::t_12a5841973c457 906-913,915,920-953,958-970
+  s_f58ff02c9a3744::t_258d75fe7f038a 914,919
+  s_f58ff02c9a3744::t_b80990445fde67 152,793-800,954-957
+  s_f58ff02c9a3744::t_27224a71fbb0f2 883,891-896,898-899,1119-1120
+tests/js/mcp_server.test.mjs
+  s_f58ff02c9a3744::t_d84469047323ff 48-51,56-72,75,77-81,192,197-200
+  s_f58ff02c9a3744::t_dc78594801e1bb 73-74,76
+tests/js/decks_viewer.test.mjs
+  s_f58ff02c9a3744::t_511400e4900fc4 690-724
+  s_f58ff02c9a3744::t_d0d9a0d4db4ab1 750
+tests/js/http_server.test.mjs
+  s_f58ff02c9a3744::t_b4b2355d5c6a35 12-15,124-188,194,222-223,256-258,303-305,410,431-432
+plugins/mtg-card-viewer/core/public/binders.js
+  s_f58ff02c9a3744::t_ca751bc2ddb4df 17,19,27,1578,1583-1588,1592,1598,1603-1606
+  s_f58ff02c9a3744::t_6a1cf7c5bf48a5 1575
+  s_f58ff02c9a3744::t_04f4af747db4b5 37,662
+tests/js/binders_viewer.test.mjs
+  s_f58ff02c9a3744::t_5527667e5cb1ef 486,745
+  s_f58ff02c9a3744::t_2164c51b0a1fdf 45,73,686-715
+  s_54d73a6e4661b0::t_1880a414e1ecf3 716-717
+plugins/mtg-card-viewer/server/http_server.mjs
+  s_f58ff02c9a3744::t_129e895d463236 118-124
+plugins/mtg-card-viewer/core/public/viewer_connection.js
+  s_f58ff02c9a3744::t_99a7c2ca0b6e4a 92,98,102-103,128
+  s_f58ff02c9a3744::t_0db6bb44a090c8 4,7,17,25,74,77-91,93-96,99-101,104-127,129-140
+  s_f58ff02c9a3744::t_b1bf36ccd5a106 97
+plugins/mtg-card-viewer/core/public/decks.js
+  s_f58ff02c9a3744::t_312dc2e57164a1 42-43,48,62,1117-1125,1173,1202
+plugins/mtg-card-viewer/server/session_mentions.mjs
+  s_f58ff02c9a3744::t_54409611f779b8 10-18,20,24-31,34-35,37-40,48-61,69-72,76-85,87,95-97,109-113,122-139
+docs/ARCHITECTURE.md
+  s_f58ff02c9a3744::t_4f6e1eb9275517 9,22,24-28,64,72
+plugins/mtg-card-viewer/server/mcp_server.mjs
+  s_f58ff02c9a3744::t_b1d5c6950a3b82 179,275,293
+plugins/mtg-card-viewer/core/api_handlers.mjs
+  s_f58ff02c9a3744::t_b90e9ae70deeed 214,301,312-313,317,332-333,395-396,398-405
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "37c1f45c12933ed5b149aba01b5a8abadfdc50a4",
+  "prompts": {},
+  "sessions": {
+    "s_54d73a6e4661b0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "01a26986-2eb0-7e63-90a2-c2f7fda8e0f7",
+        "model": "unknown"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    },
+    "s_f58ff02c9a3744": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26994-703c-7341-bfc4-ab9ef90b7592",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}
