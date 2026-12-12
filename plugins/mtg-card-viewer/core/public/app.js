@@ -27,6 +27,7 @@ const connection = window.createViewerConnection({
   },
 });
 const { request } = connection;
+const manaSymbols = window.MTGManaSymbols?.createRenderer({ project, connection });
 async function api(path, query = {}, body) {
   const response = await request('/api/' + path, query, body);
   const data = await connection.readJson(response);
@@ -53,10 +54,11 @@ function finishRefresh(name, token) {
   syncRefreshButton();
 }
 function refreshRulings() {
-  if (!rulingsId) return;
   const name = selected;
-  const token = startRefresh(name);
-  return loadRulings(true).finally(() => finishRefresh(name, token));
+  const token = rulingsId && startRefresh(name);
+  const loading = loadRulings(true);
+  if (card || vault) renderDetail();
+  if (rulingsId) return loading.finally(() => finishRefresh(name, token));
 }
 const visibleCards = () => cards.filter(c => !$('owned').checked || c.in_vault_hint === 'owned');
 function current(c) {
@@ -73,7 +75,11 @@ function renderList() {
     name.append(el('span', c.zh_name || c.en_name, 'zh'));
     if (c.zh_name) name.append(el('span', c.en_name, 'en'));
     b.append(name);
-    if (c.color_identity) b.append(badge(c.color_identity, 'identity'));
+    if (c.color_identity) {
+      const identity = badge('', 'identity');
+      manaSymbols.renderColorIdentity(identity, c.color_identity);
+      b.append(identity);
+    }
     b.append(badge(hints[c.in_vault_hint] || hints.none, c.in_vault_hint));
     if (c.is_game_changer) b.append(badge('GC', 'gc'));
     b.onclick = () => selectCard(c.en_name);
@@ -335,7 +341,9 @@ function rules() {
     if (indices.length > 1) box.append(el('strong', chinese ? f.printed_name || f.name : f.name));
     if (mixed) box.append(el('small', label));
     const text = printed ? cleanPrintedText(card, f) : f.oracle_text;
-    box.append(el('p', text || '此面无规则文字'));
+    const paragraph = el('p');
+    manaSymbols.renderText(paragraph, text || '此面无规则文字');
+    box.append(paragraph);
   }
   for (const b of document.querySelectorAll('[data-mode]')) {
     b.disabled = b.dataset.mode === 'zh' && !chineseAvailable;
@@ -382,13 +390,16 @@ function renderRulings() {
     const date = el('time', '(' + published_at + ')', 'ruling-date');
     date.dateTime = published_at;
     const text = rulingsShowOriginal || rulingsData.translation_error ? comment : comment_zh || comment;
-    item.append(el('p', text, 'ruling-comment'), date);
+    const paragraph = el('p', '', 'ruling-comment');
+    manaSymbols.renderText(paragraph, text);
+    item.append(paragraph, date);
     rulingsList.append(item);
   }
   if (!rulingsData.rulings.length) rulingsList.append(el('p', '此牌暂无官方规则裁定。', 'rulings-status'));
 }
 
 async function loadRulings(refresh = false) {
+  if (refresh) manaSymbols?.resetFailed();
   if (!rulingsId || (!refresh && (rulingsLoading || rulingsCount !== null))) return;
   const seq = ++rulingsSeq;
   rulingsLoading = true;
@@ -463,13 +474,19 @@ function renderDetail() {
     || vault.zh_name || card?.en_name || selected;
   const manaCost = card?.faces.length > 1 ? f?.mana_cost : f?.mana_cost || card?.mana_cost || vault.mana_cost;
   $('subtitle').textContent = (multiFaceShared ? card.en_name || f?.name : f?.name) || selected;
-  $('mana').textContent = manaCost || '';
+  manaSymbols.renderManaCost($('mana'), manaCost || '');
   $('mana').hidden = !manaCost;
   $('type-line').textContent = [f?.printed_type_line, f?.type_line].filter(Boolean).join(' · ');
   const traits = $('traits');
   traits.replaceChildren();
   const color = vault.color_identity || card?.color_identity;
-  if (color) traits.append(badge('标识色 ' + color, 'identity'));
+  if (color) {
+    const identity = badge('', 'identity');
+    const icons = el('span', '', 'mana-identity-icons');
+    manaSymbols.renderColorIdentity(icons, color);
+    identity.append(el('span', '标识色'), icons);
+    traits.append(identity);
+  }
   if (f?.power != null) traits.append(badge(f.power + '/' + f.toughness));
   if (f?.loyalty != null) traits.append(badge('忠诚 ' + f.loyalty));
   const legality = card?.commander_legal;
@@ -506,6 +523,7 @@ async function selectCard(name, manual = true, refresh = false) {
   if (!refresh) syncRefreshButton();
   syncWideLink(name);
   if (refresh) {
+    manaSymbols?.resetFailed();
     failedPrintingArt.clear();
     if (printingFallback) { printingFallback = false; artLang = 'printing'; }
     artRequest = null;
@@ -555,7 +573,7 @@ $('zoom').onclick = () => { $('large').src = $('art').src; $('lightbox').showMod
 $('close').onclick = () => $('lightbox').close();
 $('lightbox').onclick = e => { if (e.target === $('lightbox')) $('lightbox').close(); };
 $('copy').onclick = async () => {
-  const text = $('rule-text').innerText;
+  const text = window.MTGManaSymbols ? window.MTGManaSymbols.extractText($('rule-text')) : $('rule-text').innerText;
   try {
     await navigator.clipboard.writeText(text);
     $('copy-status').textContent = '已复制';
@@ -645,7 +663,6 @@ refreshButton.onclick = () => {
     if (failedPrintingArt.size) {
       failedPrintingArt.clear();
       if (printingFallback) { printingFallback = false; artLang = 'printing'; }
-      if (selected && card) renderDetail();
     }
     return refreshRulings();
   }

@@ -30,6 +30,7 @@ function readJson(path) {
 
 export const cacheDirectory = () => process.env.WORKBUDDY_MTG_CACHE_DIR || join(homedir(), '.local/share/workbuddy-mtg-card-viewer-cache');
 
+export const symbolKey = canonical => createHash('sha1').update(canonical).digest('hex');
 export const imageKey = source => createHash('sha1').update(source).digest('hex');
 
 // Exact English names take precedence. A front face can identify just one full name.
@@ -191,6 +192,26 @@ export class CacheStore {
     if (!validHash(key)) throw new Error('无效的版本缓存键');
     atomicWrite(join(this.dir, 'printings', key + '.json'), JSON.stringify(record));
     return record;
+  }
+
+  readSymbology() { return readJson(join(this.dir, 'symbology.json')); }
+
+  writeSymbology(symbols) {
+    atomicWrite(join(this.dir, 'symbology.json'), JSON.stringify({ savedAt: Date.now(), symbols }));
+  }
+
+  readSymbol(key) {
+    if (!validHash(key)) throw new Error('无效的符号缓存键');
+    try { return readFileSync(join(this.dir, 'symbols', key + '.svg')); }
+    catch (error) {
+      if (error.code === 'ENOENT') return null;
+      throw error;
+    }
+  }
+
+  writeSymbol(key, data) {
+    if (!validHash(key)) throw new Error('无效的符号缓存键');
+    atomicWrite(join(this.dir, 'symbols', key + '.svg'), data);
   }
 
   readImage(key) {

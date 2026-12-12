@@ -1,5 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import { DAY, imageKey, printingKey, readCachedCard, validId } from './cache_store.mjs';
+import { DAY, imageKey, printingKey, readCachedCard, symbolKey, validId } from './cache_store.mjs';
 
 import { USER_AGENT } from './version.mjs';
 
@@ -18,6 +18,94 @@ const CHINESE_UNAVAILABLE = '中文印刷查询暂不可用';
 const mtgchOrigin = 'https://mtgch.com';
 const mtgchImages = 'https://images.mtgch.com';
 const allowedOrigins = new Set(['https://cards.scryfall.io', mtgchImages]);
+
+export const MAX_SYMBOL_BYTES = 128 * 1024;
+const SYMBOL_RETRY_MS = 5 * 60 * 1000;
+const ALLOWED_SVG_TAGS = new Set(['svg', 'g', 'path', 'circle', 'ellipse', 'rect', 'polygon', 'polyline',
+  'line', 'defs', 'linearGradient', 'radialGradient', 'stop', 'clipPath']);
+const ALLOWED_SVG_ATTRS = new Set(['xmlns', 'viewBox', 'width', 'height', 'id', 'd', 'cx', 'cy', 'r',
+  'rx', 'ry', 'x', 'y', 'x1', 'y1', 'x2', 'y2', 'points', 'fill', 'fill-rule', 'fill-opacity', 'stroke',
+  'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'stroke-miterlimit', 'stroke-opacity', 'opacity',
+  'transform', 'clip-rule', 'offset', 'stop-color', 'stop-opacity', 'gradientUnits', 'gradientTransform']);
+
+export function normalizeSymbol(raw) {
+  if (typeof raw !== 'string') return null;
+  let code = raw.trim();
+  if (code.startsWith('{') && code.endsWith('}')) code = code.slice(1, -1).trim();
+  return /^[A-Za-z0-9/½∞]{1,16}$/.test(code) ? '{' + code.toUpperCase() + '}' : null;
+}
+
+export function allowedSymbolUrl(source) {
+  if (typeof source !== 'string' || source.includes('?') || source.includes('#') || !URL.canParse(source)) return null;
+  const url = new URL(source);
+  return url.protocol === 'https:' && url.origin === 'https://svgs.scryfall.io' && !url.username && !url.password
+    && !url.search && !url.hash && /^\/card-symbols\/[A-Za-z0-9._-]+\.svg$/.test(url.pathname) ? url : null;
+}
+
+// Sticky matches consume every character. Only static geometry, without text or entity expansion.
+export function validateSvgBytes(bytes) {
+  if (!(bytes instanceof Uint8Array) || !bytes.length || bytes.length > MAX_SYMBOL_BYTES || bytes.includes(0)) return false;
+  let text;
+  try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
+  catch { return false; }
+  if (text.includes('<!') || text.includes('<?') || /(?![ \t\r\n])[\p{White_Space}\uFEFF]/u.test(text)) return false;
+  const tag = /[ \t\r\n]*<(\/?)([a-zA-Z]+)(?=[ \t\r\n/>])/y;
+  const attribute = /[ \t\r\n]+([a-zA-Z0-9-]+)[ \t\r\n]*=[ \t\r\n]*(?:"([^"]*)"|'([^']*)')/y;
+  const end = /[ \t\r\n]*(\/?)>/y;
+  const stack = [];
+  let cursor = 0;
+  while (cursor < text.length) {
+    tag.lastIndex = cursor;
+    const match = tag.exec(text);
+    if (!match) return cursor > 0 && !stack.length && /^[ \t\r\n]*$/.test(text.slice(cursor));
+    if (!ALLOWED_SVG_TAGS.has(match[2])) return false;
+    const [, closing, name] = match;
+    if (closing) {
+      end.lastIndex = tag.lastIndex;
+      const close = end.exec(text);
+      if (!close || close[1] || stack.pop() !== name) return false;
+      cursor = end.lastIndex;
+      continue;
+    }
+    if (!stack.length && (cursor !== 0 || name !== 'svg')) return false;
+    const attrs = new Map();
+    cursor = tag.lastIndex;
+    while (true) {
+      attribute.lastIndex = cursor;
+      const attr = attribute.exec(text);
+      if (!attr) break;
+      const key = attr[1], value = attr[2] ?? attr[3];
+      if (!ALLOWED_SVG_ATTRS.has(key) || attrs.has(key)
+          || /[&<>\x00-\x1f\x7f]|url[ \t\r\n]*\(|javascript:|vbscript:|data:/i.test(value)) return false;
+      attrs.set(key, value);
+      cursor = attribute.lastIndex;
+    }
+    if (!stack.length && (attrs.get('xmlns') !== 'http://www.w3.org/2000/svg'
+        || !/[^ \t\r\n]/.test(attrs.get('viewBox') || ''))) return false;
+    end.lastIndex = cursor;
+    const finish = end.exec(text);
+    if (!finish) return false;
+    if (!finish[1]) stack.push(name);
+    cursor = end.lastIndex;
+  }
+  return cursor > 0 && stack.length === 0;
+}
+
+function validSymbologyMap(raw) {
+  return Object.fromEntries(Object.entries(raw || {}).filter(([key, url]) =>
+    normalizeSymbol(key) === key && allowedSymbolUrl(url)));
+}
+
+function raceWithSignal(promise, signal) {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.reject(signal.reason);
+  let onAbort;
+  const cancelled = new Promise((_, reject) => {
+    onAbort = () => reject(signal.reason);
+    signal.addEventListener('abort', onAbort, { once: true });
+  });
+  return Promise.race([promise, cancelled]).finally(() => signal.removeEventListener('abort', onAbort));
+}
 
 export function detectImageMime(bytes) {
   if (!(bytes instanceof Uint8Array) || bytes.length > MAX_IMAGE_BYTES) return null;
@@ -46,9 +134,9 @@ function allowedMtgchImage(uris) {
   return candidates.find(source => typeof source === 'string' && allowedImageUrl(source)?.origin === mtgchImages) || null;
 }
 
-async function readImageBytes(response) {
+async function readLimitedBytes(response, limit) {
   if (!response) return null;
-  if (Number(response.headers.get('content-length')) > MAX_IMAGE_BYTES) {
+  if (Number(response.headers.get('content-length')) > limit) {
     await response.body?.cancel();
     return null;
   }
@@ -58,13 +146,18 @@ async function readImageBytes(response) {
     let size = 0;
     for await (const chunk of response.body) {
       size += chunk.byteLength;
-      if (size > MAX_IMAGE_BYTES) return null; // Leaving the iterator cancels the stream.
+      if (size > limit) return null; // Leaving the iterator cancels the stream.
       chunks.push(chunk);
     }
     bytes = Buffer.concat(chunks, size);
   } else {
     bytes = Buffer.from(await response.arrayBuffer());
   }
+  return bytes.length <= limit ? bytes : null;
+}
+
+async function readImageBytes(response) {
+  const bytes = await readLimitedBytes(response, MAX_IMAGE_BYTES);
   return detectImageMime(bytes) ? bytes : null;
 }
 
@@ -275,6 +368,7 @@ export class ScryfallClient {
     this.scryfallSlowIntervalMs = scryfallSlowIntervalMs;
     this.scryfallMaxImages = scryfallMaxImages;
     this.scryfallImages = { active: 0, waiters: [] };
+    this.scryfallSymbols = { active: 0, waiters: [] };
     this.mtgchImages = { active: 0, waiters: [] };
     this.slowTurn = Promise.resolve();
     this.lastSlowStart = -Infinity;
@@ -290,6 +384,12 @@ export class ScryfallClient {
     this.cardCommittedSeq = new Map();
     this.pendingPrintings = new Map();
     this.pendingRulings = new Map();
+    this.symbology = store.readSymbology() || { symbols: {}, savedAt: 0 };
+    this.symbologyJob = null;
+    this.symbologyRetryAt = 0;
+    this.symbologyTimeoutError = null;
+    this.pendingSymbols = new Map();
+    this.symbolCooldownUntil = new Map();
   }
 
   async request(url, options = {}) {
@@ -341,6 +441,119 @@ export class ScryfallClient {
   }
 
   async json(path, options) { return (await this.request(api + path, options))?.json() ?? null; }
+
+  async ensureSymbology(options) {
+    return (await this.symbologyResult(options)).symbols;
+  }
+
+  async symbologyResult({ signal, force = false } = {}) {
+    signal?.throwIfAborted();
+    const previous = validSymbologyMap(this.symbology.symbols);
+    if (!force && Date.now() < this.scryfallCooldownUntil) {
+      return { symbols: previous, timedOutError: null, rateLimited: true };
+    }
+    if (!force && Date.now() < this.symbologyRetryAt) {
+      return { symbols: previous, timedOutError: this.symbologyTimeoutError };
+    }
+    if (!force && Object.keys(previous).length && this.symbology.savedAt > 0 && Date.now() - this.symbology.savedAt <= 30 * DAY) {
+      return { symbols: previous, timedOutError: null };
+    }
+    this.symbologyJob ??= this.refreshSymbology(previous).finally(() => { this.symbologyJob = null; });
+    return raceWithSignal(this.symbologyJob, signal);
+  }
+
+  async refreshSymbology(previous) {
+    const symTimeout = AbortSignal.timeout(12000);
+    try {
+      // End the wait even if the API queue has not yet reached this request.
+      const data = await raceWithSignal(this.json('/symbology', { signal: symTimeout }), symTimeout);
+      symTimeout.throwIfAborted();
+      const symbols = {};
+      for (const item of Array.isArray(data?.data) ? data.data : []) {
+        const code = normalizeSymbol(item?.symbol);
+        const url = allowedSymbolUrl(item?.svg_uri);
+        if (code && url) symbols[code] = url.href;
+      }
+      if (!Object.keys(symbols).length) throw new Error('符号词典为空');
+      this.store.writeSymbology(symbols);
+      this.symbology = { symbols, savedAt: Date.now() };
+      this.symbologyRetryAt = 0;
+      this.symbologyTimeoutError = null;
+      return { symbols, timedOutError: null };
+    } catch (error) {
+      if (error?.code === 'SCRYFALL_RATE_LIMITED') {
+        return { symbols: previous, timedOutError: null, rateLimited: true };
+      }
+      const timedOutError = symTimeout.aborted ? symTimeout.reason : error?.name === 'TimeoutError' ? error : null;
+      this.symbologyRetryAt = Date.now() + SYMBOL_RETRY_MS;
+      this.symbologyTimeoutError = timedOutError;
+      return { symbols: previous, timedOutError };
+    }
+  }
+
+  async getSymbolSvg(rawCode, { signal, refresh = false } = {}) {
+    const canonical = normalizeSymbol(rawCode);
+    if (!canonical) return null;
+    signal?.throwIfAborted();
+    const key = symbolKey(canonical);
+    if (!refresh) {
+      const cached = this.store.readSymbol(key);
+      if (validateSvgBytes(cached)) return cached;
+      if (Date.now() < (this.symbolCooldownUntil.get(key) || 0)) return null;
+    } else this.symbolCooldownUntil.delete(key);
+
+    let job = this.pendingSymbols.get(key);
+    if (!job) {
+      job = this.downloadSymbol(canonical, key, refresh).finally(() => this.pendingSymbols.delete(key));
+      this.pendingSymbols.set(key, job);
+    }
+    return raceWithSignal(job, signal);
+  }
+
+  async downloadSymbol(canonical, key, refresh) {
+    // Arm the dictionary deadline first so a queued request expires before its first waiter.
+    const dictionary = this.symbologyResult({ force: refresh });
+    const jobTimeout = AbortSignal.timeout(12000);
+    const fail = () => {
+      this.symbolCooldownUntil.set(key, Date.now() + SYMBOL_RETRY_MS);
+      return null;
+    };
+    try {
+      const { symbols, timedOutError, rateLimited } = await raceWithSignal(dictionary, jobTimeout);
+      const url = allowedSymbolUrl(symbols[canonical]);
+      if (!url && timedOutError) throw timedOutError;
+      if (!url && rateLimited) return null;
+      if (!url) return fail();
+      if (Date.now() < this.scryfallCooldownUntil) return null;
+      const bytes = await withImageSlot(this.scryfallSymbols, this.scryfallMaxImages, jobTimeout, async () => {
+        if (Date.now() < this.scryfallCooldownUntil) return null;
+        const response = await this.fetchImpl(url, {
+          headers: { 'User-Agent': USER_AGENT }, redirect: 'error', signal: jobTimeout,
+        });
+        if (response.status === 429) {
+          this.scryfallCooldownUntil = Math.max(this.scryfallCooldownUntil,
+            Date.now() + scryfallRetryAfterMs(response.headers?.get?.('retry-after')));
+          try { await response.body?.cancel?.(); } catch {}
+          return null;
+        }
+        if (!response.ok) {
+          try { await response.body?.cancel?.(); } catch {}
+          return fail();
+        }
+        const buf = await readLimitedBytes(response, MAX_SYMBOL_BYTES);
+        jobTimeout.throwIfAborted();
+        return validateSvgBytes(buf) ? buf : fail();
+      });
+      if (bytes) {
+        this.store.writeSymbol(key, bytes);
+        this.symbolCooldownUntil.delete(key);
+      }
+      return bytes;
+    } catch (error) {
+      if (error?.name === 'TimeoutError' || jobTimeout.aborted) throw error?.name === 'TimeoutError' ? error : jobTimeout.reason;
+      return error?.code === 'SCRYFALL_RATE_LIMITED' ? null : fail();
+    }
+  }
 
   ensureCatalogNames() {
     if (Date.now() - this.catalog.savedAt <= 7 * DAY) return Promise.resolve(this.catalog.names);

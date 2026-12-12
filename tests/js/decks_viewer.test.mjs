@@ -4,6 +4,7 @@ import { readFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSyn
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { runInNewContext } from 'node:vm';
+import { domNode, textNode } from './viewer_dom.mjs';
 import { createApi, deckStats, parseManaValue } from '../../plugins/mtg-card-viewer/core/api_handlers.mjs';
 import { buildTacticsGuide } from '../../plugins/mtg-card-viewer/core/tactics_guide.mjs';
 import { CacheStore } from '../../plugins/mtg-card-viewer/core/cache_store.mjs';
@@ -95,31 +96,22 @@ test('两种主题真实文字色对比度、CSP 和浮窗边界', () => {
   const singleRules = between(single,'function cleanPrintedText','let artRequest');
   assert.equal(between(script,'function cleanPrintedText','let artRequest'),
     singleRules.replaceAll(/\brefreshRulings\b/g, '() => loadRulings(true)'));
+  assert.equal(between(asset('binders.js'),'function cleanPrintedText','let artRequest'),
+    between(script,'function cleanPrintedText','let artRequest'));
   const groups = s => [...s.matchAll(/^\s*group\('([^']+)'/gm)].map(m=>m[1]);
   assert.equal(groups(script).length,6); assert.deepEqual(groups(script),groups(single));
 });
 
 function element(tag) {
-  return { tag, children:[], dataset:{}, attrs:{}, style:{}, value:'', isConnected:true,
-    append(...children) {
-      this.children.push(...children);
-      for (const child of children) child.remove = () => { this.children = this.children.filter(c => c !== child); };
-    },
-    replaceChildren(...children) { this.children = children; },
+  return Object.assign(domNode(tag), { attrs:{}, style:{}, value:'',
     setAttribute(k,v) { this.attrs[k] = v; }, removeAttribute(k) { delete this.attrs[k]; },
     click() { return this.onclick?.(); }, focus() { this.focused = true; },
     querySelectorAll(selector) {
       const key = selector.slice(6,-1).replace(/-([a-z])/g, (_,letter)=>letter.toUpperCase());
-      return this.children.flatMap(child=>[...(Object.hasOwn(child.dataset,key) ? [child] : []),...child.querySelectorAll(selector)]);
+      return this.children.flatMap(child=>[...(Object.hasOwn(child.dataset,key) ? [child] : []),...(child.querySelectorAll?.(selector) || [])]);
     },
     showModal() { this.open = true; }, close() { this.open = false; this.onclose?.(); },
-    querySelector(selector) {
-      for (const child of this.children) {
-        if ((selector.startsWith('.') && child.className?.split(' ').includes(selector.slice(1))) || child.tag === selector) return child;
-        const found = child.querySelector?.(selector); if (found) return found;
-      }
-    },
-  };
+  });
 }
 
 const reply = data => ({ok:true,json:async()=>structuredClone(data)});
@@ -138,7 +130,7 @@ async function startPanel(detail, { imageResponse, urlClass = URL, deckList = ()
   const window = {__MTG_HOST__:host, addEventListener(){},matchMedia:()=>({matches:false,addEventListener(){}})};
   const context = { AbortController, Blob, URL:urlClass, URLSearchParams, window, history:{replaceState(){}},
     location:{search,href:'http://localhost/decks?deck=01&project=p',origin:'http://localhost'},
-    document:{getElementById:get,documentElement:element('html'),createTextNode:text=>({...element('text'),textContent:text}),createElement:element,addEventListener(){},
+    document:{getElementById:get,documentElement:element('html'),createTextNode:textNode,createElement:element,addEventListener(){},
       querySelector:q=>q.startsWith('meta')?{content:metaValue}:get(q),querySelectorAll:q=>({'[data-mode]':modes,'[data-filter]':filters,'[data-status]':statusFilters}[q] || [])},
     IntersectionObserver:class {
       constructor(cb,opts) { seen=cb; assert.equal(opts.rootMargin,'250px'); }
@@ -163,6 +155,7 @@ async function startPanel(detail, { imageResponse, urlClass = URL, deckList = ()
       assert.fail(path);
     }};
   get('group').value = 'category';
+  runInNewContext(asset('mana_symbols.js'), context);
   runInNewContext(asset('viewer_connection.js'), context);
   runInNewContext(asset('viewer_singleton.js'), context);
   if (singleton) window.MTGViewerSingleton.createController = singleton;
@@ -179,7 +172,7 @@ test('未持有按张数统计、筛选和分组，两种卡表视图均显示�
   assert.equal(stats.in_transit_count,0);
   const {get,statusFilters} = await startPanel({deck,cards,stats,tactics:[]});
   const metric = get('numbers').children.find(row=>row.children[0].textContent === '未持有');
-  assert.equal(metric.children[1].textContent,3);
+  assert.equal(metric.children[1].textContent,'3');
   const button = statusFilters.find(b=>b.dataset.status === 'unowned');
   assert.equal(button.textContent,'未持有 3');
   button.onclick();
@@ -367,8 +360,8 @@ test('过期元数据没有缺项时仍轮询，替换 404 卡图并释放已显
   const [a,b] = observed;
   seen([a,b].map(target=>({target,isIntersecting:true})));
   await wait();
-  assert.equal(a.querySelector('img'),undefined);
-  assert.equal(b.querySelector('img').src,'blob:B-old');
+  assert.equal(a.querySelector('img.card-art'),undefined);
+  assert.equal(b.querySelector('img.card-art').src,'blob:B-old');
   detail.cards = ['A','B'].map(name=>printing(name,'new',3));
   detail.stats = deckStats(detail.cards);
   detail.prefetching = false;
@@ -376,12 +369,12 @@ test('过期元数据没有缺项时仍轮询，替换 404 卡图并释放已显
   await timers.shift().fn(); await wait();
   assert.deepEqual(calls.filter(u=>u.pathname==='/api/image').map(u=>u.searchParams.get('id')),
     ['A-old','B-old','A-new','B-new']);
-  assert.equal(a.querySelector('img').src,'blob:A-new');
-  assert.equal(b.querySelector('img').src,'blob:B-new');
+  assert.equal(a.querySelector('img.card-art').src,'blob:A-new');
+  assert.equal(b.querySelector('img.card-art').src,'blob:B-new');
   assert.equal(a.querySelector('strong').textContent,'A-new');
   assert.deepEqual(revoked,['blob:B-old']);
   assert.deepEqual(structuredClone(runInNewContext('data.cards',context)),detail.cards);
-  assert.equal(get('curve').children[3].children[0].textContent,2);
+  assert.equal(get('curve').children[3].children[0].textContent,'2');
   assert.equal(timers.length,0);
 });
 
@@ -531,16 +524,16 @@ test('卡墙和列表优先显示版本图，失败回退，补齐英文图时�
   const [a,b] = observed;
   seen([a,b].map(target=>({target,isIntersecting:true})));
   await wait();
-  const original = a.querySelector('img');
+  const original = a.querySelector('img.card-art');
   assert.equal(original.src,'blob:A');
-  assert.equal(b.querySelector('img'),undefined);
+  assert.equal(b.querySelector('img.card-art'),undefined);
   assert.equal(get('groups').querySelector('.printing-badge').textContent,'CMM #410★ · 简中 · 闪 +1');
   detail.cards = cards.map(c=>({...c,card_id:id,image_url_en:'/api/image?id=default'+c.en_name}));
   detail.prefetching = false; detail.missing_meta_count = 0;
   await timers.shift().fn(); await wait();
   assert.equal(a.dataset.src,cards[0].printing_image_url);
-  assert.strictEqual(a.querySelector('img'),original);
-  assert.equal(b.querySelector('img').src,'blob:defaultB');
+  assert.strictEqual(a.querySelector('img.card-art'),original);
+  assert.equal(b.querySelector('img.card-art').src,'blob:defaultB');
   assert.equal(calls.some(u=>u.searchParams.get('id')==='defaultA'),false);
   for (const term of ['CMM','410★','zHs','foil','无匹配']) {
     get('search').value = term; get('search').oninput();
@@ -788,8 +781,8 @@ test('未纳入套牌但在牌册中的牌展示为在牌册中与位置，支�
 
   const { context, get, statusFilters, pending } = await startPanel({ deck, cards: binderCards, stats: apiDeck.stats, tactics: [] });
   const numbers = Object.fromEntries(get('numbers').children.map(row => [row.children[0].textContent, row.children[1].textContent]));
-  assert.equal(numbers['在牌册中'], 3);
-  assert.equal(numbers['未持有'], 2);
+  assert.equal(numbers['在牌册中'], '3');
+  assert.equal(numbers['未持有'], '2');
 
   // Status filter chips: 在牌册中 vs 未持有.
   const inBinderBtn = statusFilters.find(b => b.dataset.status === 'in_binder');
@@ -958,4 +951,81 @@ test('存在状态支持多选组合、与仅 GC 自由叠加，牌友套牌隐�
   await ui.context.selectDeck('02');
   assert.equal(ui.get('status-filters').hidden, true);
   assert.equal(ui.get('shown').textContent, '1 张');
+});
+
+test('视觉占位和脚注保留费用图标，卡图插入和摘除互不干扰，文本列可独立预览', async () => {
+  const cards = [slot('Mana', '神器', 7, { mana_cost: '{5}{U}{R}' })];
+  const { context, get } = await startPanel({ deck, cards, stats: deckStats(cards), tactics: [] });
+  const extract = context.window.MTGManaSymbols.extractText;
+  const groups = get('groups');
+  const picture = groups.querySelector('.picture');
+  const icon = picture.querySelector('img.mana-icon');
+  assert.equal(icon.alt, '{5}');
+  assert.equal(extract(groups.querySelector('.meta')), '1× · {5}{U}{R} · 正版');
+  assert.equal(groups.querySelector('.meta').querySelector('.mana-cost').children.length, 3);
+  context.putImage(picture, 'blob:art');
+  context.putImage(picture, 'blob:other');
+  assert.equal(picture.querySelector('img.card-art').src, 'blob:art');
+  picture.querySelector('img.card-art').remove();
+  assert.equal(picture.querySelector('img.card-art'), undefined);
+  assert.equal(picture.querySelector('img.mana-icon'), icon);
+  assert.match(asset('decks.css'), /\.picture img\.card-art\s*\{/);
+  get('text').onclick();
+  const list = groups.querySelector('.list-card');
+  assert.equal(extract(list.querySelector('.mana-cost')), '{5}{U}{R}');
+  context.putImage(list, 'blob:preview');
+  assert.equal(list.querySelector('img.card-art').className, 'card-art preview');
+  list.querySelector('img.mana-icon').onerror();
+  await get('reload').onclick();
+  assert.match(groups.querySelector('img.mana-icon').src, /code=5&refresh=1/);
+});
+
+test('套牌弹窗费用、标识色和规则图标可复制，刷新重试', async () => {
+  const cards = [slot('Mana', '神器', 1)];
+  const { context, get, pending } = await startPanel({ deck, cards, stats: deckStats(cards), tactics: [] });
+  const response = () => reply({ card: { id, en_name: 'Mana', color_identity: 'UG',
+    faces: [{ name: 'Mana', mana_cost: '{1}', oracle_text: '{T}: Add {G}.' }] }, vault: {} });
+  const open = context.openCard('Mana');
+  pending.shift()(response());
+  await open;
+  assert.equal(get('mana').querySelector('img.mana-icon').alt, '{1}');
+  assert.equal(context.window.MTGManaSymbols.extractText(get('traits').querySelector('.identity')), '标识色{U}{G}');
+  let copied;
+  context.navigator = { clipboard: { writeText: text => { copied = text; } } };
+  await get('copy').onclick();
+  assert.equal(copied, '英文 Oracle\n{T}: Add {G}.');
+  get('rule-text').querySelector('img.mana-icon').onerror();
+  const refresh = get('refresh').onclick();
+  pending.shift()(response());
+  await refresh;
+  assert.match(get('rule-text').querySelector('img.mana-icon').src, /code=T&refresh=1/);
+});
+
+test('裁定区重试翻译时重新请求已降级的符号', async () => {
+  const cards = [slot('Mana', '神器', 1)];
+  const { context, get, pending } = await startPanel({ deck, cards, stats: deckStats(cards), tactics: [] });
+  const open = context.openCard('Mana');
+  pending.shift()(reply({ card: { id, en_name: 'Mana', faces: [{ name: 'Mana' }] }, vault: {} }));
+  await open;
+  const originalFetch = context.fetch;
+  context.fetch = async (path, options) => path.startsWith('/api/rulings?')
+    ? reply({ translation_error: path.includes('refresh=0') ? 'offline' : '',
+      rulings: [{ published_at: '2026-01-01', comment: 'Pay {W}.', comment_zh: '支付{W}。' }] })
+    : originalFetch(path, options);
+  const box = get('rulings-box'), list = get('rulings-list');
+  box.open = true;
+  await box.ontoggle();
+  list.querySelector('img.mana-icon').onerror();
+  assert.equal(list.querySelector('.mana-fallback').textContent, '{W}');
+  const retry = list.querySelector('button');
+  assert.equal(retry.textContent, '重试翻译');
+  await retry.click();
+  assert.match(list.querySelector('img.mana-icon').src, /code=W&refresh=1&_r=1/);
+  list.querySelector('img.mana-icon').onerror();
+  const refresh = get('refresh').onclick();
+  pending.shift()(reply({ card: { id, en_name: 'Mana', faces: [{ name: 'Mana', mana_cost: '{W}' }] }, vault: {} }));
+  await refresh;
+  for (const node of [get('mana'), list]) {
+    assert.match(node.querySelector('img.mana-icon').src, /code=W&refresh=1&_r=2/);
+  }
 });

@@ -370,31 +370,36 @@ test('SSE 首个订阅注册抛错时不留句柄与活跃流', { timeout: 5000 
   assert.match(errors[0].message, /首个订阅失败/);
 });
 
-test('所有牌库路由在读取或写入之前等待就绪，健康探活跳过刷新', async () => {
+test('所有牌库路由在读取或写入之前等待就绪，健康探活与符号跳过刷新', async () => {
   const vault = {dictionary:[], checkInitialized:() => false};
   const waiting = Error('等候项目字典');
   let attempts = 0;
   const api = createApi({projectId:'test', vault, scryfall:{catalog:{names:[]}}, translator:{},
     ensureReady:async () => { attempts++; throw waiting; }});
   assert.equal(api.routes.get('GET /api/health')().ok, true);
+  assert.equal((await api.routes.get('GET /api/symbol')({ code: 'W' })).status, 404);
   assert.equal(attempts, 0);
   for (const [route, handler] of api.routes) {
-    if (route === 'GET /api/health') continue;
+    if (route === 'GET /api/health' || route === 'GET /api/symbol') continue;
     await assert.rejects(handler({}), error => error === waiting, route);
   }
-  assert.equal(attempts, api.routes.size - 1);
+  assert.equal(attempts, api.routes.size - 2);
 });
 
-test('/api/image 服务端 12 秒超时映射为 504，不改阈值', { timeout: 25000 }, async t => {
+test('卡图和符号服务端 12 秒超时映射为 504，不改阈值', { timeout: 25000 }, async t => {
   const errors = [];
-  const api = { routes: new Map([['GET /api/image', (query, signal) => new Promise((_, reject) => {
+  const wait = (query, signal) => new Promise((_, reject) => {
     signal.addEventListener('abort', () => reject(signal.reason), { once: true });
-  })]]) };
+  });
+  const api = { routes: new Map([['GET /api/image', wait], ['GET /api/symbol', wait]]) };
   const http = await startHttp({ projectId: 'aaab', api, onError: error => errors.push(error) });
   t.after(() => http.server.close());
   const page = await (await fetch(http.baseUrl)).text();
   const headers = { 'X-Viewer-Token': page.match(/name="viewer-token" content="([^"]+)"/)[1] };
-  const res = await fetch(http.baseUrl + '/api/image?id=1', { headers });
+  const [res, symbol] = await Promise.all(['/api/image?id=1', '/api/symbol?code=W'].map(path =>
+    fetch(http.baseUrl + path, { headers })));
+  assert.equal(symbol.status, 504);
+  assert.deepEqual(await symbol.json(), { error: '符号图下载超时，请稍后重试', error_code: 'SYMBOL_TIMEOUT' });
   assert.equal(res.status, 504);
   assert.deepEqual(await res.json(), { error: '卡图下载超时，请稍后重试', error_code: 'IMAGE_TIMEOUT' });
   assert.equal(errors.length, 0);
@@ -412,29 +417,31 @@ test('/api/image 上游 downloadImage 内部 TimeoutError 同样映射为 504', 
   assert.deepEqual(await res.json(), { error: '卡图下载超时，请稍后重试', error_code: 'IMAGE_TIMEOUT' });
 });
 
-test('客户端提前断开时 /api/image 不写响应、不上报错误、进程存活', { timeout: 10000 }, async t => {
-  const errors = [];
-  let markStarted;
-  const started = new Promise(resolve => { markStarted = resolve; });
-  const api = { routes: new Map([['GET /api/image', (query, signal) => new Promise((_, reject) => {
-    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
-    markStarted();
-  })]]) };
-  const http = await startHttp({ projectId: 'aaad', api, onError: error => errors.push(error) });
-  t.after(() => http.server.close());
-  const page = await (await fetch(http.baseUrl)).text();
-  const headers = { 'X-Viewer-Token': page.match(/name="viewer-token" content="([^"]+)"/)[1] };
-  const ac = new AbortController();
-  const pending = fetch(http.baseUrl + '/api/image?id=1', { headers, signal: ac.signal }).catch(() => 'aborted');
-  await started;
-  ac.abort();
-  assert.equal(await pending, 'aborted');
-  await new Promise(resolve => setTimeout(resolve, 300));
-  assert.equal(errors.length, 0);
-  assert.equal((await fetch(http.baseUrl)).status, 200);
-});
+for (const path of ['/api/image', '/api/symbol']) {
+  test('客户端提前断开时 ' + path + ' 不写响应、不上报错误、进程存活', { timeout: 10000 }, async t => {
+    const errors = [];
+    let markStarted;
+    const started = new Promise(resolve => { markStarted = resolve; });
+    const api = { routes: new Map([['GET ' + path, (query, signal) => new Promise((_, reject) => {
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      markStarted();
+    })]]) };
+    const http = await startHttp({ projectId: path === '/api/image' ? 'aaad' : 'aaaf', api, onError: error => errors.push(error) });
+    t.after(() => http.server.close());
+    const page = await (await fetch(http.baseUrl)).text();
+    const headers = { 'X-Viewer-Token': page.match(/name="viewer-token" content="([^"]+)"/)[1] };
+    const ac = new AbortController();
+    const pending = fetch(http.baseUrl + path + '?id=1&code=W', { headers, signal: ac.signal }).catch(() => 'aborted');
+    await started;
+    ac.abort();
+    assert.equal(await pending, 'aborted');
+    await new Promise(resolve => setTimeout(resolve, 300));
+    assert.equal(errors.length, 0);
+    assert.equal((await fetch(http.baseUrl)).status, 200);
+  });
+}
 
-test('非 /api/image 路由的 TimeoutError 仍返回 500，不被误映射', async t => {
+test('非媒体路由的 TimeoutError 仍返回 500，不被误映射', async t => {
   const api = { routes: new Map([['GET /api/card', () =>
     Promise.reject(new DOMException('The operation was aborted due to timeout', 'TimeoutError'))]]) };
   const http = await startHttp({ projectId: 'aaae', api });
@@ -444,4 +451,49 @@ test('非 /api/image 路由的 TimeoutError 仍返回 500，不被误映射', as
   const res = await fetch(http.baseUrl + '/api/card?name=Opt', { headers });
   assert.equal(res.status, 500);
   assert.deepEqual(await res.json(), { error: '本地查牌服务读取失败' });
+});
+
+test('符号代理校验参数、项目和 SVG，刷新独立于牌库，三页使用带版本的本地脚本', async t => {
+  const calls = [];
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"/>';
+  const api = createApi({ ensureReady: assert.fail, scryfall: {
+    getSymbolSvg(code, { refresh, signal }) {
+      calls.push({ code, refresh, signal });
+      if (code === 'T') throw new DOMException('timeout', 'TimeoutError');
+      return Buffer.from(code === 'W' ? svg : '<script/>');
+    },
+  } });
+  const http = await startHttp({ projectId: 'face', api, token: 'fixture' });
+  t.after(() => http.server.close());
+  const get = query => fetch(http.baseUrl + '/api/symbol?' + query, { headers: { 'X-Viewer-Token': 'fixture' } });
+  for (const query of ['', 'code=%3C', 'refresh=1&name=W', 'refresh=1&code=%20']) {
+    const res = await get(query);
+    assert.equal(res.status, 400);
+    assert.match((await res.json()).error, /法术力符号/);
+  }
+  assert.equal((await get('project=other&code=W')).status, 409);
+  assert.equal(calls.length, 0);
+  const res = await get('project=face&code=W&refresh=1');
+  assert.equal(res.status, 200);
+  assert.equal(await res.text(), svg);
+  assert.equal(res.headers.get('content-type'), 'image/svg+xml; charset=utf-8');
+  assert.equal(res.headers.get('content-security-policy'), "default-src 'none'; style-src 'unsafe-inline'; sandbox");
+  assert.equal(res.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(res.headers.get('cache-control'), 'private, max-age=604800, immutable');
+  assert.ok(calls[0].signal instanceof AbortSignal);
+  assert.equal(calls[0].refresh, true);
+  assert.equal((await get('code=U')).status, 404);
+  assert.equal(calls[1].refresh, false);
+  const timeout = await get('code=T');
+  assert.equal(timeout.status, 504);
+  assert.deepEqual(await timeout.json(), { error: '符号图下载超时，请稍后重试', error_code: 'SYMBOL_TIMEOUT' });
+  for (const path of ['/', '/decks', '/binders']) {
+    const html = await (await fetch(http.baseUrl + path)).text();
+    const src = html.match(/src="(\/mana_symbols\.js\?v=[\d.]+&amp;project=face)"/)[1];
+    assert.ok(html.indexOf(src) < html.search(/src="\/(?:app|decks|binders)\.js/));
+    const asset = await fetch(http.baseUrl + src.replace('&amp;', '&'));
+    assert.equal(asset.status, 200);
+    assert.match(asset.headers.get('content-type'), /application\/javascript/);
+    assert.match(await asset.text(), /window\.MTGManaSymbols/);
+  }
 });

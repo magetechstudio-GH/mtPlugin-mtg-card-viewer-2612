@@ -25,6 +25,7 @@ const connection = window.createViewerConnection({
   },
 });
 const { request } = connection;
+const manaSymbols = window.MTGManaSymbols?.createRenderer({ project, connection });
 async function api(path, query = {}, body) {
   const response = await request('/api/' + path, query, body);
   const data = await connection.readJson(response);
@@ -58,8 +59,8 @@ function clearImages() {
   images.clear();
 }
 function putImage(node, src) {
-  if (!node.querySelector('img')) {
-    const img = el('img', '', node.className === 'list-card' ? 'preview' : '');
+  if (!node.querySelector('img.card-art')) {
+    const img = el('img', '', node.className === 'list-card' ? 'card-art preview' : 'card-art');
     img.alt = '';
     img.src = src;
     node.append(img);
@@ -250,7 +251,9 @@ function rules() {
     if (indices.length > 1) box.append(el('strong', chinese ? f.printed_name || f.name : f.name));
     if (mixed) box.append(el('small', label));
     const text = printed ? cleanPrintedText(card, f) : f.oracle_text;
-    box.append(el('p', text || '此面无规则文字'));
+    const paragraph = el('p');
+    manaSymbols.renderText(paragraph, text || '此面无规则文字');
+    box.append(paragraph);
   }
   for (const b of document.querySelectorAll('[data-mode]')) {
     b.disabled = b.dataset.mode === 'zh' && !chineseAvailable;
@@ -297,13 +300,16 @@ function renderRulings() {
     const date = el('time', '(' + published_at + ')', 'ruling-date');
     date.dateTime = published_at;
     const text = rulingsShowOriginal || rulingsData.translation_error ? comment : comment_zh || comment;
-    item.append(el('p', text, 'ruling-comment'), date);
+    const paragraph = el('p', '', 'ruling-comment');
+    manaSymbols.renderText(paragraph, text);
+    item.append(paragraph, date);
     rulingsList.append(item);
   }
   if (!rulingsData.rulings.length) rulingsList.append(el('p', '此牌暂无官方规则裁定。', 'rulings-status'));
 }
 
 async function loadRulings(refresh = false) {
+  if (refresh) manaSymbols?.resetFailed();
   if (!rulingsId || (!refresh && (rulingsLoading || rulingsCount !== null))) return;
   const seq = ++rulingsSeq;
   rulingsLoading = true;
@@ -378,13 +384,19 @@ function renderDetail() {
     || vault.zh_name || card?.en_name || selected;
   const manaCost = card?.faces.length > 1 ? f?.mana_cost : f?.mana_cost || card?.mana_cost || vault.mana_cost;
   $('subtitle').textContent = (multiFaceShared ? card.en_name || f?.name : f?.name) || selected;
-  $('mana').textContent = manaCost || '';
+  manaSymbols.renderManaCost($('mana'), manaCost || '');
   $('mana').hidden = !manaCost;
   $('type-line').textContent = [f?.printed_type_line, f?.type_line].filter(Boolean).join(' · ');
   const traits = $('traits');
   traits.replaceChildren();
   const color = vault.color_identity || card?.color_identity;
-  if (color) traits.append(badge('标识色 ' + color, 'identity'));
+  if (color) {
+    const identity = badge('', 'identity');
+    const icons = el('span', '', 'mana-identity-icons');
+    manaSymbols.renderColorIdentity(icons, color);
+    identity.append(el('span', '标识色'), icons);
+    traits.append(identity);
+  }
   if (f?.power != null) traits.append(badge(f.power + '/' + f.toughness));
   if (f?.loyalty != null) traits.append(badge('忠诚 ' + f.loyalty));
   const legality = card?.commander_legal;
@@ -496,12 +508,12 @@ async function openCard(name, refresh = false, slot) {
     if (!card?.faces[face]) face = 0;
     if (artLang === 'zh' && !card?.faces[face]?.image_url_zh) artLang = 'en';
     $('status').textContent = result.error ? '牌面暂不可用 · ' + result.error : '';
+    if (refreshRulings) rulingsBox.open = true;
+    else if (refresh) manaSymbols?.resetFailed();
+    const loading = refreshRulings ? loadRulings(true) : null;
     renderDetail(); assets();
     document.querySelector('.info-pane').scrollTop = 0;
-    if (refreshRulings) {
-      rulingsBox.open = true;
-      await loadRulings(true);
-    }
+    if (loading) await loading;
   } catch (e) {
     if (seq === modalSeq) $('status').textContent = e.message;
   } finally {
@@ -560,7 +572,8 @@ async function copyText(text) {
   finally { area.remove(); }
 }
 $('copy').onclick = async () => {
-  $('copy-status').textContent = await copyText($('rule-text').innerText) ? '已复制' : '请划选正文复制';
+  const text = window.MTGManaSymbols ? window.MTGManaSymbols.extractText($('rule-text')) : $('rule-text').innerText;
+  $('copy-status').textContent = await copyText(text) ? '已复制' : '请划选正文复制';
   $('copy').focus();
 };
 
@@ -901,7 +914,9 @@ function cardRow(row) {
   cell(stepper);
   cell(button(labelOf(row),() => previewEntry(row),'card-name'),...commanderBadges(row),
     el('p',row.type_line || row.primary_category || '','meta'));
-  cell(...(row.mana_cost?.match(/\{[^}]+\}/g) || []).map(s => badge(s)));
+  const cost = el('span', '', 'mana-cost');
+  manaSymbols.renderManaCost(cost, row.mana_cost || '');
+  cell(cost);
   cell(badge(printOf(row)),...(row.over_allocated ? [badge('版本超额','unverified')] : []));
   if (deck) cell(deckLink(row.deck_id,deckLabel(row)),statusBadge(row));
   else cell(badge(where(row)));
@@ -1060,12 +1075,22 @@ function chips(id,values,click) {
 }
 const pairs = values => values.map(v => [v,v]);
 function toggle(set,value) { if (set.has(value)) set.delete(value); else set.add(value); }
-chips('colors',pairs([...'WUBRGC']),value => {
-  if ($('color-mode').value !== 'subset' && !colors.has(value)) {
-    if (value === 'C') colors.clear(); else colors.delete('C');
+function renderColorChips() {
+  const labels = { W:'白 W', U:'蓝 U', B:'黑 B', R:'红 R', G:'绿 G', C:'无色 C' };
+  $('colors').replaceChildren();
+  chips('colors', pairs([...'WUBRGC']), value => {
+    if ($('color-mode').value !== 'subset' && !colors.has(value)) {
+      if (value === 'C') colors.clear(); else colors.delete('C');
+    }
+    toggle(colors, value);
+  });
+  for (const chip of $('colors').children) {
+    chip.setAttribute('aria-label', labels[chip.value]);
+    pressed(chip, colors.has(chip.value));
+    manaSymbols.renderColorIdentity(chip, chip.value);
   }
-  toggle(colors,value);
-});
+}
+renderColorChips();
 chips('deck-statuses',['genuine','proxy','in_transit'].map(v => [v,states[v]]),v => toggle(deckStatuses,v));
 chips('cmcs',pairs(['0','1','2','3','4','5','6','7+']),value => toggle(cmcs,value));
 chips('quick',[['all','全部'],['gc','仅 GC'],['printed','已定版本'],['unspecified','未定版本']],v => { quick = v; });
@@ -1533,7 +1558,11 @@ $('draft-discard').onclick = async () => {
   if (saving || !window.confirm('放弃全部未保存修改？')) return;
   clearDraft(); await reload();
 };
-$('reload').onclick = reload;
+$('reload').onclick = () => {
+  manaSymbols?.resetFailed();
+  renderColorChips();
+  return reload();
+};
 async function revisionChanged(revision) {
   if (revision === server.state_revision && (!hasDirtyDraft() || revision === draft.revision) || saving) return;
   if (hasDirtyDraft()) { external = true; $('external-update-banner').hidden = false; }

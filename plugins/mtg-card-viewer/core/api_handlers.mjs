@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { withTacticsFile, buildTacticsGuide, safeUrl } from './tactics_guide.mjs';
-import { detectImageMime, printingFields } from './scryfall_client.mjs';
+import { detectImageMime, normalizeSymbol, printingFields, validateSvgBytes } from './scryfall_client.mjs';
 import { readCachedCard, validId } from './cache_store.mjs';
 import { CardMatcher, cleanZh, preferredZh } from './card_matcher.mjs';
 import { validateBatch, enrichBatch, scryfallUrl } from './binder_payload.mjs';
@@ -345,6 +345,18 @@ export function createApi({ store, vault, scryfall, session, translator, project
     return { results: results.slice(0, 20) };
   });
 
+  get('/api/symbol', async ({ code, refresh }, signal) => {
+    if (!normalizeSymbol(code)) return fail(400, '无效的法术力符号');
+    const bytes = await scryfall?.getSymbolSvg?.(code, { signal, refresh: refresh === '1' });
+    if (!validateSvgBytes(bytes)) return fail(404, '未找到法术力符号');
+    return new Response(bytes, { headers: {
+      'Content-Type': 'image/svg+xml; charset=utf-8',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+      'Cache-Control': 'private, max-age=604800, immutable',
+    } });
+  });
+
   get('/api/image', async ({ id, set, cn, face = '0', lang, name }, signal) => {
     if (!['0','1'].includes(face)) return fail(404, '未知卡图');
     const headers = { 'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'private, max-age=86400' };
@@ -370,7 +382,7 @@ export function createApi({ store, vault, scryfall, session, translator, project
     const needsDictionary = new Set(['GET /api/search', 'GET /api/conversation-cards',
       'POST /api/mentions/extract', 'POST /api/binders/apply', 'GET /api/card/printings']);
     for (const [key, handler] of routes) {
-      if (key === 'GET /api/health') continue;
+      if (key === 'GET /api/health' || key === 'GET /api/symbol') continue;
       routes.set(key, async (input, context, readiness) => {
         const justRefreshed = await (readiness ?? ensureReady());
         if (needsDictionary.has(key) && vault?.error && !vault.ok) {

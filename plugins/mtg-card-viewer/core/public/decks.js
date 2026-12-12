@@ -46,6 +46,7 @@ const connection = window.createViewerConnection({
   },
 });
 const { request } = connection;
+const manaSymbols = window.MTGManaSymbols?.createRenderer({ project, connection });
 async function api(path, query = {}, body) {
   const response = await request('/api/' + path, query, body);
   const data = await connection.readJson(response);
@@ -84,8 +85,8 @@ function clearImages() {
   images.clear();
 }
 function putImage(node, src) {
-  if (!node.querySelector('img')) {
-    const img = el('img', '', node.className === 'list-card' ? 'preview' : '');
+  if (!node.querySelector('img.card-art')) {
+    const img = el('img', '', node.className === 'list-card' ? 'card-art preview' : 'card-art');
     img.alt = '';
     img.src = src;
     node.append(img);
@@ -141,6 +142,12 @@ function grouped(cards, group) {
   }
   return [...sections].filter(([, rows]) => rows.length);
 }
+function costSpan(cost) {
+  const span = el('span', '', 'mana-cost');
+  manaSymbols.renderManaCost(span, cost);
+  return span;
+}
+
 function cardButton(c) {
   const visual = modeView === 'visual';
   const b = el('button', '', visual ? 'tile' : 'list-card');
@@ -158,7 +165,7 @@ function cardButton(c) {
   picture.dataset.fallback = c.image_url_en || '';
   if (visual) {
     const stub = el('span', '', 'placeholder');
-    stub.append(el('strong', c.zh_name || c.en_name), el('span', c.mana_cost), el('small', c.note_section_label));
+    stub.append(el('strong', c.zh_name || c.en_name), costSpan(c.mana_cost), el('small', c.note_section_label));
     picture.append(stub);
     b.append(picture);
     const src = images.get(picture.dataset.src);
@@ -173,17 +180,21 @@ function cardButton(c) {
     b.onpointerleave = b.onblur = () => nearby.delete(b);
   }
   b.append(el('strong', c.zh_name || c.en_name, 'card-name'));
-  if (!visual) b.append(el('span', c.mana_cost));
+  if (!visual) b.append(costSpan(c.mana_cost));
   b.append(el('span', c.zh_name ? c.en_name : '', 'en'));
-  if (visual) tags.unshift(c.qty + '×', c.mana_cost);
   if (planned) b.append(badge(states.unowned, 'unowned'));
   if (inBinder) b.append(badge(states.in_binder, 'in-binder'));
-  const tagText = tags.filter(Boolean).join(' · ');
-  const meta = el('span', tagText, 'meta');
+  const meta = el('span', '', 'meta');
+  if (visual) {
+    meta.append(document.createTextNode(c.qty + '×'));
+    if (c.mana_cost) meta.append(document.createTextNode(' · '), costSpan(c.mana_cost));
+  }
+  if (tags.length) meta.append(document.createTextNode((visual ? ' · ' : '') + tags.join(' · ')));
+  const hasPrefix = Boolean(visual || tags.length);
   if (inBinder) {
     const loc = formatBinderLocations(c.binder_entries, c.qty);
     if (loc.text) {
-      const node = el('span', loc.text, tagText ? 'binder-loc' : 'binder-loc solo');
+      const node = el('span', loc.text, hasPrefix ? 'binder-loc' : 'binder-loc solo');
       if (loc.full !== loc.text) node.title = loc.full;
       meta.append(node);
     }
@@ -490,7 +501,7 @@ function enrich(seq, result, attempt = 0) {
           if (target) {
             target.dataset.fallback = updated.image_url_en || '';
             if (!c.printing_image_url || failed.has(c.printing_image_url)) {
-              target.querySelector('img')?.remove();
+              target.querySelector('img.card-art')?.remove();
               target.dataset.src = target.dataset.fallback;
             }
           }
@@ -737,7 +748,9 @@ function rules() {
     if (indices.length > 1) box.append(el('strong', chinese ? f.printed_name || f.name : f.name));
     if (mixed) box.append(el('small', label));
     const text = printed ? cleanPrintedText(card, f) : f.oracle_text;
-    box.append(el('p', text || '此面无规则文字'));
+    const paragraph = el('p');
+    manaSymbols.renderText(paragraph, text || '此面无规则文字');
+    box.append(paragraph);
   }
   for (const b of document.querySelectorAll('[data-mode]')) {
     b.disabled = b.dataset.mode === 'zh' && !chineseAvailable;
@@ -784,13 +797,16 @@ function renderRulings() {
     const date = el('time', '(' + published_at + ')', 'ruling-date');
     date.dateTime = published_at;
     const text = rulingsShowOriginal || rulingsData.translation_error ? comment : comment_zh || comment;
-    item.append(el('p', text, 'ruling-comment'), date);
+    const paragraph = el('p', '', 'ruling-comment');
+    manaSymbols.renderText(paragraph, text);
+    item.append(paragraph, date);
     rulingsList.append(item);
   }
   if (!rulingsData.rulings.length) rulingsList.append(el('p', '此牌暂无官方规则裁定。', 'rulings-status'));
 }
 
 async function loadRulings(refresh = false) {
+  if (refresh) manaSymbols?.resetFailed();
   if (!rulingsId || (!refresh && (rulingsLoading || rulingsCount !== null))) return;
   const seq = ++rulingsSeq;
   rulingsLoading = true;
@@ -865,13 +881,19 @@ function renderDetail() {
     || vault.zh_name || card?.en_name || selected;
   const manaCost = card?.faces.length > 1 ? f?.mana_cost : f?.mana_cost || card?.mana_cost || vault.mana_cost;
   $('subtitle').textContent = (multiFaceShared ? card.en_name || f?.name : f?.name) || selected;
-  $('mana').textContent = manaCost || '';
+  manaSymbols.renderManaCost($('mana'), manaCost || '');
   $('mana').hidden = !manaCost;
   $('type-line').textContent = [f?.printed_type_line, f?.type_line].filter(Boolean).join(' · ');
   const traits = $('traits');
   traits.replaceChildren();
   const color = vault.color_identity || card?.color_identity;
-  if (color) traits.append(badge('标识色 ' + color, 'identity'));
+  if (color) {
+    const identity = badge('', 'identity');
+    const icons = el('span', '', 'mana-identity-icons');
+    manaSymbols.renderColorIdentity(icons, color);
+    identity.append(el('span', '标识色'), icons);
+    traits.append(identity);
+  }
   if (f?.power != null) traits.append(badge(f.power + '/' + f.toughness));
   if (f?.loyalty != null) traits.append(badge('忠诚 ' + f.loyalty));
   const legality = card?.commander_legal;
@@ -982,12 +1004,12 @@ async function openCard(name, refresh = false, slot) {
     if (!card?.faces[face]) face = 0;
     if (artLang === 'zh' && !card?.faces[face]?.image_url_zh) artLang = 'en';
     $('status').textContent = result.error ? '牌面暂不可用 · ' + result.error : '';
+    if (refreshRulings) rulingsBox.open = true;
+    else if (refresh) manaSymbols?.resetFailed();
+    const loading = refreshRulings ? loadRulings(true) : null;
     renderDetail(); assets();
     document.querySelector('.info-pane').scrollTop = 0;
-    if (refreshRulings) {
-      rulingsBox.open = true;
-      await loadRulings(true);
-    }
+    if (loading) await loading;
   } catch (e) {
     if (seq === modalSeq) $('status').textContent = e.message;
   } finally {
@@ -1053,7 +1075,8 @@ async function copyText(text) {
   finally { area.remove(); }
 }
 $('copy').onclick = async () => {
-  $('copy-status').textContent = await copyText($('rule-text').innerText) ? '已复制' : '请划选正文复制';
+  const text = window.MTGManaSymbols ? window.MTGManaSymbols.extractText($('rule-text')) : $('rule-text').innerText;
+  $('copy-status').textContent = await copyText(text) ? '已复制' : '请划选正文复制';
   $('copy').focus();
 };
 
@@ -1077,7 +1100,10 @@ window.addEventListener('storage', e => {
 });
 
 $('deck-select').onchange = () => { ++listSeq; void selectDeck($('deck-select').value); };
-$('reload').onclick = () => loadDecks();
+$('reload').onclick = () => {
+  manaSymbols?.resetFailed();
+  return loadDecks();
+};
 $('deck-id').onclick = async () => {
   const id = data.deck.deck_id;
   try { await navigator.clipboard.writeText(id); $('deck-status').textContent = '已复制 ' + id; }

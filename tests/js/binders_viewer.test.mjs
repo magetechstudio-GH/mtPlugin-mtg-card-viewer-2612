@@ -9,6 +9,7 @@ import { createApi } from '../../plugins/mtg-card-viewer/core/api_handlers.mjs';
 import { startHttp } from '../../plugins/mtg-card-viewer/server/http_server.mjs';
 import { randomUUID } from 'node:crypto';
 import { runInNewContext } from 'node:vm';
+import { domNode, textNode } from './viewer_dom.mjs';
 import { validateBatch } from '../../plugins/mtg-card-viewer/core/binder_payload.mjs';
 
 const asset = name => readFileSync(new URL('../../plugins/mtg-card-viewer/core/public/' + name,import.meta.url),'utf8');
@@ -31,15 +32,15 @@ const entries = [
 const snapshot = () => ({state_revision:'a'.repeat(64),binders:[structuredClone(binder)],entries:structuredClone(entries)});
 const allNodes = node => [node,...node.children.flatMap(allNodes)];
 function element(tag) {
-  return {tag,children:[],value:'',dataset:{},attrs:{},style:{},hidden:false,disabled:false,isConnected:true,textContent:'',
-    append(...items) { this.children.push(...items); },
-    replaceChildren(...items) { this.children = items; },
+  const node = domNode(tag);
+  const query = node.querySelector.bind(node);
+  return Object.assign(node, {value:'',attrs:{},style:{},hidden:false,disabled:false,
     setAttribute(k,v) { this.attrs[k] = v; }, removeAttribute(k) { delete this[k]; },
     addEventListener(k,fn) { this['on'+k] = fn; }, focus() { this.focused = true; },
     click() { if (!this.disabled) return this.onclick?.({button:0,preventDefault(){}}); },
     showModal() { this.open = true; }, close() { this.open = false; this.onclose?.(); },
-    querySelector(q) { return allNodes(this).slice(1).find(n => q === '[data-close]' ? n.dataset.close : n.tag === q); }
-  };
+    querySelector(q) { return q === '[data-close]' ? allNodes(this).slice(1).find(n => n.dataset.close) : query(q); }
+  });
 }
 const reply = (data,status = 200) => ({ok:status < 400,status,json:async () => structuredClone(data)});
 async function panel({state = snapshot(),storage = new Map(),id = bid,loopback = '',response,binderServer,readDetail,cardDetail,cardResponse,health = assert.fail,skipSse = true} = {}) {
@@ -63,7 +64,7 @@ async function panel({state = snapshot(),storage = new Map(),id = bid,loopback =
     addEventListener(k,fn) { listeners.set(k,fn); }, removeEventListener(k,fn) { if (listeners.get(k) === fn) listeners.delete(k); },
     matchMedia:()=>({matches:false,addEventListener(){}})};
   const location = new URL('http://localhost/binders?project=p'+(id ? '&binder='+id : ''));
-  const document = {documentElement:element('html'),createElement:element,getElementById:get,addEventListener(){},
+  const document = {documentElement:element('html'),createElement:element,createTextNode:textNode,getElementById:get,addEventListener(){},
     querySelector:q => q === 'dialog[open]' ? [...nodes.values()].find(n => n.tag === 'dialog' && n.open) : q.startsWith('meta') ? {content:q.includes('viewer-token') ? token : q.includes('viewer-project') ? 'p' : ''} : docNodes.get(q),
     querySelectorAll:q => q === '[data-mode]' ? modes : q === '[data-close]' ? modalClose : []};
   const storageAPI = {getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
@@ -105,6 +106,7 @@ async function panel({state = snapshot(),storage = new Map(),id = bid,loopback =
       assert.fail('Unhandled '+route);
     }};
   for (const [k,v] of Object.entries({group:'location','color-mode':'include','spread-mode':'single'})) get(k).value = v;
+  runInNewContext(asset('mana_symbols.js'), ctx);
   runInNewContext(asset('viewer_connection.js'), ctx);
   runInNewContext(asset('viewer_singleton.js'),ctx);
   window.MTGViewerSingleton.createController = config => { owner = config; return controller; };
@@ -925,4 +927,41 @@ test('牌册编辑弹窗中带前导零编号自动匹配无前导零印刷下�
   assert.equal(p.get('lang').disabled,false);
   assert.equal(p.get('lang').value,'zhs');
   assert.equal(p.get('finish').value,'foil');
+});
+
+test('颜色按钮有无障碍名称，刷新保留选择并恢复图标，列表费用和卡图独立', async () => {
+  const { get, chip, ctx, rendered } = await panel();
+  const extract = ctx.window.MTGManaSymbols.extractText;
+  assert.deepEqual(get('colors').children.map(b => b.attrs['aria-label']), ['白 W','蓝 U','黑 B','红 R','绿 G','无色 C']);
+  const cost = rendered().find(n => n.className === 'mana-cost' && n.children.length === 5);
+  assert.equal(extract(cost), '{1}{R} // {6}{G}');
+  const icon = cost.querySelector('img.mana-icon');
+  ctx.putImage(cost, 'blob:art');
+  assert.equal(cost.querySelector('img.card-art').src, 'blob:art');
+  assert.equal(cost.querySelector('img.mana-icon'), icon);
+  const blue = chip('colors', 'U');
+  blue.click();
+  blue.querySelector('img.mana-icon').onerror();
+  assert.equal(blue.querySelector('.mana-fallback').textContent, '{U}');
+  await get('reload').click();
+  const fresh = chip('colors', 'U');
+  assert.equal(fresh.attrs['aria-pressed'], 'true');
+  assert.equal(fresh.attrs['aria-label'], '蓝 U');
+  assert.match(fresh.querySelector('img.mana-icon').src, /code=U&refresh=1/);
+});
+
+test('牌册弹窗费用、标识色、规则和复制保留原文，刷新重试', async () => {
+  const cardDetail = { id:'id', en_name:'Sol Ring', color_identity:'C',
+    faces:[{ name:'Sol Ring', mana_cost:'{1}', oracle_text:'{T}: Add {C}{C}.' }] };
+  const { ctx, get } = await panel({ cardDetail });
+  await ctx.openCard('Sol Ring', false, entries[1]);
+  assert.equal(get('mana').querySelector('img.mana-icon').alt, '{1}');
+  assert.equal(get('traits').querySelector('img.mana-icon').title, '无色 {C}');
+  get('rule-text').querySelector('img.mana-icon').onerror();
+  let copied;
+  ctx.navigator = { clipboard: { writeText: text => { copied = text; } } };
+  await get('copy').click();
+  assert.equal(copied, '英文 Oracle\n{T}: Add {C}{C}.');
+  await get('refresh').click();
+  assert.match(get('rule-text').querySelector('img.mana-icon').src, /code=T&refresh=1/);
 });

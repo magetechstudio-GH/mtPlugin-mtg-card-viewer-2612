@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, statSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
+import { domNode, textNode } from './viewer_dom.mjs';
 
 
 const asset = name => readFileSync(new URL('../../plugins/mtg-card-viewer/core/public/' + name, import.meta.url), 'utf8');
@@ -81,20 +82,15 @@ async function viewer(card, vault = {}, {
   }),
   host, singleton, browserUrl = '', health = assert.fail, events = () => ({ ok: false, status: 503 }), timers = {}, search = '', conversationId = '', skipSelect = false, extract = assert.fail, responseStatus = 200,
 } = {}) {
-  const scrolls = [];
+  const scrolls = [], copied = [];
   function element(tag) {
-    let text = '';
-    return {
-      tag, children: [], dataset: {}, style: {}, attributes: {}, remove() {},
-      get textContent() { return text; },
-      set textContent(value) { text = String(value); },
+    return Object.assign(domNode(tag), {
+      style: {}, attributes: {},
       setAttribute(key, value) { this.attributes[key] = value; },
       removeAttribute(key) { delete this.attributes[key]; },
       focus() {}, blur() {},
       scrollIntoView() { scrolls.push(this); },
-      append(...nodes) { this.children.push(...nodes); },
-      replaceChildren(...nodes) { this.children = nodes; },
-    };
+    });
   }
   const nodes = new Map();
   const byId = id => {
@@ -110,10 +106,11 @@ async function viewer(card, vault = {}, {
   const requests = [];
   const listeners = new Map();
   const context = {
-    document: { getElementById: byId, createElement: element, documentElement: element('html'),
+    document: { getElementById: byId, createElement: element, createTextNode: textNode, documentElement: element('html'),
       querySelector: key => key.startsWith('meta') ? { content: key.includes('viewer-browser-url') ? browserUrl :
         host ? '' : (key.includes('viewer-token') ? 'test-token' : 'project-a') } : byId(key),
       querySelectorAll: () => modes, addEventListener(type, fn) { listeners.set(type, fn); } },
+    navigator: { clipboard: { writeText: text => copied.push(text) } },
     AbortController, TextDecoder, Blob, URL,
     window: {__MTG_HOST__:host, addEventListener(type, fn) { listeners.set(type, fn); }, matchMedia:()=>({matches:false,addEventListener(){}})}, location: { search, origin:'http://viewer', href:'http://viewer/' }, URLSearchParams,
     MutationObserver: class { observe() {} }, getComputedStyle: () => ({ color: 'rgb(7, 7, 8)' }),
@@ -134,6 +131,7 @@ async function viewer(card, vault = {}, {
       return { ok: true, json: () => data };
     },
   };
+  runInNewContext(asset('mana_symbols.js'), context);
   runInNewContext(asset('viewer_connection.js'), context);
   if (singleton) {
     runInNewContext(asset('viewer_singleton.js'), context);
@@ -145,7 +143,7 @@ async function viewer(card, vault = {}, {
     assert.equal(byId('status').textContent, '');
   }
   return {
-    byId, requests, modes, scrolls, displayArt:context.displayArt, setSession(id) { conversationId = id; },
+    copied, extract: context.window.MTGManaSymbols.extractText, byId, requests, modes, scrolls, displayArt:context.displayArt, setSession(id) { conversationId = id; },
     select: context.selectCard, poll: context.poll, choose: context.choose,
     dispatch(type, event = {}) { return listeners.get(type)(event); },
     keydown(key, overrides = {}) {
@@ -158,7 +156,7 @@ async function viewer(card, vault = {}, {
     flip: byId('flip').onclick,
     english: modes[1].onclick,
     subtitle: () => byId('subtitle').textContent,
-    rules: () => byId('rule-text').children.filter(n => n.tag === 'p').map(n => n.textContent),
+    rules: () => byId('rule-text').children.filter(n => n.tag === 'p').map(context.window.MTGManaSymbols.extractText),
   };
 }
 
@@ -166,14 +164,14 @@ test('独立双面图可翻转，地面隐藏费用，返回正面恢复费用',
   const ui = await viewer(balaGed, { mana_cost: '{2}{G}' });
   assert.equal(ui.byId('flip').hidden, false);
   assert.equal(ui.subtitle(), 'Bala Ged Recovery');
-  assert.equal(ui.byId('mana').textContent, '{2}{G}');
+  assert.equal(ui.extract(ui.byId('mana')), '{2}{G}');
   assert.equal(ui.byId('mana').hidden, false);
   ui.flip();
   assert.equal(ui.subtitle(), 'Bala Ged Sanctuary');
-  assert.equal(ui.byId('mana').textContent, '');
+  assert.equal(ui.extract(ui.byId('mana')), '');
   assert.equal(ui.byId('mana').hidden, true);
   ui.flip();
-  assert.equal(ui.byId('mana').textContent, '{2}{G}');
+  assert.equal(ui.extract(ui.byId('mana')), '{2}{G}');
   assert.equal(ui.byId('mana').hidden, false);
 });
 
@@ -182,12 +180,12 @@ test('单面牌依次从牌面、整张牌和牌册取费用，牌册也能单�
   for (const [faceCost, cardCost, expected] of [['{1}', '{2}', '{1}'], ['', '{2}', '{2}'], ['', '', '{3}']]) {
     const ui = await viewer({ faces: [{ name: 'Test', mana_cost: faceCost }], mana_cost: cardCost }, vault);
     assert.equal(ui.subtitle(), 'Test');
-    assert.equal(ui.byId('mana').textContent, expected);
+    assert.equal(ui.extract(ui.byId('mana')), expected);
     assert.equal(ui.byId('flip').hidden, true);
   }
   const ui = await viewer(null, vault);
   assert.equal(ui.subtitle(), 'Vault card');
-  assert.equal(ui.byId('mana').textContent, '{3}');
+  assert.equal(ui.extract(ui.byId('mana')), '{3}');
   assert.equal(ui.byId('flip').hidden, true);
   assert.equal(ui.byId('rulings-box').hidden, true);
 });
@@ -211,7 +209,8 @@ test('提及列表将中英文牌名放在同行；右侧徽章保留完整牌�
   assert.equal(name.title, '琉晶研究 · Rhystic Study');
   assert.deepEqual(name.children.map(n => [n.tag, n.className, n.textContent]),
     [['span', 'zh', '琉晶研究'], ['span', 'en', 'Rhystic Study']]);
-  assert.deepEqual(badges.map(n => n.textContent), ['U', '已持有', 'GC']);
+  assert.equal(badges[0].querySelector('img.mana-icon').alt, '{U}');
+  assert.deepEqual(badges.map(ui.extract), ['{U}', '已持有', 'GC']);
   assert.deepEqual(english.children[0].children.map(n => n.textContent), ['An English Name']);
   assert.equal(english.children[0].title, 'An English Name');
   assert.match(css, /\.mention\s*\{[^}]*white-space:\s*nowrap/);
@@ -233,7 +232,7 @@ test('规则只显示所选语言，牌面类别行和资料徽章各自独立',
     assert.deepEqual(ui.modes.map(b => b.dataset.mode), ['zh', 'en']);
     assert.equal(ui.byId('title').textContent, '正面');
     assert.equal(ui.byId('type-line').textContent, '法术 · Sorcery');
-    assert.deepEqual(ui.byId('traits').children.map(n => n.textContent), ['标识色 UG', '4/4', '忠诚 4', label, 'GC']);
+    assert.deepEqual(ui.byId('traits').children.map(ui.extract), ['标识色{U}{G}', '4/4', '忠诚 4', label, 'GC']);
     assert.deepEqual(ui.rules(), ['中文正文']);
     ui.english();
     assert.deepEqual(ui.rules(), ['English text']);
@@ -1289,4 +1288,22 @@ test('host.inPlaceNav=true 时单卡页顶栏与套牌链接原地切换，大�
   assert.equal(ui.byId('open-wide').hidden, false);
   assert.equal(ui.byId('open-wide').href, 'http://127.0.0.1:48001/?project=p&card=' + encodeURIComponent(balaGed.en_name).replace(/%20/g, '+'));
   assert.equal(ui.byId('open-wide').target, '_blank');
+});
+
+test('单卡费用和裁定图标、双面切换复制以及展开裁定时刷新失败符号', async () => {
+  const ui = await viewer(balaGed, {}, { getRulings: () => ({ rulings: [{ ...ruling, comment: 'Pay {W/P}.' }] }) });
+  assert.deepEqual(ui.byId('mana').children.map(img => img.alt), ['{2}', '{G}']);
+  ui.flip();
+  assert.equal(ui.byId('mana').children.length, 0);
+  const tap = ui.byId('rule-text').querySelector('img.mana-icon');
+  assert.equal(tap.alt, '{T}');
+  tap.onerror();
+  await ui.byId('copy').onclick();
+  assert.equal(ui.copied[0], '中文印刷文字\n' + backRules);
+  await ui.toggle(true);
+  assert.equal(ui.byId('rulings-list').querySelector('img.mana-icon').alt, '{W/P}');
+  await ui.byId('refresh').onclick();
+  assert.match(ui.byId('rule-text').querySelector('img.mana-icon').src, /code=T&refresh=1/);
+  await ui.byId('copy').onclick();
+  assert.equal(ui.copied[1], ui.copied[0]);
 });
