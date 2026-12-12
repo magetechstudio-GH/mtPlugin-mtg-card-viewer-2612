@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { VaultClient, detectPython, buildWriteCommandPrefixes, isInitialized } from '../../plugins/mtg-card-viewer/core/vault_client.mjs';
+import { VaultClient, validBinderId, validBinderScope, detectPython, buildWriteCommandPrefixes, isInitialized } from '../../plugins/mtg-card-viewer/core/vault_client.mjs';
 
 function lookupSlot(deck, physical_status) {
   return { deck_id: deck.deck_id, physical_status, is_owner_deck: deck.is_owner_deck,
@@ -57,6 +57,14 @@ function setup(t) {
   return {client:new VaultClient(dir,{python:{cmd:path,prefixArgs:[]}}), data, inventory, save, calls:() => readFileSync(join(dir,'calls'),'utf8').trim().split('\n').map(JSON.parse)};
 }
 
+test('套牌池是只读范围并映射至 binder show --decks',async t => {
+  const {client,data,save} = setup(t);
+  assert.ok(validBinderScope('decks'));
+  assert.equal(validBinderId('decks'),false);
+  data['binder show --decks'] = {entries:[{entry_kind:'deck',qty:1}]};
+  save();
+  assert.deepEqual(await client.getBinder('decks'),data['binder show --decks']);
+});
 test('严格牌名、ambiguous、正面名和资产分组', async t => {
   const {client,data,save} = setup(t);
   const p = {set_code:'cmm', collector_number:'410', lang:'zhs', finish:'foil', qty:1};
@@ -146,6 +154,9 @@ test('未建册实时感知与结构化未命中，与显示语言无关', async
     if (args.includes('lookup')) throw Object.assign(Error(),{stdout:JSON.stringify({ok:false,data:{error_code:code},errors:['任意消息']})});
     return {stdout:JSON.stringify({ok:true,data:[]})};
   }});
+  const empty = await client.listBinders();
+  assert.deepEqual(empty.deck_pool,{entry_count:0,total_qty:0,deck_count:0});
+  assert.equal(empty.deck_pool_revision,null);
   assert.equal((await client.lookupCard('Test')).vault_initialized,false);
   mkdirSync(join(dir,'.mtg-vault')); writeFileSync(join(dir,'.mtg-vault.json'),'{}');
   writeFileSync(join(dir,'.mtg-vault/vault.sqlite3'),'');

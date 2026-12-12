@@ -152,6 +152,14 @@ test('真实 stdio 初始化、链接、建册与库存变化，原面板及项�
   assert.ok(!inventory.results.some(r => r.physical_status === 'unowned'));
   assert.ok(inventory.results.some(r => r.location === 'deck_cards' && r.deck_id === copy.deck_id));
   assert.match(inventory.results.find(r => r.location === 'precon_maybe_items').label,/可能存在.*测试预组/);
+  engine(['deck','set-slot','01','Sol Ring','--status','genuine','--source','new']);
+  const directory = await client.call('mtg_list_binders');
+  assert.deepEqual(directory.deck_pool,{entry_count:1,total_qty:1,deck_count:1});
+  const deckPool = await api('binder?id=decks');
+  assert.equal(deckPool.deck_pool_revision,directory.deck_pool_revision);
+  assert.deepEqual(deckPool.entries.map(e => [e.en_name,e.read_only,e.deck_id]),[['Sol Ring',true,'01']]);
+  const deckPoolPage = await client.call('mtg_open_binder_viewer',{binder_id:'decks'});
+  assert.equal(new URL(deckPoolPage.binder_url).searchParams.get('binder'),'decks');
   for (const health of [uninitializedHealth, await api('health')]) {
     assert.deepEqual(Object.keys(health).sort(),['ok','project_id','vault_initialized','vault_mode','catalog_count','vault_dict_count','translator_configured','translator_provider'].sort());
     assert.equal(JSON.stringify(health).includes(tmp),false);

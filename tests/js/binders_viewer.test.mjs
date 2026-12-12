@@ -76,7 +76,7 @@ async function panel({state = snapshot(),storage = new Map(),id = bid,loopback =
       const url = new URL(path,location), route = url.pathname, body = opts.body && JSON.parse(opts.body);
       requests.push({url,opts,body});
       if (binderServer && route.startsWith('/api/binder')) return fetch(new URL(path,binderServer),opts);
-      if (route === '/api/binders') return reply({binders:state.binders,state_revision:state.state_revision,migration_required:state.migration_required});
+      if (route === '/api/binders') return reply({binders:state.binders,state_revision:state.state_revision,deck_pool_revision:state.deck_pool_revision,migration_required:state.migration_required});
       if (route === '/api/binder') { assert.equal(url.searchParams.get('id'),'all'); return reply(readDetail ? await readDetail() : state); }
       if (route === '/api/binders/apply') {
         assert.equal(opts.headers['X-Viewer-Token'],token); assert.equal(body._viewer_token,token);
@@ -114,6 +114,96 @@ async function panel({state = snapshot(),storage = new Map(),id = bid,loopback =
     sendEvent:(kind,data) => eventController.enqueue(new TextEncoder().encode('event: '+kind+'\ndata: '+JSON.stringify(data)+'\n\n')),
     items:()=>JSON.parse(storage.get(storageKey)).items};
 }
+
+function deckSnapshot() {
+  const state = snapshot();
+  state.deck_pool_revision = 'd'.repeat(64);
+  for (const [id,status,role,name] of [
+    ['10','genuine','commander','Zed'], ['2','proxy','main','Rune'], ['2','in_transit','main','Parcel'],
+  ]) {
+    const row = makeEntry(id,name,1,{entry_id:'de_'+name,entry_kind:'deck',read_only:true,
+      deck_id:id,deck_title:id === '10' ? '火花' : '探险',deck_short_name:id === '10' ? '火' : '探',
+      binder_id:null,page:null,pocket:null,role,physical_status:status,over_allocated:name === 'Rune'});
+    state.entries.push(row);
+  }
+  return state;
+}
+
+test('套牌池列表与卡图只读，按套牌、状态和牌名筛选',async () => {
+  const p = await panel({state:deckSnapshot()});
+  p.owner.onCommand({action:'focus_binder',binderId:'decks'});
+  assert.equal(p.get('binder-select').value,'decks');
+  assert.equal(p.get('decks-pool-notice').hidden,false);
+  assert.equal(p.get('deck-status-row').hidden,false);
+  for (const view of ['list','grid']) {
+    p.get('view-'+view).click();
+    for (const label of ['−','+','编辑','移除']) assert.equal(p.find(label),undefined);
+    for (const label of ['正版','代牌','在途','指挥官']) assert.ok(p.rendered().some(n => n.textContent === label));
+    const links = p.rendered().filter(n => n.tag === 'a');
+    assert.ok(links.some(n => n.textContent === '10 · 火花' && n.href.includes('deck=10')));
+    if (view === 'list') {
+      assert.ok(links.some(n => n.textContent === '查看套牌 ↗'));
+      assert.ok(p.rendered().some(n => n.textContent === '版本超额'));
+    } else assert.equal(p.rendered().filter(n => n.tag === 'article').length,3);
+  }
+  const names = () => p.rendered().filter(n => n.className === 'card-name').map(n => n.textContent).sort();
+  for (const [q,expected] of [['火花',['Zed']],['10',['Zed']],['探险',['Parcel','Rune']],['代牌',['Rune']]]) {
+    p.change('search',q,'oninput'); assert.deepEqual(names(),expected);
+  }
+  p.get('clear').click();
+  p.chip('deck-statuses','in_transit').click(); assert.deepEqual(names(),['Parcel']);
+  p.chip('deck-statuses','proxy').click(); assert.deepEqual(names(),['Parcel','Rune']);
+  p.chip('deck-statuses','genuine').click(); assert.deepEqual(names(),['Parcel','Rune','Zed']);
+  p.get('clear').click();
+  assert.ok(p.get('deck-statuses').children.every(b => b.attrs['aria-pressed'] === 'false'));
+});
+
+test('全部馆藏按实体册、散牌、套牌排列，弹窗跨两类条目切换编辑权限',async () => {
+  const state = deckSnapshot();
+  state.binders.unshift({...binder,binder_id:'bd_ff',name:'Z'});
+  state.entries.push(makeEntry('af','Other',1,{binder_id:'bd_ff',page:11}));
+  const p = await panel({state,id:'decks'});
+  p.chip('deck-statuses','proxy').click();
+  p.change('binder-select','all');
+  assert.equal(p.get('decks-pool-notice').hidden,true);
+  assert.equal(p.get('deck-status-row').hidden,true);
+  assert.deepEqual(p.rendered().filter(n => n.tag === 'h2').map(n => n.textContent),[
+    'Z · 第 11 页','主卡本 · 第 1 页','主卡本 · 第 3 页','未入册牌仓','套牌池 · 2 · 探险','套牌池 · 10 · 火花',
+  ]);
+  await p.find('Sol Ring').click();
+  const edit = p.get('edit-current');
+  assert.equal(edit.hidden,false); assert.equal(edit.disabled,false);
+  await p.get('next').click();
+  assert.equal(edit.hidden,true); assert.equal(edit.disabled,true);
+  await p.get('previous').click();
+  assert.equal(edit.hidden,false); assert.equal(edit.disabled,false);
+  p.get('dismiss').click(); p.change('binder-select','pool');
+  assert.equal(p.get('shown').textContent,'显示 2 张（共 1 种） / 总计 2 张（共 1 种）');
+  assert.deepEqual(p.rendered().filter(n => n.className === 'card-name').map(n => n.textContent),['Sol Ring']);
+});
+
+test('套牌修订号变化时轮询刷新，保留实体册草稿及草稿中的数量',async () => {
+  const state = deckSnapshot();
+  const p = await panel({state});
+  p.find('+').click();
+  const draft = p.storage.get(storageKey);
+  p.change('binder-select','decks');
+  state.entries.at(-1).qty = 5;
+  state.deck_pool_revision = 'e'.repeat(64);
+  await p.ctx.poll();
+  assert.equal(p.get('shown').textContent,'显示 7 张（共 3 种） / 总计 7 张（共 3 种）');
+  assert.equal(p.storage.get(storageKey),draft);
+  assert.equal(p.get('external-update-banner').hidden,true);
+  p.change('binder-select',bid);
+  assert.equal(p.get('shown').textContent,'显示 7 张（共 3 种） / 总计 7 张（共 3 种）');
+});
+
+test('牌册写入拒绝虚拟套牌位置和条目标识',() => {
+  for (const operation of [{op:'move_entry',entry_id:'be_ab',binder_id:'decks'},
+    {op:'update_entry',entry_id:'de_0123456789abcdef',qty:2}]) {
+    assert.throws(() => validateBatch({expected_revision:'a'.repeat(64),operations:[operation]}),{code:'INVALID_INPUT'});
+  }
+});
 
 test('六种标识色、三种模式、无色归一化与选择互斥',async () => {
   const state = snapshot();
@@ -596,7 +686,7 @@ test('预热按活动牌册优先，仅合并同修订展示字段；保存前�
   assert.ok(ui.rendered().some(node => node.textContent === '缓存译名 · Island Sanctuary'));
 });
 
-for (const change of ['revision','dialog','suspend','saving','reload']) test('增量响应返回期间拒绝过时合并 · ' + change, async () => {
+for (const change of ['revision','deck revision','dialog','suspend','saving','reload']) test('增量响应返回期间拒绝过时合并 · ' + change, async () => {
   const state = { ...snapshot(), prefetching:true };
   let finish, slow = false;
   const ui = await panel({state,readDetail:() => slow ? new Promise(resolve => { finish = resolve; }) : state});
@@ -610,6 +700,7 @@ for (const change of ['revision','dialog','suspend','saving','reload']) test('�
   if (change === 'saving') read('saving = true');
   if (change === 'reload') { slow = false; state.prefetching = false; await ui.ctx.reload(); }
   const detail = structuredClone(state);
+  if (change === 'deck revision') detail.deck_pool_revision = 'c'.repeat(64);
   if (change === 'revision') detail.state_revision = 'b'.repeat(64);
   detail.entries[0].zh_name = '不能合并';
   finish(detail); await job;

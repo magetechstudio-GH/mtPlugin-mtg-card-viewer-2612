@@ -89,6 +89,111 @@ class BinderTest(unittest.TestCase):
                                                     lang="en", finish="foil", qty=2))
             db.save_state(conn, p, config_path, projections.digest(config_path.read_bytes()), "fixture")
 
+    def seed_deck_pool(self):
+        with closing(db.connect(self.paths.db)) as conn:
+            for did in ("02", "01", "friend"):
+                db.put(conn, "decks", dict(deck_id=did, title="套牌 " + did, short_name=did, author="玩家",
+                                           note_filename=did + ".md", repo_txt_file=did + ".txt",
+                                           is_owner_deck=int(did != "friend"), updated_at="t"))
+            for did, name, status, role, qty in [
+                ("02", "Parcel", "in_transit", "main", 1), ("01", "Alpha", "proxy", "main", 4),
+                ("01", "Planned", "unowned", "main", 1), ("01", "Hidden", "untracked", "main", 1),
+                ("friend", "Borrowed", "genuine", "main", 1), ("01", "Zed", "genuine", "commander", 1),
+            ]:
+                db.put(conn, "cards", dict(en_name=name, mana_cost="{U}", updated_at="t"))
+                db.put(conn, "deck_cards", dict(deck_id=did, en_name=name, qty=qty, role=role,
+                                                physical_status=status, collector_number="legacy", note=name))
+            for number in ("2", "1"):
+                db.put(conn, "card_printings", dict(en_name="Alpha", set_code="m21", collector_number=number,
+                                                    set_name="Core", rarity="rare", updated_at="t"))
+                db.put(conn, "deck_card_printings", dict(deck_id="01", en_name="Alpha", role="main",
+                                                         **dict(PRINTING, collector_number=number),
+                                                         qty=1, created_at="t", updated_at="t"))
+
+    def test_deck_pool_scopes_printings_and_legacy_read(self):
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy):
+                self.repo = self.base / str(legacy)
+                if legacy:
+                    self.legacy_project("4")
+                else:
+                    self.repo.mkdir()
+                    self.call("init")
+                    bid = self.call("binder", "create", "--name", "实体册")["binder_id"]
+                    self.apply(dict(op="add_entry", en_name="Forest"), cards=[dict(en_name="Forest")])
+                self.seed_deck_pool()
+                before = tree(self.repo)
+                listing = self.call("binder", "list")
+                detail = self.call("binder", "show", "--decks")
+                combined = self.call("binder", "show", "--all")
+                for result in (listing, detail, combined):
+                    self.assertEqual(result["migration_required"], legacy)
+                    self.assertEqual(result["state_revision"] is None, legacy)
+                    self.assertEqual(result["deck_pool_revision"] is None, legacy)
+                    self.assertEqual(result["deck_pool_revision"], listing["deck_pool_revision"])
+                rows = detail["entries"]
+                self.assertEqual(listing["deck_pool"], dict(entry_count=5, total_qty=6, deck_count=2))
+                self.assertEqual([(r["en_name"], r["physical_status"], r["qty"]) for r in rows],
+                                 [("Zed", "genuine", 1), ("Alpha", "proxy", 1), ("Alpha", "proxy", 1),
+                                  ("Alpha", "proxy", 2), ("Parcel", "in_transit", 1)])
+                self.assertEqual([(r["collector_number"], r["set_name"]) for r in rows[1:4]],
+                                 [("1", "Core"), ("2", "Core"), (None, None)])
+                self.assertEqual([r["slot_order"] for r in rows], list(range(5)))
+                self.assertTrue(all(r["read_only"] and r["bucket"] == "蓝色" for r in rows))
+                self.assertEqual(len({r["entry_id"] for r in rows}), 5)
+                self.assertEqual(rows, [r for r in combined["entries"] if r["entry_kind"] == "deck"])
+                with patch.object(binders, "deck_pool_entries", side_effect=AssertionError), \
+                     patch.object(binders, "deck_pool_revision", side_effect=AssertionError):
+                    for ref in (["--pool"] if legacy else ["--pool", bid]):
+                        physical = self.call("binder", "show", ref)
+                        self.assertIsNone(physical["deck_pool_revision"])
+                        self.assertTrue(all(r["entry_kind"] == "binder" and not r["read_only"]
+                                            for r in physical["entries"]))
+                        if ref == "--pool":
+                            self.assertEqual(physical["entries"], combined["entries"][:-len(rows)])
+                self.assertEqual(tree(self.repo), before)
+
+    def test_deck_pool_caps_and_retains_allocations_without_catalog_metadata(self):
+        self.call("init")
+        self.seed_deck_pool()
+        with closing(db.connect(self.paths.db)) as conn:
+            conn.execute("PRAGMA foreign_keys=OFF")
+            conn.execute("DELETE FROM card_printings WHERE collector_number='2'")
+            conn.execute("UPDATE deck_card_printings SET qty=3")
+        rows = [r for r in self.call("binder", "show", "--decks")["entries"] if r["en_name"] == "Alpha"]
+        self.assertEqual([(r["collector_number"], r["qty"], r["rarity"], r["over_allocated"]) for r in rows],
+                         [("1", 3, "rare", True), ("2", 1, None, True)])
+
+    def test_deck_pool_revision_and_ids_are_independent_of_slot_rowids(self):
+        self.call("init")
+        self.seed_deck_pool()
+        before = self.call("binder", "show", "--decks")
+        with closing(db.connect(self.paths.db)) as conn:
+            slots = db.rows(conn, "SELECT * FROM deck_cards ORDER BY rowid DESC")
+            allocations = db.rows(conn, "SELECT * FROM deck_card_printings")
+            conn.execute("DELETE FROM deck_cards")
+            for slot in slots:
+                db.put(conn, "deck_cards", slot)
+            for allocation in allocations:
+                db.put(conn, "deck_card_printings", allocation)
+        self.assertEqual(self.call("binder", "show", "--decks"), before)
+        revision = before["deck_pool_revision"]
+        for sql in ("UPDATE decks SET title='新标题' WHERE deck_id='01'",
+                    "UPDATE deck_cards SET note='备注' WHERE en_name='Zed'",
+                    "UPDATE card_printings SET set_name='新系列'",
+                    "UPDATE deck_card_printings SET qty=2"):
+            with closing(db.connect(self.paths.db)) as conn:
+                conn.execute(sql)
+            listing = self.call("binder", "list")
+            self.assertEqual(listing["state_revision"], before["state_revision"])
+            self.assertNotEqual(listing["deck_pool_revision"], revision)
+            revision = listing["deck_pool_revision"]
+        eid = before["entries"][0]["entry_id"]
+        for op in (dict(op="update_entry", qty=2), dict(op="move_entry", binder_id=None)):
+            self.apply(dict(op, entry_id=eid), error="ENTRY_NOT_FOUND")
+        for flags in (("--decks", "--pool"), ("--all", "--decks"), ("--decks", "--by-id")):
+            self.call("binder", "show", *flags, error="INVALID_INPUT")
+
     def test_direct_migrations_preserve_stock_and_v14_document(self):
         for version in ("1", "2", "3", "3-local", "4"):
             with self.subTest(version=version):

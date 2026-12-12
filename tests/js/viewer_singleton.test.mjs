@@ -483,15 +483,15 @@ test('三页并存，各入口只保留项目参数，牌册位置使用独立�
     const urls = tabs[0].api.parseLoopbackBrowserUrls(origin + path + '?binder=old&deck=x&project=p&card=y#hash');
     assert.equal(urls.cardUrl(), origin + '/?project=p');
     assert.equal(urls.decksUrl(), origin + '/decks?project=p');
-    for (const id of ['all', 'pool', 'bd_0a']) assert.equal(urls.bindersUrl(id), origin + '/binders?project=p&binder=' + id);
+    for (const id of ['all', 'pool', 'decks', 'bd_0a']) assert.equal(urls.bindersUrl(id), origin + '/binders?project=p&binder=' + id);
     for (const id of ['bd_a', 'bd_FF', '../']) assert.equal(urls.bindersUrl(id), origin + '/binders?project=p');
   }
 });
 
-test('新页将聚焦意图交给有草稿的牌册；恢复的草稿页保留为休眠页', () => {
+for (const binderId of ['pool','decks']) test('新页将聚焦意图交给有草稿的牌册；恢复的草稿页保留为休眠页 · '+binderId, () => {
   const b = browser();
   const dirty = b.tab('editing', 'binders', { canYield: () => false });
-  const command = { action: 'focus_binder', binderId: 'pool' };
+  const command = { action: 'focus_binder', binderId };
   const opened = b.tab('new', 'binders', { initialCommand: command });
   b.flush();
   assert.deepEqual(dirty.events, []);

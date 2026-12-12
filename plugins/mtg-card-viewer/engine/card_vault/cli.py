@@ -102,7 +102,7 @@ def parser():
             parsers[command].add_argument(*flags, **kwargs)
 
     arg("binder show", "binder_ref", nargs="?")
-    for flag in ("--pool", "--all", "--by-id"):
+    for flag in ("--pool", "--decks", "--all", "--by-id"):
         arg("binder show", flag, action="store_true")
     arg("binder create", "--name", required=True)
     arg("binder update", "--name")
@@ -245,7 +245,7 @@ def inspect(conn, a, p):
         migration_required = a.disk_info.get("schema_version") != db.SCHEMA_VERSION
         if cmd == "binder list":
             return binders.list_binders(conn, migration_required=migration_required)
-        return binders.show_binder(conn, a.binder_ref, pool=a.pool, all_entries=a.all,
+        return binders.show_binder(conn, a.binder_ref, pool=a.pool, decks=a.decks, all_entries=a.all,
                                    by_id=a.by_id, migration_required=migration_required)
     if cmd == "printing list":
         return queries.lookup(conn, queries.resolve(conn, a.card))

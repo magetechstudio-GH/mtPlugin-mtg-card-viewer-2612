@@ -35,7 +35,7 @@ function hint(row, decks) {
 export const validDeckId = id => typeof id === 'string' && /^[A-Za-z0-9_]{1,32}$/.test(id);
 
 export const validBinderId = id => typeof id === 'string' && /^bd_[0-9a-f]{2,29}$/.test(id);
-export const validBinderScope = id => id === 'pool' || id === 'all' || validBinderId(id);
+export const validBinderScope = id => id === 'pool' || id === 'decks' || id === 'all' || validBinderId(id);
 
 const maxBuffer = 32 * 1024 * 1024;
 
@@ -233,13 +233,14 @@ export class VaultClient {
   async listBinders() {
     const emptyStats = { entry_count: 0, card_count: 0, unique_cards: 0 };
     if (!this.checkInitialized()) return { vault_initialized: false, migration_required: false, state_revision: null,
+      deck_pool: { entry_count: 0, total_qty: 0, deck_count: 0 }, deck_pool_revision: null,
       binders: [], pool_stats: { ...emptyStats }, total_stats: { ...emptyStats } };
     return this.command(['binder', 'list']);
   }
 
   async getBinder(scope) {
     if (!validBinderScope(scope)) throw Object.assign(new Error('无效的牌册 ID'), { code: 'INVALID_INPUT' });
-    return this.command(['binder', 'show', ...(scope === 'pool' ? ['--pool'] : scope === 'all' ? ['--all'] : ['--by-id', scope])]);
+    return this.command(['binder', 'show', ...(validBinderId(scope) ? ['--by-id', scope] : ['--' + scope])]);
   }
 
   async applyBinderChanges(payload, { dryRun = false } = {}) {

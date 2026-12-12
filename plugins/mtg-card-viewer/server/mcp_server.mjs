@@ -24,8 +24,8 @@ function tool(name, description, properties, required = []) {
 }
 const tools = [
   tool('mtg_vault_status', '获取工作区真实目录并检查建册状态，返回面板链接和内置引擎写入命令前缀', {}),
-  tool('mtg_list_binders', '列出项目牌册与牌仓', {}),
-  tool('mtg_open_binder_viewer', '打开牌册页面并聚焦牌册、未入册牌仓或全部条目', { binder_id: string('牌册 ID、pool 或 all') }),
+  tool('mtg_list_binders', '列出项目牌册、未入册牌仓与套牌池', {}),
+  tool('mtg_open_binder_viewer', '打开牌册页面并聚焦牌册、未入册牌仓、套牌池或全部条目', { binder_id: string('牌册 ID、pool、decks 或 all') }),
   tool('mtg_list_decks', '列出项目套牌与可点击的不可变 ID 链接', {}),
   tool('mtg_open_deck_viewer', '打开卡表面板并聚焦指定套牌', {
     deck_id: string('要聚焦的套牌 ID'), deck_ids: { type: 'array', items: string('套牌 ID') },
@@ -250,7 +250,7 @@ async function call(name, args, ctx) {
       if (!validBinderScope(id)) throw new Error('无效的牌册 ID');
       const data = await vault.listBinders();
       if (name === 'mtg_list_binders') return { ...base, ...status, ...data };
-      if (id !== 'pool' && id !== 'all' && !data.binders.some(b => b.binder_id === id)) throw new Error('BINDER_NOT_FOUND 未知牌册 ID ' + id);
+      if (!['pool', 'decks', 'all'].includes(id) && !data.binders.some(b => b.binder_id === id)) throw new Error('BINDER_NOT_FOUND 未知牌册 ID ' + id);
       api.setBinderFocus(id);
       return { ...base, ...status, binder_id: id, binder_url: binderLink(id) };
     }

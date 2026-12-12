@@ -603,6 +603,7 @@ let model = server, readOnly = true, dormant = false, saving = false, snapshotRe
 let quick = 'all', pageGroups = [], external = false, verified = '', pollTimer, metaTimer;
 let metaGeneration = 0;
 const colors = new Set(), cmcs = new Set();
+const deckStatuses = new Set();
 const draftKey = 'mtg-binder-draft:' + (project || 'default');
 let draft = { revision:null, items:[] };
 try {
@@ -657,13 +658,16 @@ const same = (a,b) => JSON.stringify(a) === JSON.stringify(b);
 const labelOf = row => [row.zh_name, row.en_name].filter(Boolean).join(' · ');
 const printOf = row => row.set_code && row.collector_number ? printingLabel(row) : '未指定版本';
 const binderBy = id => model.binders.find(b => b.binder_id === id);
-const scopeName = id => binderBy(id)?.name || (id === 'all' ? '全部馆藏' : '未入册牌仓');
-const where = e => e.binder_id ? scopeName(e.binder_id) + ' P' + e.page + '-#' + e.pocket : '未入册牌仓';
+const isDeckEntry = row => row?.entry_kind === 'deck' || Boolean(row?.read_only);
+const entryScope = row => isDeckEntry(row) ? 'decks' : (row?.binder_id || 'pool');
+const deckLabel = row => [String(row.deck_id ?? ''), row.deck_title || row.deck_short_name].filter(Boolean).join(' · ') || '未知套牌';
+const scopeName = id => binderBy(id)?.name || (id === 'all' ? '全部馆藏' : id === 'decks' ? '套牌池' : '未入册牌仓');
+const where = e => isDeckEntry(e) ? deckLabel(e) : e.binder_id ? scopeName(e.binder_id) + ' P' + e.page + '-#' + e.pocket : '未入册牌仓';
 const slotOf = ({binder_id,page,pocket}) => ({binder_id,page,pocket});
 const pool = {binder_id:null,page:null,pocket:null};
-const inSlot = (a,b) => a.binder_id === b.binder_id && a.page === b.page && a.pocket === b.pocket;
+const inSlot = (a,b) => !isDeckEntry(a) && !isDeckEntry(b) && a.binder_id === b.binder_id && a.page === b.page && a.pocket === b.pocket;
 const order = (a,b) => a.page-b.page || a.pocket-b.pocket || a.slot_order-b.slot_order || a.entry_id.localeCompare(b.entry_id);
-const occupants = (rows,loc) => rows.filter(e => inSlot(e,loc)).sort(order);
+const occupants = (rows,loc) => rows.filter(e => !isDeckEntry(e) && inSlot(e,loc)).sort(order);
 const entryFields = ['en_name','qty','set_code','collector_number','lang','finish','note','binder_id','page','pocket','slot_order'];
 const binderFields = ['name','page_rows','page_cols','pages','notes','sort_order'];
 const pick = (row,fields) => row ? Object.fromEntries(fields.map(k => [k,row[k] ?? null])) : null;
@@ -685,7 +689,7 @@ function snapshotFor(op, state) {
       ? binderFields.filter(k => Object.hasOwn(op,k)) : ['pages','page_rows','page_cols'];
     snap.binder = pick(binder,fields);
     if (op.op === 'delete_binder' || op.layout_mode === 'reflow' || ['pages','page_rows','page_cols'].some(k => k in op)) {
-      snap.contents = state.entries.filter(e => e.binder_id === op.binder_id).sort(order)
+      snap.contents = state.entries.filter(e => !isDeckEntry(e) && e.binder_id === op.binder_id).sort(order)
         .map(e => [e.entry_id,e.page,e.pocket,e.slot_order,...(op.op === 'delete_binder' ? [e.qty] : [])]);
     }
   }
@@ -697,7 +701,7 @@ function virtualState(items = draft.items) {
   const spill = new Map(), deleted = new Set();
   for (const {op,metadata} of items) {
     const binder = binders.find(b => b.binder_id === op.binder_id);
-    const entry = entries.find(e => e.entry_id === op.entry_id);
+    const entry = entries.find(e => !isDeckEntry(e) && e.entry_id === op.entry_id);
     switch (op.op) {
       case 'create_binder':
         binders.push({...op,binder_id:op.tmp_id}); break;
@@ -707,7 +711,7 @@ function virtualState(items = draft.items) {
         if ('overflow' in op) spill.set(op.binder_id,op.overflow);
         if (op.layout_mode === 'reflow') {
           const slots = new Map(), size = binder.page_rows * binder.page_cols;
-          for (const row of entries.filter(e => e.binder_id === op.binder_id).sort(order)) {
+          for (const row of entries.filter(e => !isDeckEntry(e) && e.binder_id === op.binder_id).sort(order)) {
             const key = row.page + '/' + row.pocket;
             if (!slots.has(key)) slots.set(key,slots.size);
             row.page = Math.floor(slots.get(key)/size)+1; row.pocket = slots.get(key)%size+1;
@@ -727,12 +731,13 @@ function virtualState(items = draft.items) {
       case 'move_entry': if (entry) Object.assign(entry,slotOf(op),{slot_order:(occupants(entries,op).at(-1)?.slot_order ?? -1)+1,dirty:true}); break;
       case 'reorder_slot': {
         const positions = new Map(op.entry_ids.map((id,i) => [id,i]));
-        for (const row of entries) if (positions.has(row.entry_id)) Object.assign(row,{slot_order:positions.get(row.entry_id),dirty:true});
+        for (const row of entries) if (!isDeckEntry(row) && positions.has(row.entry_id)) Object.assign(row,{slot_order:positions.get(row.entry_id),dirty:true});
         break;
       }
     }
   }
   for (const row of entries) {
+    if (isDeckEntry(row)) continue;
     const b = binders.find(b => b.binder_id === row.binder_id);
     if (b && (deleted.has(b.binder_id) || (spill.get(b.binder_id) === 'pool' &&
         (row.page > b.pages || row.pocket > b.page_rows*b.page_cols)))) Object.assign(row,pool,{dirty:true});
@@ -816,14 +821,17 @@ function tokenMatch(token, fields) {
   });
 }
 function matches(row) {
+  if (scope === 'decks' && deckStatuses.size && !deckStatuses.has(row.physical_status)) return false;
   if (!colorMatch(row) || (cmcs.size && !cmcs.has(bucketOf(row)))) return false;
   if ($('category').value && !categoryMatch(row,$('category').value)) return false;
   if (quick === 'gc' && !row.is_game_changer || quick === 'printed' && !row.set_code || quick === 'unspecified' && row.set_code) return false;
-  const fields = ['en_name','zh_name','set_code','collector_number','lang','finish','note'].map(k => (row[k] || '').toLowerCase());
+  const fields = ['en_name','zh_name','set_code','collector_number','lang','finish','note','deck_id','deck_title','deck_short_name']
+    .map(k => String(row[k] ?? '').toLowerCase());
+  fields.push(states[row.physical_status] || '');
   return $('search').value.trim().toLowerCase().split(/\s+/).every(t => tokenMatch(t,fields));
 }
 function hasFilters() {
-  return colors.size || cmcs.size || $('category').value || quick !== 'all' || $('search').value.trim();
+  return (scope === 'decks' && deckStatuses.size) || colors.size || cmcs.size || $('category').value || quick !== 'all' || $('search').value.trim();
 }
 function groupKey(row) {
   switch ($('group').value) {
@@ -831,12 +839,15 @@ function groupKey(row) {
     case 'category': return Object.keys(categories).find(c => categoryMatch(row,c)) || row.primary_category || '未分类';
     case 'color': return identity(row).join('') || '无色';
     case 'flat': return '全部牌张';
-    default: return scopeName(row.binder_id) + (row.page ? ' · 第 ' + row.page + ' 页' : '');
+    default:
+      if (isDeckEntry(row)) return scope === 'decks' ? deckLabel(row) : '套牌池 · ' + deckLabel(row);
+      return scopeName(row.binder_id) + (row.page ? ' · 第 ' + row.page + ' 页' : '');
   }
 }
 function previewEntry(row) {
   if (!row) return;
-  $('edit-current').disabled = !canEdit();
+  $('edit-current').hidden = isDeckEntry(row);
+  $('edit-current').disabled = isDeckEntry(row) || !canEdit();
   return openCard(row.en_name,false,row);
 }
 function picture(row) {
@@ -850,37 +861,60 @@ function picture(row) {
   }
   return node;
 }
+const statusBadge = row => badge(states[row.physical_status] || row.physical_status, row.physical_status);
+const commanderBadges = row => row.role === 'commander' ? [badge('指挥官','commander')] : [];
 function cardRow(row) {
   const tr = el('tr','',row.dirty ? 'is-dirty' : '');
   const cell = (...nodes) => { const td = el('td'); td.append(...nodes); tr.append(td); };
   const stepper = el('div','','bar stepper');
-  const step = delta => stage([{op:'update_entry',entry_id:row.entry_id,qty:row.qty+delta}]);
-  const minus = editButton('−',() => step(-1)); minus.disabled ||= row.qty <= 1;
-  stepper.append(minus,el('strong',row.qty),editButton('+',() => step(1)));
-  if (row.qty_at_least) stepper.append(badge('≥'));
+  const deck = isDeckEntry(row);
+  if (deck) stepper.append(el('strong',row.qty));
+  else {
+    const step = delta => stage([{op:'update_entry',entry_id:row.entry_id,qty:row.qty+delta}]);
+    const minus = editButton('−',() => step(-1)); minus.disabled ||= row.qty <= 1;
+    stepper.append(minus,el('strong',row.qty),editButton('+',() => step(1)));
+    if (row.qty_at_least) stepper.append(badge('≥'));
+  }
   cell(stepper);
-  cell(button(labelOf(row),() => previewEntry(row),'card-name'),el('p',row.type_line || row.primary_category || '','meta'));
+  cell(button(labelOf(row),() => previewEntry(row),'card-name'),...commanderBadges(row),
+    el('p',row.type_line || row.primary_category || '','meta'));
   cell(...(row.mana_cost?.match(/\{[^}]+\}/g) || []).map(s => badge(s)));
-  cell(badge(printOf(row))); cell(badge(where(row))); cell(el('span',row.note || ''));
-  const actions = el('div','','bar');
-  actions.append(editButton('编辑',() => openEntry(row)),editButton('移除',() => stage([{op:'delete_entry',entry_id:row.entry_id}])));
-  cell(actions); return tr;
+  cell(badge(printOf(row)),...(row.over_allocated ? [badge('版本超额','unverified')] : []));
+  if (deck) cell(deckLink(row.deck_id,deckLabel(row)),statusBadge(row));
+  else cell(badge(where(row)));
+  cell(el('span',row.note || ''));
+  if (deck) cell(deckLink(row.deck_id,'查看套牌 ↗'));
+  else {
+    const actions = el('div','','bar');
+    actions.append(editButton('编辑',() => openEntry(row)),editButton('移除',() => stage([{op:'delete_entry',entry_id:row.entry_id}])));
+    cell(actions);
+  }
+  return tr;
 }
 function tile(row) {
   const node = el('article','','tile' + (row.dirty ? ' is-dirty' : ''));
-  node.append(picture(row),button(labelOf(row),() => previewEntry(row),'card-name'),el('p',printOf(row),'meta'),
-    el('span',where(row),'meta'),badge('×' + row.qty),editButton('编辑',() => openEntry(row)));
+  node.append(picture(row),button(labelOf(row),() => previewEntry(row),'card-name'),el('p',printOf(row),'meta'));
+  if (isDeckEntry(row)) {
+    node.append(deckLink(row.deck_id,deckLabel(row)),badge('×' + row.qty),statusBadge(row),...commanderBadges(row));
+  } else node.append(el('span',where(row),'meta'),badge('×' + row.qty),editButton('编辑',() => openEntry(row)));
   return node;
 }
 function groupedView() {
   const groups = new Map();
+  const locationGroups = $('group').value === 'location';
+  const binderIndex = new Map(model.binders.map((b,i) => [b.binder_id,i]));
+  const rank = row => isDeckEntry(row) ? binderIndex.size + 1 : (binderIndex.get(row.binder_id) ?? binderIndex.size);
   for (const row of visible) {
-    const key = groupKey(row);
+    const key = locationGroups ? JSON.stringify([entryScope(row),row.page,row.deck_id]) : groupKey(row);
     if (!groups.has(key)) groups.set(key,[]);
     groups.get(key).push(row);
   }
-  for (const [key,rows] of [...groups].sort(([a],[b]) => a.localeCompare(b,'zh',{numeric:true}))) {
-    const section = el('section','','group'), heading = el('h2',key);
+  const sorted = [...groups.values()].sort(([a],[b]) => locationGroups
+    ? rank(a) - rank(b) || a.page - b.page || String(a.deck_id).localeCompare(String(b.deck_id),'en',{numeric:true})
+    : groupKey(a).localeCompare(groupKey(b),'zh',{numeric:true}));
+  visible = sorted.flat();
+  for (const rows of sorted) {
+    const section = el('section','','group'), heading = el('h2',groupKey(rows[0]));
     heading.append(el('small',sum(rows) + ' 张')); section.append(heading);
     if (view === 'grid') {
       const grid = el('div','','grid'); grid.append(...rows.map(tile)); section.append(grid);
@@ -961,14 +995,19 @@ function focusScope(id, page = 1) {
 const displayCount = rows => sum(rows) + ' 张（共 ' + new Set(rows.map(e => e.en_name)).size + ' 种）';
 function render() {
   model = virtualState();
-  if (!['pool','all'].includes(scope) && !binderBy(scope)) scope = 'pool';
+  if (!['pool','decks','all'].includes(scope) && !binderBy(scope)) scope = 'pool';
   const totals = new Map();
-  for (const e of model.entries) totals.set(e.binder_id,(totals.get(e.binder_id) || 0)+e.qty);
+  for (const e of model.entries) {
+    const id = entryScope(e);
+    totals.set(id,(totals.get(id) || 0)+e.qty);
+  }
   $('binder-select').replaceChildren(...model.binders.map(b => option(b.binder_id,
     b.name + ' (' + b.page_rows + '×' + b.page_cols + '·' + b.pages + '页 · ' + (totals.get(b.binder_id) || 0) + '张)')),
-    option('pool','未入册牌仓 (pool)'),option('all','全部馆藏 (all)'));
+    option('pool','未入册牌仓 (pool)'),option('decks','套牌池 (decks)'),option('all','全部馆藏 (all)'));
   $('binder-select').value = scope; $('scope-title').textContent = scopeName(scope);
-  $('new-binder').disabled = $('add-card').disabled = !canEdit();
+  $('new-binder').disabled = !canEdit();
+  $('add-card').disabled = !canEdit() || scope === 'decks';
+  $('decks-pool-notice').hidden = $('deck-status-row').hidden = scope !== 'decks';
   $('edit-binder').disabled = !canEdit() || !binderBy(scope);
   $('migration-banner').hidden = !server.migration_required;
   $('external-update-banner').hidden = !(external && hasDirtyDraft());
@@ -978,9 +1017,10 @@ function render() {
   for (const key of ['list','grid','binder']) pressed($('view-'+key),key === view);
   for (const b of $('colors').children) pressed(b,colors.has(b.value));
   for (const b of $('cmcs').children) pressed(b,cmcs.has(b.value));
+  for (const b of $('deck-statuses').children) pressed(b,deckStatuses.has(b.value));
   for (const b of $('quick').children) pressed(b,quick === b.value);
   $('color-hint').hidden = !($('color-mode').value === 'subset' && colors.has('C') && colors.size > 1);
-  const rows = model.entries.filter(e => scope === 'all' || (e.binder_id || 'pool') === scope).sort(order);
+  const rows = model.entries.filter(e => scope === 'all' || entryScope(e) === scope).sort(order);
   visible = rows.filter(matches);
   $('shown').textContent = '显示 ' + displayCount(visible) + ' / 总计 ' + displayCount(rows);
   $('pager').hidden = true; clearImages(); $('groups').replaceChildren();
@@ -1001,6 +1041,7 @@ chips('colors',pairs([...'WUBRGC']),value => {
   }
   toggle(colors,value);
 });
+chips('deck-statuses',['genuine','proxy','in_transit'].map(v => [v,states[v]]),v => toggle(deckStatuses,v));
 chips('cmcs',pairs(['0','1','2','3','4','5','6','7+']),value => toggle(cmcs,value));
 chips('quick',[['all','全部'],['gc','仅 GC'],['printed','已定版本'],['unspecified','未定版本']],v => { quick = v; });
 $('color-mode').onchange = () => {
@@ -1009,7 +1050,7 @@ $('color-mode').onchange = () => {
 };
 for (const key of Object.keys(categories)) $('category').append(option(key,key));
 $('clear').onclick = () => {
-  colors.clear(); cmcs.clear(); quick = 'all'; $('category').value = $('search').value = '';
+  colors.clear(); cmcs.clear(); deckStatuses.clear(); quick = 'all'; $('category').value = $('search').value = '';
   $('color-mode').value = 'include'; render();
 };
 $('group').onchange = $('category').onchange = $('search').oninput = render;
@@ -1132,7 +1173,7 @@ function showOccupants() {
 $('dest').onchange = () => { $('entry-page').value = $('entry-pocket').value = 1; showOccupants(); };
 $('entry-page').oninput = $('entry-pocket').oninput = showOccupants;
 function openEntry(row, dest, baseCtx = null) {
-  if (!canEdit()) return;
+  if (!canEdit() || isDeckEntry(row)) return;
   ++snapshotRequest;
   editingEntry = row; editingEntryBase = baseCtx || captureServerBase(); chosenCard = row || null; lookupSeq++; clearTimeout(searchTimer); catalog = [];
   $('entry-heading').textContent = row ? '编辑牌张' : '添加牌张'; $('entry-error').textContent = '';
@@ -1250,7 +1291,8 @@ function scheduleMetaRefresh(generation, attempt) {
     if (inactive() || deferForDialog() || saving) return;
     try {
       const detail = await readEntries();
-      if (inactive() || detail.state_revision !== server.state_revision || deferForDialog() || saving) return;
+      if (inactive() || detail.state_revision !== server.state_revision ||
+          (detail.deck_pool_revision ?? null) !== (server.deck_pool_revision ?? null) || deferForDialog() || saving) return;
       const byId = new Map(detail.entries.map(entry => [entry.entry_id, entry]));
       let changed = false;
       for (const entry of server.entries) {
@@ -1274,7 +1316,8 @@ async function readSnapshot() {
     const list = await api('binders');
     if (list.vault_initialized === false) return {...list,entries:[]};
     const detail = await readEntries();
-    if (detail.state_revision === list.state_revision) return {...list,entries:detail.entries,prefetching:Boolean(detail.prefetching)};
+    if (detail.state_revision === list.state_revision) return {...list,entries:detail.entries,
+      deck_pool_revision:detail.deck_pool_revision ?? list.deck_pool_revision ?? null,prefetching:Boolean(detail.prefetching)};
   }
   throw Error('读取期间牌册持续变化，请刷新重试。');
 }
@@ -1473,12 +1516,19 @@ async function revisionChanged(revision) {
 }
 async function poll() {
   if (connection.offline || connection.conflict || document.hidden || hiddenPage || saving) return;
-  try { const list = await api('binders'); if (!hiddenPage) await revisionChanged(list.state_revision); }
-  catch (e) { $('binder-status').textContent = e.message; }
+  try {
+    const list = await api('binders');
+    if (hiddenPage || saving) return;
+    const deckChanged = list.deck_pool_revision !== undefined && server.deck_pool_revision !== undefined &&
+      list.deck_pool_revision !== server.deck_pool_revision;
+    if (list.state_revision !== server.state_revision || (hasDirtyDraft() && list.state_revision !== draft.revision)) {
+      await revisionChanged(list.state_revision);
+    } else if (deckChanged) await reload();
+  } catch (e) { $('binder-status').textContent = e.message; }
 }
 async function focusRequested(id) {
   if (!id) return;
-  if (['pool','all'].includes(id) || binderBy(id) || !server.state_revision) { focusScope(id); return; }
+  if (['pool','decks','all'].includes(id) || binderBy(id) || !server.state_revision) { focusScope(id); return; }
   // A peer may focus a binder created since our last directory read.
   try {
     const seq = ++snapshotRequest, state = await readSnapshot();
