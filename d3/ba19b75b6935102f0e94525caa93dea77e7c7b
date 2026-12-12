@@ -1,0 +1,33 @@
+plugins/mtg-card-viewer/core/cache_store.mjs
+  s_dcfb1d59e5cdc3::t_b556402261266c 109-116,166-176
+docs/ARCHITECTURE.md
+  s_dcfb1d59e5cdc3::t_726c13799df98e 40-41,68,104-106,177
+tests/js/scryfall_cache.test.mjs
+  s_dcfb1d59e5cdc3::t_cea720f24de32e 454,458-476,695-746
+  s_dcfb1d59e5cdc3::t_b556402261266c 1947
+  s_c972bd976c8e76::t_161086eefda1e3 747
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "d3ba19b75b6935102f0e94525caa93dea77e7c7b",
+  "prompts": {},
+  "sessions": {
+    "s_c972bd976c8e76": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "01a26822-e57f-79a3-984e-0e2ccdb58a2a",
+        "model": "unknown"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    },
+    "s_dcfb1d59e5cdc3": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2689c-f4b6-7220-b8ec-4267c20f3f72",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}
