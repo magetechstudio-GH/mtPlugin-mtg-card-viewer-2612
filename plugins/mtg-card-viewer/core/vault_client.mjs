@@ -71,8 +71,8 @@ function childCommand(cmd, argv, { env, input, timeout, onWriteTimeout }) {
   });
 }
 
-export function isInitialized(repoDir) {
-  if (!repoDir) return false;
+function databasePath(repoDir) {
+  if (!repoDir) return null;
   const inside = (root, path) => {
     const rel = relative(root, path);
     return rel !== '..' && !rel.startsWith('..' + sep) && !isAbsolute(rel);
@@ -80,14 +80,28 @@ export function isInitialized(repoDir) {
   try {
     const root = realpathSync(repoDir);
     const config = realpathSync(join(root, '.mtg-vault.json'));
-    if (!inside(root, config) || !statSync(config).isFile()) return false;
+    if (!inside(root, config) || !statSync(config).isFile()) return null;
     const { db = '.mtg-vault/vault.sqlite3' } = JSON.parse(readFileSync(config, 'utf8'));
     const path = realpathSync(resolve(root, db));
-    return inside(root, path) && statSync(path).isFile();
+    return inside(root, path) && statSync(path).isFile() ? path : null;
   } catch (error) {
-    if (['ENOENT', 'ENOTDIR'].includes(error.code)) return false;
+    if (['ENOENT', 'ENOTDIR'].includes(error.code)) return null;
     throw error;
   }
+}
+
+export const isInitialized = repoDir => databasePath(repoDir) !== null;
+
+function databaseToken(repoDir) {
+  const path = databasePath(repoDir);
+  if (!path) return null;
+  const stamp = file => {
+    const stat = statSync(file, { bigint: true, throwIfNoEntry: false });
+    return stat && [String(stat.mtimeNs), String(stat.size), String(stat.ino)];
+  };
+  const main = stamp(path);
+  return main && JSON.stringify([path, main, stamp(path + '-wal'), stamp(path + '-journal'),
+    stamp(join(repoDir, '.mtg-vault.json'))]);
 }
 
 function isAppleStub(cmd, env) {
@@ -178,7 +192,17 @@ export class VaultClient {
   set python(value) { this.pythonRunner = value; }
 
   checkInitialized() {
-    return this.isInitializedFn ? Boolean(this.isInitializedFn()) : isInitialized(this.repoDir);
+    const ready = this.isInitializedFn ? Boolean(this.isInitializedFn()) : isInitialized(this.repoDir);
+    if (!ready && (this.ok || this.error)) {
+      this.dictionary = [];
+      this.decks.clear();
+      this.lookups.clear();
+      this.token = null;
+      this.ok = false;
+      this.error = this.errorCode = '';
+      this.version++;
+    }
+    return ready;
   }
 
   async command(args, { input, timeout, write = false } = {}) {
@@ -253,43 +277,64 @@ export class VaultClient {
     return result;
   }
 
+  // An injected CLI can use a different database and only support the original commands.
+  async legacySnapshot() {
+    const [deckRows, inventory, gcRows] = await Promise.all([
+      this.command(['deck', 'list']), this.command(['inventory', 'search', '', '--scope', 'all', '--include-unowned']),
+      this.command(['inventory', 'search', '', '--scope', 'all', '--include-unowned', '--gc']),
+    ]);
+    const decks = new Map(deckRows.map(deck => [deck.deck_id, deck]));
+    const gc = new Set(gcRows.map(row => row.en_name));
+    const cards = new Map();
+    const ownSlots = new Set();
+    for (const row of inventory) {
+      const card = cards.get(row.en_name) || {
+        en_name: row.en_name, zh_name: (row.zh_name || '').replace(/\*+$/, ''), color_identity: row.color_identity || '',
+        is_game_changer: gc.has(row.en_name), in_vault_hint: 'none',
+      };
+      if (row.location === 'deck_cards' && row.physical_status !== 'unowned' && decks.get(row.deck_id)?.is_owner_deck === 1) {
+        ownSlots.add(row.en_name);
+      }
+      const value = hint(row, decks);
+      if (priority.indexOf(value) > priority.indexOf(card.in_vault_hint)) card.in_vault_hint = value;
+      cards.set(row.en_name, card);
+    }
+    for (const name of ownSlots) {
+      if (cards.get(name).in_vault_hint === 'friend_deck_only') cards.get(name).in_vault_hint = 'none';
+    }
+    return { decks: deckRows, cards: [...cards.values()] };
+  }
+
+  dataToken() {
+    return this.cliCommand ? null : databaseToken(this.repoDir);
+  }
+
   refresh() {
-    this.refreshing ??= this.loadDictionary().finally(() => { this.refreshing = null; });
+    const token = this.dataToken();
+    if (this.refreshing) {
+      if (token === this.refreshToken) return this.refreshing;
+      return this.refreshing.then(() => this.refresh());
+    }
+    if (token && this.ok && token === this.token) return Promise.resolve(false);
+    this.refreshToken = token;
+    this.refreshing = this.loadDictionary(token).finally(() => { this.refreshing = null; });
     return this.refreshing;
   }
 
-  async loadDictionary() {
+  async loadDictionary(token) {
     try {
-      const [deckRows, inventory, gcRows] = await Promise.all([
-        this.command(['deck', 'list']), this.command(['inventory', 'search', '', '--scope', 'all', '--include-unowned']),
-        this.command(['inventory', 'search', '', '--scope', 'all', '--include-unowned', '--gc']),
-      ]);
-      const decks = new Map(deckRows.map(deck => [deck.deck_id, deck]));
-      const gc = new Set(gcRows.map(row => row.en_name));
-      const cards = new Map();
-      const ownSlots = new Set();
-      for (const row of inventory) {
-        const card = cards.get(row.en_name) || {
-          en_name: row.en_name, zh_name: (row.zh_name || '').replace(/\*+$/, ''), color_identity: row.color_identity || '',
-          is_game_changer: gc.has(row.en_name), in_vault_hint: 'none',
-        };
-        if (row.location === 'deck_cards' && row.physical_status !== 'unowned' && decks.get(row.deck_id)?.is_owner_deck === 1) {
-          ownSlots.add(row.en_name);
-        }
-        const value = hint(row, decks);
-        if (priority.indexOf(value) > priority.indexOf(card.in_vault_hint)) card.in_vault_hint = value;
-        cards.set(row.en_name, card);
-      }
-      for (const name of ownSlots) {
-        if (cards.get(name).in_vault_hint === 'friend_deck_only') cards.get(name).in_vault_hint = 'none';
-      }
-      this.decks = decks;
-      this.dictionary = [...cards.values()];
+      const { cards, decks } = await (token ? this.command(['viewer', 'snapshot']) : this.legacySnapshot());
+      this.decks = new Map(decks.map(deck => [deck.deck_id, deck]));
+      this.dictionary = cards;
+      // Associate the result with the state before the read, never a later write.
+      this.token = token;
+      this.schema = null;
       this.lookups.clear();
       this.version++;
       this.ok = true;
       this.error = '';
       this.errorCode = '';
+      return true;
     } catch (error) {
       this.ok = false;
       this.error = error.message;
@@ -297,13 +342,17 @@ export class VaultClient {
     }
   }
 
-  async syncDeckCache(decks, complete = true) {
+  async syncLegacyDeckCache(decks, complete = true) {
     await this.refreshing;
     const changed = decks.some(d => {
       const old = this.decks.get(d.deck_id);
       return !old || ['updated_at', 'title', 'author', 'is_owner_deck'].some(key => old[key] !== d[key]);
     });
     if (!this.ok || changed || (complete && this.decks.size !== decks.length)) await this.refresh();
+    this.requireDictionary();
+  }
+
+  requireDictionary() {
     if (!this.ok) throw Object.assign(new Error(this.error), { code: this.errorCode });
   }
 
@@ -311,10 +360,12 @@ export class VaultClient {
     if (!this.checkInitialized()) return {};
     await this.refresh();
     try {
+      const version = this.version;
       let schema;
-      if (this.ok) schema = await this.command(['status']);
+      if (this.ok) schema = this.schema || await this.command(['status']);
       else if (this.errorCode === 'UNSUPPORTED_SCHEMA') schema = await this.command(['schema', 'status']);
       else throw Object.assign(new Error(this.error), { code: this.errorCode });
+      if (this.ok && this.token && this.version === version) this.schema = schema;
       return { vault_schema_version: schema.schema_version, migration_required: schema.migration_required };
     } catch (error) {
       return { vault_error: error.message, ...(error.code && { vault_error_code: error.code }) };
@@ -323,8 +374,13 @@ export class VaultClient {
 
   async listDecks() {
     if (!this.checkInitialized()) return { vault_initialized: false, decks: [] };
+    if (this.dataToken()) {
+      await this.refresh();
+      this.requireDictionary();
+      return { vault_initialized: true, decks: [...this.decks.values()] };
+    }
     const decks = await this.command(['deck', 'list']);
-    await this.syncDeckCache(decks);
+    await this.syncLegacyDeckCache(decks);
     return { vault_initialized: true, decks };
   }
 
@@ -332,18 +388,21 @@ export class VaultClient {
     if (!validDeckId(deckId)) throw new Error('无效的套牌 ID');
     if (!this.checkInitialized()) return { vault_initialized: false, deck: null, cards: [] };
     const data = await this.command(['deck', 'show', '--by-id', deckId]);
-    await this.syncDeckCache([data.deck], false);
+    if (this.dataToken()) {
+      await this.refresh();
+      this.requireDictionary();
+    } else await this.syncLegacyDeckCache([data.deck], false);
     return { vault_initialized: true, ...data };
   }
 
   async lookupCard(name, { refresh = false } = {}) {
     if (!this.checkInitialized()) return { ...empty(), vault_initialized: false };
-    if (refresh || !this.version) await this.refresh();
+    if (this.dataToken() || refresh || !this.version) await this.refresh();
     else await this.refreshing;
     if (!this.ok) return { ...empty(), error: this.error, ...(this.errorCode ? { error_code: this.errorCode } : {}) };
     const key = name.trim().toLowerCase();
     const cached = this.lookups.get(key);
-    if (!refresh && cached && Date.now() - cached.time < 10000) return cached.value;
+    if (cached && (this.token || (!refresh && Date.now() - cached.time < 10000))) return cached.value;
     const generation = this.version;
     const value = empty();
     try {

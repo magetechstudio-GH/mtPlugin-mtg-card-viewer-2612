@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, writeFileSync, rmSync, readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync, readFileSync, symlinkSync, utimesSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { VaultClient, validBinderId, validBinderScope, detectPython, buildWriteCommandPrefixes, isInitialized } from '../../plugins/mtg-card-viewer/core/vault_client.mjs';
@@ -52,9 +52,14 @@ function setup(t) {
       .concat(lookupSlot(friendDeck, 'genuine')),
     in_transit_items:['ordered','arrived','cancelled'].map(status => ({status})), binder_items:[]};
   data['card lookup Friend'] = {card:{en_name:'Friend'},deck_cards:[lookupSlot(friendDeck, 'genuine')]};
-  const save = () => writeFileSync(join(dir,'fixture.json'), JSON.stringify(data));
+  const db = join(dir,'.mtg-vault/vault.sqlite3');
+  const save = () => {
+    data['viewer snapshot'] = { cards: [], decks: data['deck list'] };
+    writeFileSync(join(dir,'fixture.json'), JSON.stringify(data));
+    writeFileSync(db, readFileSync(db, 'utf8') + '.');
+  };
   save();
-  return {client:new VaultClient(dir,{python:{cmd:path,prefixArgs:[]}}), data, inventory, save, calls:() => readFileSync(join(dir,'calls'),'utf8').trim().split('\n').map(JSON.parse)};
+  return {client:new VaultClient(dir,{python:{cmd:path,prefixArgs:[]}}), data, inventory, save, db, calls:() => readFileSync(join(dir,'calls'),'utf8').trim().split('\n').map(JSON.parse)};
 }
 
 test('套牌池是只读范围并映射至 binder show --decks',async t => {
@@ -87,8 +92,9 @@ test('严格牌名、ambiguous、正面名和资产分组', async t => {
   assert.deepEqual(v.in_transit_items,[{status:'ordered'}]);
   assert.equal((await client.lookupCard('Friend')).owned,false);
 });
-test('五级互斥提示、10 秒缓存与手动刷新 L1', async t => {
+test('注入命令沿用原有五级提示、10 秒缓存与手动刷新', async t => {
   const {client,data,inventory,save,calls} = setup(t);
+  client.cliCommand = {cmd:client.python.cmd, prefixArgs:['engine','--repo-dir',client.repoDir]};
   await client.refresh();
   const hints = () => Object.fromEntries(client.dictionary.map(row=>[row.en_name,row.in_vault_hint]));
   assert.deepEqual(hints(),{Owned:'owned',Proxy:'proxy_or_transit',Maybe:'precon_maybe',Friend:'friend_deck_only',
@@ -104,6 +110,74 @@ test('五级互斥提示、10 秒缓存与手动刷新 L1', async t => {
   assert.equal(calls().filter(args=>args[0]==='deck').length,2);
   assert.equal(calls().filter(args=>args[0]==='card').length,2);
 });
+test('同一数据库快照只读一次，库存不因时间或手动刷新而重复查询', async t => {
+  const {client, data, save, calls} = setup(t);
+  data.status = {schema_version:'5', migration_required:false};
+  save();
+  await Promise.all([client.refresh(), client.listDecks(), client.refresh()]);
+  assert.deepEqual(calls(), [['viewer','snapshot','--json']]);
+  const schema = await client.status();
+  assert.deepEqual(await client.status(), schema);
+  assert.equal((await client.lookupCard('Friend')).owned, false);
+  const later = Date.now() + 11000;
+  t.mock.method(Date, 'now', () => later);
+  await client.lookupCard('Friend');
+  await client.lookupCard('Friend', {refresh:true});
+  assert.deepEqual(calls().map(args => args[0]), ['viewer','status','card']);
+  data['card lookup Friend'].binder_items = [{qty:1}];
+  save();
+  assert.equal((await client.lookupCard('Friend')).owned, true);
+  assert.deepEqual(calls().map(args => args[0]), ['viewer','status','card','viewer','card']);
+});
+
+test('使用项目自定义库路径，主库和两类日志变化均使快照失效，越界路径仍被拒绝', async t => {
+  const {client, db, calls} = setup(t);
+  const config = join(client.repoDir, '.mtg-vault.json');
+  const other = join(client.repoDir, 'custom.db');
+  writeFileSync(other,'custom');
+  writeFileSync(config, JSON.stringify({db:'custom.db'}));
+  await client.refresh();
+  writeFileSync(db,'unrelated');
+  await client.refresh();
+  assert.equal(calls().length,1);
+  utimesSync(other,1,1);
+  await client.refresh();
+  for (const suffix of ['-wal','-journal']) {
+    writeFileSync(other+suffix,'log');
+    await client.refresh();
+    utimesSync(other+suffix,2,2);
+    await client.refresh();
+    rmSync(other+suffix);
+    await client.refresh();
+  }
+  assert.equal(calls().length,8);
+  const outside = mkdtempSync(join(tmpdir(),'outside-vault-'));
+  t.after(()=>rmSync(outside,{recursive:true,force:true}));
+  writeFileSync(join(outside,'db'),'data');
+  rmSync(other);
+  symlinkSync(join(outside,'db'),other);
+  assert.equal(isInitialized(client.repoDir),false);
+  assert.deepEqual(await client.listDecks(),{vault_initialized:false,decks:[]});
+  assert.equal(client.decks.size,0);
+  assert.equal(calls().length,8);
+});
+
+test('快照读取期间发生写入，随后的请求不复用写入前的结果', async t => {
+  const {client,db} = setup(t);
+  let finish, reads = 0;
+  client.command = async () => {
+    if (++reads === 1) await new Promise(resolve => {finish=resolve;});
+    return {cards:[{en_name:'Item '+reads}],decks:[]};
+  };
+  const first = client.refresh();
+  writeFileSync(db,'changed');
+  const next = client.refresh();
+  finish();
+  await Promise.all([first,next]);
+  assert.equal(reads,2);
+  assert.equal(client.dictionary[0].en_name,'Item 2');
+});
+
 test('套牌转为本人后普通单卡查询采用最新归属', async t => {
   const {client, data, save, calls} = setup(t);
   await client.refresh();
@@ -116,7 +190,7 @@ test('套牌转为本人后普通单卡查询采用最新归属', async t => {
   assert.equal(result.owned, true);
   assert.deepEqual(result.own_deck_cards, [slot]);
   assert.deepEqual(result.friend_deck_cards, []);
-  assert.equal(calls().filter(args => args[0] === 'deck').length, 1);
+  assert.equal(calls().filter(args => args[0] === 'viewer').length, 2);
 });
 test('CLI 不可用时返回独立资产错误', async t => {
   const {client} = setup(t);
@@ -152,7 +226,7 @@ test('未建册实时感知与结构化未命中，与显示语言无关', async
   let code = 'CARD_NOT_FOUND';
   const client = new VaultClient(dir,{python:{cmd:'python',prefixArgs:[]}, execute:async(_,args)=>{
     if (args.includes('lookup')) throw Object.assign(Error(),{stdout:JSON.stringify({ok:false,data:{error_code:code},errors:['任意消息']})});
-    return {stdout:JSON.stringify({ok:true,data:[]})};
+    return {stdout:JSON.stringify({ok:true,data:{cards:[],decks:[]}})};
   }});
   const empty = await client.listBinders();
   assert.deepEqual(empty.deck_pool,{entry_count:0,total_qty:0,deck_count:0});
@@ -260,6 +334,7 @@ test('自定义命令与初始化判定可独立于项目运行', async () => {
   assert.deepEqual((await vault.getDeck('01')).deck,deck);
   assert.equal((await vault.lookupCard('Card')).vault_initialized,true);
   assert.ok(calls.includes('deck show --by-id 01') && calls.includes('card lookup Card'));
+  assert.equal(calls.includes('viewer snapshot'),false);
 });
 
 test('真实引擎下仅未持有槽位的牌仍进入本地词典且不计入默认库存', async t => {

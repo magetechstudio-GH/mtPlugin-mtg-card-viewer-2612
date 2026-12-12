@@ -398,10 +398,14 @@ test('预热直接提供健康检查和事件流，首批 HTTP 读共享一次�
   assert.equal(results[0].results[0].en_name, 'Fixture Relic');
   assert.deepEqual(results[0], results[1]);
   assert.equal((await get('health')).vault_dict_count, 1);
-  const commands = readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line));
-  assert.equal(commands.filter(args => args.includes('inventory')).length, 2);
-  assert.equal(commands.filter(args => args.includes('deck')).length, 1);
   const status = await client.call('mtg_vault_status');
+  await client.call('mtg_list_decks');
+  await get('stock?name=Fixture+Relic');
+  await get('stock?name=Fixture+Relic');
+  const commands = readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line));
+  assert.equal(commands.filter(args => args.includes('snapshot')).length, 1);
+  assert.equal(commands.filter(args => args.includes('inventory') || args.includes('deck')).length, 0);
+  assert.equal(commands.filter(args => args.includes('lookup')).length, 1);
   assert.equal(status.preferred_port, preferredPort(project));
   assert.equal(status.port_fallback, true);
   assert.equal(status.base_url, url);

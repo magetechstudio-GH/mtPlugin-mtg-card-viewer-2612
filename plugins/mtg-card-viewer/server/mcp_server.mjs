@@ -5,7 +5,7 @@ const { appendFileSync, chmodSync, existsSync, mkdirSync, realpathSync, renameSy
 const { fileURLToPath } = await import('node:url');
 const { join, isAbsolute } = await import('node:path');
 const { CacheStore, cacheDirectory } = await import('../core/cache_store.mjs');
-const { VaultClient, buildWriteCommandPrefixes, isInitialized, validBinderScope, validDeckId } = await import('../core/vault_client.mjs');
+const { VaultClient, buildWriteCommandPrefixes, validBinderScope, validDeckId } = await import('../core/vault_client.mjs');
 const { Translator } = await import('../core/translator.mjs');
 const { ScryfallClient } = await import('../core/scryfall_client.mjs');
 const { createApi } = await import('../core/api_handlers.mjs');
@@ -182,15 +182,9 @@ async function bindSession(explicit, request, { warm = false } = {}) {
   const mentions = new SessionMentions(cacheDirectory(), projectId, sessionId);
   const scryfall = new ScryfallClient(store);
   const token = randomBytes(32).toString('hex');
-  const session = { repoDir, projectId, source, store, vault, scryfall, token, vaultRefreshed: false,
-    vaultRefreshJob: null, http: null, httpJob: null, httpGen: 0,
+  const session = { repoDir, projectId, source, store, vault, scryfall, token, http: null, httpJob: null, httpGen: 0,
     ensureRefreshed() {
-      if ((session.vaultRefreshed && vault.ok) || !isInitialized(repoDir)) return false;
-      session.vaultRefreshJob ??= vault.refresh().then(() => {
-        session.vaultRefreshed = vault.ok;
-        return vault.ok;
-      }).finally(() => { session.vaultRefreshJob = null; });
-      return session.vaultRefreshJob;
+      return vault.checkInitialized() ? vault.refresh() : false;
     },
   };
   session.api = createApi({ writeToken: token, store, vault, scryfall, session: mentions,
@@ -260,10 +254,6 @@ async function call(name, args, ctx) {
       if (requested.some(id => !validDeckId(id))) throw new Error('无效的套牌 ID 或超过 50 个');
       const ids = [...new Set(requested.map(normalizeDeckId))];
       if (ids.length > 50) throw new Error('无效的套牌 ID 或超过 50 个');
-      if (status.vault_initialized) {
-        await vault.refresh();
-        if (!vault.ok) throw new Error(vault.error);
-      }
       const { decks } = await vault.listDecks();
       const linked = decks.map(d => ({ ...d, deck_url: deckLink(d.deck_id) }));
       if (name === 'mtg_list_decks') return { ...base, ...status, decks: linked };
