@@ -36,13 +36,8 @@ export async function withTacticsFile(directory, file, consume) {
     return await consume([path || '', valid ? stat.mtimeMs : null, valid ? stat.size : null], async () => {
       if (!valid) return {};
       try {
-        const bytes = Buffer.alloc(stat.size);
-        let pos = 0;
-        while (pos < bytes.length) {
-          const { bytesRead } = await handle.read(bytes, pos, bytes.length - pos, pos);
-          if (!bytesRead) return {};
-          pos += bytesRead;
-        }
+        const bytes = await handle.readFile();
+        if (bytes.length !== stat.size) return {};
         return JSON.parse(bytes.toString()) || {};
       } catch { return {}; }
     });
