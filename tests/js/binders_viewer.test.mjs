@@ -77,7 +77,12 @@ async function panel({state = snapshot(),storage = new Map(),id = bid,loopback =
       requests.push({url,opts,body});
       if (binderServer && route.startsWith('/api/binder')) return fetch(new URL(path,binderServer),opts);
       if (route === '/api/binders') return reply({binders:state.binders,state_revision:state.state_revision,deck_pool_revision:state.deck_pool_revision,migration_required:state.migration_required});
-      if (route === '/api/binder') { assert.equal(url.searchParams.get('id'),'all'); return reply(readDetail ? await readDetail() : state); }
+      if (route === '/api/binder') {
+        const id = url.searchParams.get('id');
+        assert.ok(['all','decks'].includes(id),'unexpected binder id ' + id);
+        if (readDetail) return reply(await readDetail(id));
+        return reply(id === 'decks' ? {...state, entries: state.entries.filter(e => e.entry_kind === 'deck' || e.read_only)} : state);
+      }
       if (route === '/api/binders/apply') {
         assert.equal(opts.headers['X-Viewer-Token'],token); assert.equal(body._viewer_token,token);
         validateBatch(body,token,token);
@@ -194,6 +199,45 @@ test('套牌修订号变化时轮询刷新，保留实体册草稿及草稿中�
   assert.equal(p.get('shown').textContent,'显示 7 张（共 3 种） / 总计 7 张（共 3 种）');
   assert.equal(p.storage.get(storageKey),draft);
   assert.equal(p.get('external-update-banner').hidden,true);
+  p.change('binder-select',bid);
+  assert.equal(p.get('shown').textContent,'显示 7 张（共 3 种） / 总计 7 张（共 3 种）');
+});
+
+test('实体册模拟视图聚焦套牌池时自动退出模拟视图并展示套牌条目',async () => {
+  const p = await panel({state:deckSnapshot()});
+  p.get('view-binder').click();
+  assert.equal(p.get('view-binder').attrs['aria-pressed'],'true');
+  p.owner.onCommand({action:'focus_binder',binderId:'decks'});
+  assert.equal(p.get('binder-select').value,'decks');
+  assert.equal(p.get('view-binder').disabled,true);
+  assert.equal(p.get('view-list').attrs['aria-pressed'],'true');
+  assert.ok(p.rendered().some(n => n.className === 'card-name' && n.textContent === 'Zed'));
+  p.change('binder-select',bid);
+  assert.equal(p.get('view-binder').disabled,false);
+});
+
+test('有实体草稿且实体与套牌修订同时变化时，保留草稿冲突提示并仅刷新套牌池条目',async () => {
+  const state = deckSnapshot();
+  const p = await panel({state});
+  p.find('+').click();
+  const draft = p.storage.get(storageKey);
+  p.change('binder-select','decks');
+  state.entries.find(e => e.entry_id === 'be_aa').qty = 9;
+  state.entries.at(-1).qty = 4;
+  state.state_revision = 'b'.repeat(64);
+  state.deck_pool_revision = 'f'.repeat(64);
+  const beforeCalls = p.requests.filter(r => r.url.pathname === '/api/binder').length;
+  await p.ctx.poll();
+  assert.equal(p.get('external-update-banner').hidden,false);
+  assert.equal(p.get('shown').textContent,'显示 6 张（共 3 种） / 总计 6 张（共 3 种）');
+  assert.equal(p.storage.get(storageKey),draft);
+  const afterFirst = p.requests.filter(r => r.url.pathname === '/api/binder');
+  assert.equal(afterFirst.length,beforeCalls + 1);
+  assert.equal(afterFirst.at(-1).url.searchParams.get('id'),'decks');
+  // Second poll with same revisions does not re-fetch /api/binder.
+  await p.ctx.poll();
+  assert.equal(p.requests.filter(r => r.url.pathname === '/api/binder').length,afterFirst.length);
+  // Physical binder baseline stays untouched until conflict resolution.
   p.change('binder-select',bid);
   assert.equal(p.get('shown').textContent,'显示 7 张（共 3 种） / 总计 7 张（共 3 种）');
 });

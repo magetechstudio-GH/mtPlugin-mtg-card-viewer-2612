@@ -180,6 +180,7 @@ class BinderTest(unittest.TestCase):
         revision = before["deck_pool_revision"]
         for sql in ("UPDATE decks SET title='新标题' WHERE deck_id='01'",
                     "UPDATE deck_cards SET note='备注' WHERE en_name='Zed'",
+                    "UPDATE cards SET zh_name='新译名', binder_bucket='蓝色' WHERE en_name='Zed'",
                     "UPDATE card_printings SET set_name='新系列'",
                     "UPDATE deck_card_printings SET qty=2"):
             with closing(db.connect(self.paths.db)) as conn:

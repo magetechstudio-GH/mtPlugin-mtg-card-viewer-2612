@@ -698,8 +698,10 @@ _ALLOCATION_QUERY = f"""SELECT a.deck_id, a.en_name, a.role, a.set_code, a.colle
 def deck_pool_revision(conn):
     data = {
         "decks": db.rows(conn, "SELECT deck_id, title, short_name FROM decks WHERE is_owner_deck=1 ORDER BY deck_id"),
-        "deck_cards": db.rows(conn, f"""SELECT {_SLOT_FIELDS} FROM deck_cards dc JOIN decks d USING(deck_id)
-            {_OWNER_STOCK} {_SLOT_ORDER}"""),
+        "deck_cards": db.rows(conn, f"""SELECT {_SLOT_FIELDS}, c.zh_name, c.mana_cost, c.primary_category,
+            c.color_identity, c.is_game_changer, c.is_mdfc, c.scryfall_uri, c.binder_bucket, i.bucket
+            FROM deck_cards dc JOIN decks d USING(deck_id) JOIN cards c USING(en_name)
+            LEFT JOIN binder_items i USING(en_name) {_OWNER_STOCK} {_SLOT_ORDER}"""),
         "deck_card_printings": db.rows(conn, _ALLOCATION_QUERY),
     }
     encoded = json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")

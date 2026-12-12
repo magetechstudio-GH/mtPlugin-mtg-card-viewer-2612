@@ -996,6 +996,7 @@ const displayCount = rows => sum(rows) + ' 张（共 ' + new Set(rows.map(e => e
 function render() {
   model = virtualState();
   if (!['pool','decks','all'].includes(scope) && !binderBy(scope)) scope = 'pool';
+  if (scope === 'decks' && view === 'binder') view = 'list';
   const totals = new Map();
   for (const e of model.entries) {
     const id = entryScope(e);
@@ -1014,6 +1015,7 @@ function render() {
   $('draft-bar').hidden = !hasDirtyDraft(); $('draft-count').textContent = counts();
   $('draft-preview').disabled = readOnly || saving; $('draft-discard').disabled = saving;
   $('group').disabled = view === 'binder';
+  $('view-binder').disabled = scope === 'decks';
   for (const key of ['list','grid','binder']) pressed($('view-'+key),key === view);
   for (const b of $('colors').children) pressed(b,colors.has(b.value));
   for (const b of $('cmcs').children) pressed(b,cmcs.has(b.value));
@@ -1514,6 +1516,22 @@ async function revisionChanged(revision) {
   if (hasDirtyDraft()) { external = true; $('external-update-banner').hidden = false; }
   else await reload();
 }
+async function refreshDeckPoolOnly() {
+  const seq = ++snapshotRequest;
+  const detail = await api('binder', { id: 'decks' });
+  if (seq !== snapshotRequest || saving || ['entry-modal','binder-modal','slot-modal'].some(id => $(id).open)) return;
+  server = {
+    ...server,
+    entries: [...server.entries.filter(e => !isDeckEntry(e)), ...detail.entries],
+    deck_pool_revision: detail.deck_pool_revision ?? server.deck_pool_revision ?? null,
+    prefetching: Boolean(server.prefetching || detail.prefetching),
+  };
+  if (detail.prefetching) {
+    cancelMetaRefresh();
+    scheduleMetaRefresh(metaGeneration, 0);
+  }
+  render();
+}
 async function poll() {
   if (connection.offline || connection.conflict || document.hidden || hiddenPage || saving) return;
   try {
@@ -1523,6 +1541,7 @@ async function poll() {
       list.deck_pool_revision !== server.deck_pool_revision;
     if (list.state_revision !== server.state_revision || (hasDirtyDraft() && list.state_revision !== draft.revision)) {
       await revisionChanged(list.state_revision);
+      if (deckChanged && hasDirtyDraft() && !hiddenPage && !saving) await refreshDeckPoolOnly();
     } else if (deckChanged) await reload();
   } catch (e) { $('binder-status').textContent = e.message; }
 }
