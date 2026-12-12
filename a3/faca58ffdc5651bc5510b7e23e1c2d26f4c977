@@ -1,0 +1,51 @@
+plugins/mtg-card-viewer/README.md
+  s_03d98db3ccb0f4::t_58c9e47a034072 17
+tests/js/viewer_singleton.test.mjs
+  s_03d98db3ccb0f4::t_7223351b3caae7 486,491,494
+plugins/mtg-card-viewer/server/mcp_server.mjs
+  s_03d98db3ccb0f4::t_58c9e47a034072 27-28,253
+plugins/mtg-card-viewer/core/vault_client.mjs
+  s_03d98db3ccb0f4::t_58c9e47a034072 38,236,243
+plugins/mtg-card-viewer/engine/card_vault/cli.py
+  s_03d98db3ccb0f4::t_58c9e47a034072 105,248
+plugins/mtg-card-viewer/core/public/binders.js
+  s_03d98db3ccb0f4::t_a9a5df01cbf4e8 606,661-665,668,670,692,704,714,734,740,824,828-830,834,842-844,849-850,864-865,870-877,879-880,882-892,896-899,904-906,908,912-917,998,1000-1003,1006,1008-1010,1020,1023,1044,1053,1176,1294-1295,1319-1320,1519-1527,1531
+plugins/mtg-card-viewer/core/public/binders.css
+  s_03d98db3ccb0f4::t_a9a5df01cbf4e8 18-20
+tests/js/binders_viewer.test.mjs
+  s_03d98db3ccb0f4::t_7223351b3caae7 79,118-207,689,703
+plugins/mtg-card-viewer/engine/card_vault/binders.py
+  s_03d98db3ccb0f4::t_58c9e47a034072 685-741,748,750-752,756-757,763-782
+plugins/mtg-card-viewer/skills/mtg-card-viewer/SKILL.md
+  s_03d98db3ccb0f4::t_58c9e47a034072 20
+docs/ARCHITECTURE.md
+  s_03d98db3ccb0f4::t_a9a5df01cbf4e8 44-45,63
+plugins/mtg-card-viewer/core/public/binders.html
+  s_03d98db3ccb0f4::t_a9a5df01cbf4e8 29,42
+tests/python/test_binders_v5.py
+  s_03d98db3ccb0f4::t_76295a12733d72 92-196
+tests/js/mcp_server.test.mjs
+  s_03d98db3ccb0f4::t_7223351b3caae7 155-162
+tests/js/vault_client.test.mjs
+  s_03d98db3ccb0f4::t_7223351b3caae7 6,60-67,157-159
+plugins/mtg-card-viewer/core/public/viewer_singleton.js
+  s_03d98db3ccb0f4::t_58c9e47a034072 11
+plugins/mtg-card-viewer/core/api_handlers.mjs
+  s_03d98db3ccb0f4::t_58c9e47a034072 234-235
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "a3faca58ffdc5651bc5510b7e23e1c2d26f4c977",
+  "prompts": {},
+  "sessions": {
+    "s_03d98db3ccb0f4": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2681f-00c0-74e1-8b05-d9cce8d8c942",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}
