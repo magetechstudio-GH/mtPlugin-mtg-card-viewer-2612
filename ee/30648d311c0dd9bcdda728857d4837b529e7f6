@@ -1,0 +1,46 @@
+plugins/mtg-card-viewer/core/public/binders.js
+  s_f0e444361d14df::t_cb24ed1a5c7a8c 37,1586-1587,1590
+tests/js/decks_viewer.test.mjs
+  s_f0e444361d14df::t_0a89a77a0737d3 690-722,727
+tests/js/binders_viewer.test.mjs
+  s_f0e444361d14df::t_0a89a77a0737d3 686-707,710
+plugins/mtg-card-viewer/core/public/decks.js
+  s_f0e444361d14df::t_cb24ed1a5c7a8c 38,64,1125-1126,1129
+tests/js/http_server.test.mjs
+  s_f0e444361d14df::t_4335b4a2bae08d 226,228-233
+  s_f0e444361d14df::t_dcd7b15761abc1 219,225,227
+  s_f0e444361d14df::t_b7a40b51c9e910 11,177-218,220-224,234-239
+  s_50cdd7f0de2960::t_07bdf1a7319061 240
+plugins/mtg-card-viewer/core/api_handlers.mjs
+  s_f0e444361d14df::t_cb24ed1a5c7a8c 107,159,161-162,286-292
+docs/ARCHITECTURE.md
+  s_f0e444361d14df::t_cb24ed1a5c7a8c 26,28,72
+plugins/mtg-card-viewer/core/public/app.js
+  s_f0e444361d14df::t_cb24ed1a5c7a8c 102
+tests/js/viewer.test.mjs
+  s_f0e444361d14df::t_0a89a77a0737d3 906-932
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "ee30648d311c0dd9bcdda728857d4837b529e7f6",
+  "prompts": {},
+  "sessions": {
+    "s_50cdd7f0de2960": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "01a26894-a244-7f90-a629-8c2624ab382b",
+        "model": "unknown"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    },
+    "s_f0e444361d14df": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a269b5-b133-7e71-8e9f-c75b9bd46ec4",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}
