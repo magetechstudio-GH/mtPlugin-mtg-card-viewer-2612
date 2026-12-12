@@ -174,7 +174,7 @@ test('D5 SSE 首帧回放会话中已有的三类焦点', { timeout: 5000 }, asy
   }));
 });
 
-for (const mode of ['字典键变化', '预取失败但字典键变化', '字典键不变']) {
+for (const [index, mode] of ['字典键变化', '预取失败但字典键变化', '字典键不变'].entries()) {
   test('对话牌表预取完成后按字典键推送 mentions_changed · ' + mode, { timeout: 5000 }, async t => {
     const cache = mkdtempSync(join(tmpdir(), 'wb-conversation-prefetch-'));
     t.after(() => rmSync(cache, { recursive: true, force: true }));
@@ -202,7 +202,8 @@ for (const mode of ['字典键变化', '预取失败但字典键变化', '字典
     };
     session.recordMentions([card.en_name], 'tool');
     const api = createApi({ session, store, scryfall, vault: { dictionary: [] } });
-    const http = await startHttp({ projectId: 'aaaa', api, token: 'test' });
+    // Separate ports keep Node 20 fetch from reusing a socket that the previous case closed.
+    const http = await startHttp({ projectId: 'b1a' + index, api, token: 'test' });
     t.after(() => http.server.close());
     const headers = { 'X-Viewer-Token': 'test' };
     const events = await fetch(http.baseUrl + '/api/events', { headers });
