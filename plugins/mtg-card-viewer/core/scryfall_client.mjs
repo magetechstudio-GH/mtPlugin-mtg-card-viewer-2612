@@ -14,6 +14,7 @@ const validOtherFaces = item => item.other_faces === undefined
 
 export const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const RETRY_MS = 10 * 60 * 1000;
+const CHINESE_UNAVAILABLE = '中文印刷查询暂不可用';
 const mtgchOrigin = 'https://mtgch.com';
 const mtgchImages = 'https://images.mtgch.com';
 const allowedOrigins = new Set(['https://cards.scryfall.io', mtgchImages]);
@@ -105,10 +106,6 @@ function mtgchPrinting(item, card) {
     set_name: item.set_translated_name || item.set_name || '', image_source: item.zhs_image?.source || '' };
 }
 
-function chineseRetryDue(record) {
-  return Number.isFinite(record?.zhRetryAt) && Date.now() >= record.zhRetryAt;
-}
-
 const hasChineseText = print => nonEmptyString(print?.printed_name)
   || (Array.isArray(print?.card_faces) && print.card_faces.some(face => nonEmptyString(face?.printed_name)));
 
@@ -128,9 +125,10 @@ function applyChineseLookup(record, { zh, source, retry }) {
   });
   card.zh_name = zh?.printed_name || card.faces.map(f => f.printed_name).filter(Boolean).join(' // ');
   if (card.zh_name) aliases[card.zh_name] = card.en_name;
-  const updated = { ...record, card, zhChecked: true, zhCheckedVersion: retry ? 1 : 2, images: { ...record.images, zh: sources } };
-  if (retry) updated.zhRetryAt = Date.now() + RETRY_MS;
-  else delete updated.zhRetryAt;
+  const checkedAt = Date.now();
+  const state = retry ? { status: 'unavailable', source, checkedAt, retryAt: checkedAt + RETRY_MS }
+    : { status: zh ? 'found' : 'none', source, checkedAt };
+  const updated = { ...record, card, zh: state, images: { ...record.images, zh: sources } };
   return { updated, aliases };
 }
 
@@ -257,7 +255,8 @@ function englishRecord(en) {
       image_url_en: images[i] ? imageRoute(en.id, i, 'en') : null, image_url_zh: null,
     })),
   };
-  return { savedAt: Date.now(), zhChecked: false, card, images: { en: images, zh: [] } };
+  return { savedAt: Date.now(), zh: { status: 'unavailable', source: '', checkedAt: null },
+    card, images: { en: images, zh: [] } };
 }
 
 export class ScryfallClient {
@@ -385,11 +384,8 @@ export class ScryfallClient {
 
   needsChinese(record, { requireOracleId = false } = {}) {
     if (!this.fresh(record) || (requireOracleId && !validId(record.card?.oracle_id))) return false;
-    if (Number.isFinite(record.zhRetryAt) && record.zhRetryAt > Date.now()) return false;
-    const upgrade = record.zhRetryAt == null && (record.zhCheckedVersion || 1) < 2
-      && !this.mtgchDisabled && !record.card.has_zh_print;
-    return !record.zhChecked || chineseRetryDue(record) || upgrade
-      || (record.zhRetryAt == null && isPoisonedShellCard(record.card));
+    if (Number.isFinite(record.zh.retryAt)) return record.zh.retryAt <= Date.now();
+    return record.zh.checkedAt == null || isPoisonedShellCard(record.card);
   }
 
   hasPendingCard(enName) {
@@ -398,7 +394,7 @@ export class ScryfallClient {
   }
 
   backgroundRecord({ enName, savedAt }) {
-    const current = this.store.readCard(enName);
+    const current = this.store.readCard(enName, { mtgchDisabled: this.mtgchDisabled });
     return current && current.savedAt === savedAt && !this.hasPendingCard(enName)
       && this.needsChinese(current, { requireOracleId: true }) ? current : null;
   }
@@ -436,7 +432,7 @@ export class ScryfallClient {
     for (const [oid, entry] of this.batchZhsCache) if (entry.until <= now) this.batchZhsCache.delete(oid);
     for (const name of new Set(names)) {
       let record;
-      try { record = readCachedCard(this.store, name); }
+      try { record = readCachedCard(this.store, name, { mtgchDisabled: this.mtgchDisabled }); }
       catch {
         summary.failed.add(name.toLowerCase());
         continue;
@@ -707,9 +703,10 @@ export class ScryfallClient {
   commitCard(entry, opSeq, { degraded = false, aliases } = {}) {
     const name = entry.card.en_name;
     const canonical = name.toLowerCase();
-    const current = this.store.readCard(name);
+    const current = this.store.readCard(name, { mtgchDisabled: this.mtgchDisabled });
     if (opSeq < (this.cardCommittedSeq.get(canonical) || 0)) return current?.card || entry.card;
-    if (degraded && current?.zhChecked && !current.zhRetryAt && (current.zhCheckedVersion || 1) >= 2
+    if (degraded && (current?.zh.status === 'found' || current?.zh.status === 'none')
+        && !(current.zh.retryAt > Date.now())
         && this.fresh(current) && !isPoisonedShellCard(current.card))
       return current.card;
     if (aliases) this.store.addAliases(aliases);
@@ -720,13 +717,14 @@ export class ScryfallClient {
 
   async loadCard(name, refresh) {
     const opSeq = ++this.cardOpSeq;
-    let old = this.store.readCard(name);
+    const options = { mtgchDisabled: this.mtgchDisabled };
+    let old = this.store.readCard(name, options);
     if (!old) {
       this.store.scanCards();
-      old = readCachedCard(this.store, name);
+      old = readCachedCard(this.store, name, options);
     }
     let record = old;
-    if (!refresh && old?.zhRetryAt > Date.now()) return old.card;
+    if (!refresh && old?.zh.retryAt > Date.now()) return old.card;
     try {
       if (refresh || !this.fresh(old)) {
         const named = mode => this.json('/cards/named?' + new URLSearchParams({ [mode]: name }));
@@ -739,26 +737,31 @@ export class ScryfallClient {
       try { lookup = await this.lookupChinese(record.card); }
       catch {
         const fallback = old || record;
-        const card = { ...fallback.card, zh_error: '中文印刷查询暂不可用' };
-        return this.commitCard({ ...fallback, card, zhChecked: false, zhCheckedVersion: 1, zhRetryAt: Date.now() + RETRY_MS },
-          opSeq, { degraded: true });
+        const card = { ...fallback.card, zh_error: CHINESE_UNAVAILABLE };
+        const zh = { status: 'unavailable', source: fallback.zh.source, checkedAt: null, retryAt: Date.now() + RETRY_MS };
+        return this.commitCard({ ...fallback, card, zh }, opSeq, { degraded: true });
       }
       const { updated, aliases } = applyChineseLookup(record, lookup);
       return this.commitCard(updated, opSeq, { degraded: lookup.retry, aliases });
     } catch (error) {
-      if (old?.zhChecked) return old.card;
+      if (old?.zh.checkedAt != null) return old.card;
       if (!record) throw error;
       const card = this.commitCard(record, opSeq, { degraded: true });
-      return card === record.card ? { ...card, zh_error: '中文印刷查询暂不可用' } : card;
+      return card === record.card ? { ...card, zh_error: CHINESE_UNAVAILABLE } : card;
     }
   }
 
   async loadPrinting(key, set, cn, lang) {
+    const options = { lang, mtgchDisabled: this.mtgchDisabled };
+    const save = record => {
+      const imageVersion = lang === 'zhs' && record.retryAt === null ? 2 : 1;
+      return this.store.writePrinting(key, { ...record, imageVersion }, options);
+    };
     const deferChinese = () => {
-      const previous = this.store.readPrinting(key);
+      const previous = this.store.readPrinting(key, options);
       const record = previous?.status === 'ok' ? previous : { status: 'unavailable' };
-      return this.store.writePrinting(key, { ...record, savedAt: Date.now(),
-        zhPrintingVersion: 1, zhRetryAt: Date.now() + RETRY_MS });
+      const savedAt = Date.now();
+      return save({ ...record, savedAt, retryAt: savedAt + RETRY_MS });
     };
     let anyRetry = false;
     for (const candidate of collectorNumberCandidates(cn)) {
@@ -787,9 +790,9 @@ export class ScryfallClient {
               const shared = images[0] || images.find(Boolean);
               images.fill(shared);
             }
-            return this.store.writePrinting(key, { savedAt: Date.now(), status: 'ok', id: data.scryfall_id || '',
+            return save({ savedAt: Date.now(), status: 'ok', id: data.scryfall_id || '', retryAt: null,
               en_name: data.name, set_code: set, collector_number: cn, lang, resolved_lang: 'zhs',
-              zhPrintingVersion: 2, images, separate_images: !sharedLayout && Boolean(images[1] && images[0] !== images[1]) });
+              images, separate_images: !sharedLayout && Boolean(images[1] && images[0] !== images[1]) });
           }
         }
       }
@@ -804,26 +807,19 @@ export class ScryfallClient {
         }
       }
       if (data) {
-        const record = { savedAt: Date.now(), status: 'ok' };
-        if (lang === 'zhs') {
-          record.zhPrintingVersion = retry ? 1 : 2;
-          if (retry) record.zhRetryAt = Date.now() + RETRY_MS;
-        }
+        const savedAt = Date.now();
         const faces = data.card_faces || [data];
-        Object.assign(record, { id: data.id, en_name: data.name, set_code: set,
+        return save({ savedAt, status: 'ok', retryAt: retry ? savedAt + RETRY_MS : null,
+          id: data.id, en_name: data.name, set_code: set,
           collector_number: cn, lang, resolved_lang: data.lang || 'en',
           images: faces.map(f => image(f.image_uris) || image(data.image_uris)),
           separate_images: faces.length > 1 && faces.every(f => image(f.image_uris)) });
-        return this.store.writePrinting(key, record);
       }
       anyRetry ||= retry;
     }
-    const record = { savedAt: Date.now(), status: 'not_found', cnFallbackVersion: 1 };
-    if (lang === 'zhs') {
-      record.zhPrintingVersion = anyRetry ? 1 : 2;
-      if (anyRetry) record.zhRetryAt = Date.now() + RETRY_MS;
-    }
-    return this.store.writePrinting(key, record);
+    const savedAt = Date.now();
+    return save({ savedAt, status: anyRetry ? 'unavailable' : 'not_found', cnFallbackVersion: 1,
+      retryAt: anyRetry ? savedAt + RETRY_MS : null });
   }
 
   async downloadImage(url, signal) {
@@ -849,13 +845,12 @@ export class ScryfallClient {
     lang = fields.lang;
     signal?.throwIfAborted();
     const key = printingKey(set, cn, lang);
-    let record = this.store.readPrinting(key);
+    let record = this.store.readPrinting(key, { lang, mtgchDisabled: this.mtgchDisabled });
     const ttl = record?.status === 'not_found' ? DAY : 30 * DAY;
-    const upgrade = lang === 'zhs' && record?.status === 'ok' && record.zhRetryAt == null
-      && !this.mtgchDisabled && (record.zhPrintingVersion || 1) < 2 && record.resolved_lang !== 'zhs';
     const legacyNotFound = record?.status === 'not_found' && collectorNumberCandidates(cn).length > 1
       && (record.cnFallbackVersion || 0) < 1;
-    if (!record || Date.now() - record.savedAt >= ttl || chineseRetryDue(record) || upgrade || legacyNotFound) {
+    const retryDue = Number.isFinite(record?.retryAt) && Date.now() >= record.retryAt;
+    if (!record || Date.now() - record.savedAt >= ttl || retryDue || legacyNotFound) {
       // Metadata is shared across faces and callers. Each image download keeps its own signal.
       if (!this.pendingPrintings.has(key)) {
         this.pendingPrintings.set(key, this.loadPrinting(key, set, cn, lang)
