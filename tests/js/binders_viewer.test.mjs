@@ -683,9 +683,31 @@ test('单卡弹窗内切换下一张前发生跨页聚焦刷新，点编辑仍�
   assert.match(allNodes(p.get('save-conflicts')).map(n=>n.textContent).join(' '),/qty：1 → 5/);
 });
 
+test('牌册页首条快照保留直链选择，后续增量和重连快照应用较新焦点', async () => {
+  const p = await panel({ id: bid, skipSse: false });
+  const select = p.get('binder-select');
+  assert.equal(select.value, bid);
+
+  p.sendEvent('snapshot', { binder_focus: { binder_id: 'all', seq: 2 } });
+  await wait();
+  assert.equal(select.value, bid);
+  p.sendEvent('binder_focus', { binder_id: 'all', seq: 2 });
+  await wait();
+  assert.equal(select.value, bid);
+  p.sendEvent('binder_focus', { binder_id: 'all', seq: 3 });
+  await wait();
+  assert.equal(select.value, 'all');
+
+  p.owner.onSuspend();
+  p.owner.onResume();
+  p.sendEvent('snapshot', { binder_focus: { binder_id: 'decks', seq: 4 } });
+  await wait();
+  assert.equal(select.value, 'decks');
+});
+
 test('牌册页重连刷新后忽略已应用的焦点，并应用更新的快照与增量', async () => {
   const health = () => reply({ ok: true, project_id: 'p' });
-  const p = await panel({ skipSse: false, health });
+  const p = await panel({ id: '', skipSse: false, health });
   p.sendEvent('snapshot', { binder_focus: { binder_id: 'all', seq: 1 } });
   await wait();
   assert.equal(p.get('binder-select').value, 'all');

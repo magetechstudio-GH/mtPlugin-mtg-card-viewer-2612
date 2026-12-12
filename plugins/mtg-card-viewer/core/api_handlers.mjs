@@ -104,7 +104,7 @@ export function createApi({ store, vault, scryfall, session, translator, project
   const hasChinesePrefetch = typeof scryfall?.prefetchChinese === 'function' && typeof scryfall.needsChinese === 'function';
   const needsChinese = record => hasChinesePrefetch && scryfall.needsChinese(record, { requireOracleId: true });
   const rateLimited = () => Number.isFinite(scryfall.scryfallCooldownUntil) && Date.now() < scryfall.scryfallCooldownUntil;
-  function prefetch(names, { maxEnglish = 150, maxChinese = 128, maxFallback = 16 } = {}) {
+  function prefetch(names, { maxEnglish = 150, maxChinese = 128, maxFallback = 16, onComplete } = {}) {
     const now = Date.now(), active = () => names.some(name => inFlight.has(name.toLowerCase()));
     for (const map of [cooldownUntil, zhCooldownUntil]) {
       for (const [key, until] of map) if (until <= now) map.delete(key);
@@ -156,9 +156,10 @@ export function createApi({ store, vault, scryfall, session, translator, project
           }
         }
       };
-      Promise.resolve().then(warm).catch(() => {}).finally(() => {
+      Promise.resolve().then(warm).finally(() => {
         for (const key of tracked) inFlight.delete(key);
-      });
+        onComplete?.();
+      }).catch(() => {});
     }
     return active();
   }
@@ -282,7 +283,13 @@ export function createApi({ store, vault, scryfall, session, translator, project
     const token = [session.id, session.state.version, seq, dictionaryKey, sort].join(':');
     const cards = session.listMentions().map(row => ({ ...row, ...dict.names.get(row.en_name.toLowerCase()) }));
     setImmediate(() => {
-      try { prefetch(cards.map(row => row.en_name)); } catch { /* Conversation warming is best effort. */ }
+      const previousDictionaryKey = dictionaryKey;
+      try {
+        prefetch(cards.map(row => row.en_name), { onComplete() {
+          dictionary();
+          if (dictionaryKey !== previousDictionaryKey) session.notifyMentions();
+        } });
+      } catch { /* Conversation warming is best effort. */ }
     });
     if (etag === token) return { conversationId, etag: token, focus, unchanged: true };
     if (sort !== 'order') cards.sort((a,b) => b.last_step - a.last_step || b.last_order - a.last_order);

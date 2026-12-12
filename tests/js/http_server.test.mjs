@@ -8,6 +8,7 @@ import { startHttp, preferredPort } from '../../plugins/mtg-card-viewer/server/h
 import { SessionMentions } from '../../plugins/mtg-card-viewer/server/session_mentions.mjs';
 import { createApi } from '../../plugins/mtg-card-viewer/core/api_handlers.mjs';
 import { CardMatcher } from '../../plugins/mtg-card-viewer/core/card_matcher.mjs';
+import { CacheStore } from '../../plugins/mtg-card-viewer/core/cache_store.mjs';
 
 const emptySnapshot = { focus: { card: null, seq: 0 }, deck_focus: { deck_id: '', seq: 0 },
   binder_focus: { binder_id: '', seq: 0 }, mentions_version: 0 };
@@ -172,6 +173,70 @@ test('D5 SSE 首帧回放会话中已有的三类焦点', { timeout: 5000 }, asy
     binder_focus: { binder_id: 'pool', seq: 1 }, mentions_version: 3,
   }));
 });
+
+for (const mode of ['字典键变化', '预取失败但字典键变化', '字典键不变']) {
+  test('对话牌表预取完成后按字典键推送 mentions_changed · ' + mode, { timeout: 5000 }, async t => {
+    const cache = mkdtempSync(join(tmpdir(), 'wb-conversation-prefetch-'));
+    t.after(() => rmSync(cache, { recursive: true, force: true }));
+    const session = new SessionMentions(cache, 'aaaa');
+    const store = new CacheStore(join(cache, 'shared'));
+    const card = { id: '00000000-1234-5678-abcd-000000000001', en_name: 'Vampiric Tutor' };
+    const meta = { zh_name: '吸血鬼导师', color_identity: 'B', is_game_changer: true };
+    const changed = mode !== '字典键不变';
+    const batches = [];
+    let releaseWarm;
+    const warm = new Promise(resolve => { releaseWarm = resolve; });
+    const scryfall = {
+      catalog: { names: [card.en_name] },
+      fresh: Boolean,
+      needsChinese: record => Boolean(record && !record.card.zh_name),
+      async prefetchCollection(names) {
+        batches.push(names);
+        await warm;
+        if (changed) store.writeCard({ card });
+      },
+      async prefetchChinese() {
+        store.writeCard({ card: { ...card, ...meta } });
+        if (mode === '预取失败但字典键变化') throw Error('预取末尾失败');
+      },
+    };
+    session.recordMentions([card.en_name], 'tool');
+    const api = createApi({ session, store, scryfall, vault: { dictionary: [] } });
+    const http = await startHttp({ projectId: 'aaaa', api, token: 'test' });
+    t.after(() => http.server.close());
+    const headers = { 'X-Viewer-Token': 'test' };
+    const events = await fetch(http.baseUrl + '/api/events', { headers });
+    const readList = async etag => {
+      const url = new URL('/api/conversation-cards', http.baseUrl);
+      if (etag) url.searchParams.set('etag', etag);
+      const response = await fetch(url, { headers });
+      assert.equal(response.status, 200);
+      return response.json();
+    };
+    const before = await readList();
+    assert.equal(before.cards[0].zh_name, '');
+    api.setDeckFocus('01');
+    const during = await readList();
+    releaseWarm();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(batches, [[card.en_name]]);
+    assert.equal(session.state.version, 2);
+
+    const after = await readList(during.etag);
+    if (changed) {
+      assert.notEqual(after.etag, during.etag);
+      for (const [key, value] of Object.entries(meta)) assert.equal(after.cards[0][key], value);
+      assert.equal((await readList(after.etag)).unchanged, true);
+    } else {
+      assert.equal(after.unchanged, true);
+    }
+
+    http.server.close();
+    assert.equal(await events.text(), eventFrame('snapshot', { ...emptySnapshot, mentions_version: 1 })
+      + eventFrame('deck_focus', { deck_id: '01', seq: 1 })
+      + (changed ? eventFrame('mentions_changed', { version: 2 }) : ''));
+  });
+}
 
 test('SSE 在无焦点登记和清空提及时推送 mentions_changed', { timeout: 5000 }, async t => {
   const cache = mkdtempSync(join(tmpdir(), 'wb-event-mentions-'));

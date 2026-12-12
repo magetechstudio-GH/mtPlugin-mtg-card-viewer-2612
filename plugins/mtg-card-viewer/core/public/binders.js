@@ -34,7 +34,7 @@ async function api(path, query = {}, body) {
 }
 
 const modal = $('card-modal');
-let visible = [], hiddenPage = false, lastFocusSeq = history.state?.binderFocusSeq ?? 0;
+let visible = [], hiddenPage = false, lastFocusSeq = history.state?.binderFocusSeq ?? 0, hasSnapshot = false;
 let selected = '', card, vault, face = 0, artLang = 'en', mode = 'zh', modalSeq = 0;
 const pressed = (b, value) => b.setAttribute('aria-pressed', String(value));
 const images = new Map(), requests = new Map(), nearby = new Set(), failed = new Set();
@@ -1583,9 +1583,11 @@ async function focusRequested(id) {
 function receiveEvent(event, data) {
   if (event === 'binder_updated') void revisionChanged(data.revision);
   const focus = event === 'snapshot' ? data.binder_focus : event === 'binder_focus' ? data : null;
+  const keepSelection = event === 'snapshot' && !hasSnapshot && initialBinder;
+  if (event === 'snapshot') hasSnapshot = true;
   if (focus?.binder_id && focus.seq > lastFocusSeq) {
     lastFocusSeq = focus.seq;
-    void focusRequested(focus.binder_id);
+    if (!keepSelection) void focusRequested(focus.binder_id);
   }
 }
 function onSuspend() {

@@ -35,6 +35,7 @@ function formatBinderLocations(entries = [], slotQty = 1) {
 }
 const host = window.__MTG_HOST__ || {};
 const params = key => new URLSearchParams(location.search).get(key) || new URLSearchParams(host.search).get(key);
+const initialDeck = params('deck');
 const meta = name => document.querySelector('meta[name="' + name + '"]')?.content || '';
 const project = params('project') || meta('viewer-project');
 const connection = window.createViewerConnection({
@@ -60,6 +61,7 @@ const modal = $('card-modal');
 let decks = [], data, visible = [], modeView = 'visual', gcOnly = false, manaFilter = '';
 const selectedStatuses = new Set();
 let deckSeq = 0, listSeq = 0, lastFocusSeq = 0, timer, hiddenPage = false, pendingBinderRefresh = false;
+let hasSnapshot = false;
 let selected = '', card, vault, face = 0, artLang = 'en', mode = 'zh', modalSeq = 0;
 try { modeView = localStorage.getItem('deck-viewer-mode') === 'text' ? 'text' : 'visual'; } catch {}
 const pressed = (b, value) => b.setAttribute('aria-pressed', String(value));
@@ -1120,9 +1122,11 @@ function receiveEvent(event, payload) {
     else void selectDeck(data.deck.deck_id);
   }
   const focus = event === 'snapshot' ? payload.deck_focus : event === 'deck_focus' ? payload : null;
+  const keepSelection = event === 'snapshot' && !hasSnapshot && initialDeck;
+  if (event === 'snapshot') hasSnapshot = true;
   if (focus?.deck_id && focus.seq > lastFocusSeq) {
     lastFocusSeq = focus.seq;
-    void loadDecks(focus.deck_id);
+    if (!keepSelection) void loadDecks(focus.deck_id);
   }
 }
 let copyFeedbackTimer;

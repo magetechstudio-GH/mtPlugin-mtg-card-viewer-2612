@@ -903,6 +903,33 @@ test('事件流不可用时每 1.5 秒轮询并重连，离开页面取消连接
   assert.ok(ui.requests.filter(r => r.pathname === '/api/events').every(r => r.init.signal.aborted));
 });
 
+test('单卡页收到 binder_updated 后带 etag 读取列表并刷新仅看已持有筛选', async () => {
+  let stream, owned = false;
+  const ui = await viewer(null, {}, { skipSelect: true, getCard: namedCard,
+    getMentions: () => ({
+      cards: [{ en_name: 'Sol Ring', in_vault_hint: owned ? 'owned' : 'none' }],
+      conversationId: 'a', etag: owned ? 'v2' : 'v1',
+    }),
+    events: () => new Response(new ReadableStream({ start(c) { stream = c; } })),
+  });
+  await nextRender();
+  stream.enqueue(new TextEncoder().encode('event: snapshot\ndata: {"focus":{"card":null,"seq":0},"mentions_version":1}\n\n'));
+  await nextRender();
+  ui.byId('owned').checked = true;
+  ui.byId('owned').onchange();
+  assert.equal(ui.byId('mentions').children.length, 0);
+
+  const reads = () => ui.requests.filter(r => r.pathname === '/api/conversation-cards');
+  const before = reads().length;
+  owned = true;
+  stream.enqueue(new TextEncoder().encode('event: binder_updated\ndata: {"revision":"new"}\n\n'));
+  await nextRender();
+  assert.equal(reads().length, before + 1);
+  assert.equal(reads().at(-1).query.etag, 'v1');
+  assert.equal(ui.byId('mentions').children.length, 1);
+  ui.dispatch('pagehide');
+});
+
 test('单卡页用快照和提及事件刷新列表，SSE 正常时停止轮询，宿主禁用时保留轮询', async () => {
   const makeTimers = () => {
     const pending = new Map();

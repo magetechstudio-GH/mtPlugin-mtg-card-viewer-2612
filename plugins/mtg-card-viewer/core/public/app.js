@@ -99,7 +99,7 @@ function receiveEvent(event, data) {
     applyFocus(data.focus, !hasSnapshot && pinned);
     hasSnapshot = true;
   }
-  if (event === 'snapshot' || event === 'mentions_changed') void poll(extracting > 0);
+  if (event === 'snapshot' || event === 'mentions_changed' || event === 'binder_updated') void poll(extracting > 0);
 }
 function schedulePoll() {
   if (connection.streamConnected || connection.conflict || connection.offline ||

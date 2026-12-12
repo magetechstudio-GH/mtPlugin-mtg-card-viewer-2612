@@ -687,10 +687,44 @@ test('弹窗直达单卡页，保留修饰键、拦截回退和外链；休眠�
   }
 });
 
+test('套牌页首条快照保留直链选择，后续增量和重连快照应用较新焦点', async () => {
+  let stream;
+  const list = [deck, { ...deck, deck_id: '02', title: '第二套牌' }];
+  const ui = await startPanel(null, {
+    search: '?deck=01&project=p',
+    deckList: () => list,
+    deckDetail: id => ({ deck: list.find(row => row.deck_id === id), cards: [], stats: deckStats([]), tactics: [] }),
+    events: () => new Response(new ReadableStream({ start(c) { stream = c; } })),
+    health: () => Response.json({ ok: true, project_id: 'p' }),
+  });
+  const select = ui.get('deck-select');
+  const send = async (event, deck_id, seq) => {
+    const data = event === 'snapshot' ? { deck_focus: { deck_id, seq } } : { deck_id, seq };
+    stream.enqueue(new TextEncoder().encode('event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n'));
+    await wait();
+  };
+
+  assert.equal(select.value, '01');
+  await send('snapshot', '02', 2);
+  assert.equal(select.value, '01');
+  await send('deck_focus', '02', 2);
+  assert.equal(select.value, '01');
+  await send('deck_focus', '02', 3);
+  assert.equal(select.value, '02');
+
+  stream.close();
+  await wait();
+  ui.timers.findLast(job => job.ms === 1500).fn();
+  await wait();
+  await send('snapshot', '01', 4);
+  assert.equal(select.value, '01');
+});
+
 test('套牌页重连应用较新快照，同序号快照和旧增量保留手动选择', async () => {
   let stream;
   const list = [deck, { ...deck, deck_id: '02', title: '第二套牌' }];
   const ui = await startPanel(null, {
+    search: '?project=p',
     deckList: () => list,
     deckDetail: id => ({ deck: list.find(row => row.deck_id === id), cards: [], stats: deckStats([]), tactics: [] }),
     events: () => new Response(new ReadableStream({ start(c) { stream = c; } })),
