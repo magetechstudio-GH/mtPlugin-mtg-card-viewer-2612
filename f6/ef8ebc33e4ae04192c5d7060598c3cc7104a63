@@ -1,0 +1,41 @@
+plugins/mtg-card-viewer/server/mcp_server.mjs
+  s_2afba2d56ccbf4::t_a6a5d4541ebcde 174
+tests/js/scryfall_cache.test.mjs
+  s_f1888927c437cd::t_158d4649bae87b 414-494,696
+  s_2afba2d56ccbf4::t_2faddc506b8c5c 6,497-501,507-508,510-512,561,568,570-571,585,588,593-594,596,626-627,1055,1064,1247-1248,1253,1363-1364,1370-1371,1382,1395,1401,1405,1435,1460,1686,1788-1789,1795,1798,1824,1851,2529,2538,2545
+plugins/mtg-card-viewer/core/api_handlers.mjs
+  s_2afba2d56ccbf4::t_a6a5d4541ebcde 58,100
+tests/js/mcp_server.test.mjs
+  s_2afba2d56ccbf4::t_2faddc506b8c5c 20,22
+  s_f1888927c437cd::t_158d4649bae87b 31-52
+README.md
+  s_2afba2d56ccbf4::t_a6a5d4541ebcde 72
+plugins/mtg-card-viewer/core/scryfall_client.mjs
+  s_2afba2d56ccbf4::t_a6a5d4541ebcde 2,118,122,127,131,396,404-405,434,702,705,718,737-738,748,750,810,837,840,854,870
+plugins/mtg-card-viewer/core/cache_store.mjs
+  s_2afba2d56ccbf4::t_a6a5d4541ebcde 33,36-37,39,41,45,50-51,54-56,103-114,118,133-145,147,150,152,154,159,165,169,171,174-175,181,195,197-206,213-216,219-220
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "f6ef8ebc33e4ae04192c5d7060598c3cc7104a63",
+  "prompts": {},
+  "sessions": {
+    "s_2afba2d56ccbf4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "01a2686f-9b8a-78c3-9310-5bdd5fbac982",
+        "model": "unknown"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    },
+    "s_f1888927c437cd": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2686f-9b8a-78c3-9310-5bdd5fbac982",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}
