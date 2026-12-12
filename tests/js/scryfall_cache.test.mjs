@@ -7,6 +7,7 @@ import { CacheStore, DAY, printingKey } from '../../plugins/mtg-card-viewer/core
 import { USER_AGENT } from '../../plugins/mtg-card-viewer/core/version.mjs';
 import { MAX_IMAGE_BYTES, detectImageMime, ScryfallClient } from '../../plugins/mtg-card-viewer/core/scryfall_client.mjs';
 import { createApi } from '../../plugins/mtg-card-viewer/core/api_handlers.mjs';
+import { startHttp } from '../../plugins/mtg-card-viewer/server/http_server.mjs';
 
 const jpeg = Buffer.from([255, 216, 255]);
 const webp = Buffer.from('RIFF0000WEBP');
@@ -170,7 +171,7 @@ test('首批 collection 遇 429 立即终止，印次查询只为简中写短期
       assert.equal(await load, null);
       const record = store.readPrinting(key);
       assert.equal(record.status, 'unavailable');
-      assert.ok(record.zhRetryAt > Date.now());
+      assert.ok(record.retryAt > Date.now());
     } else {
       await assert.rejects(load, rateLimited);
       assert.equal(store.readPrinting(key), undefined);
@@ -311,7 +312,8 @@ test('collection 75 个一批，DFC 正面名二轮，中文点选才查询；�
   await client.prefetchCollection([en.name,...Array.from({length:75},(_,i)=>'Name '+i)]);
   assert.deepEqual(batches.map(b=>b.length),[75,1,1]); assert.deepEqual(batches[1],['Front']);
   assert.deepEqual(langs,[]);
-  assert.equal(store.readCard(en.name).zhChecked,false);
+  const entry = store.readCard(en.name);
+  assert.deepEqual(entry.zh, { status: 'unavailable', source: '', checkedAt: null });
   const card = await client.getCardDetails('Front');
   assert.deepEqual(langs,['zhs','zht']); assert.equal(card.separate_images,true);
   assert.equal(card.color_identity,'WR'); assert.equal(card.faces[1].printed_name,'背面');
@@ -660,7 +662,7 @@ for (const layout of ['normal', 'modal_dfc', 'transform', 'split', 'adventure', 
       assert.deepEqual(await client.getCardImage(id, face, 'zh'), webp);
       assert.equal(calls.at(-1).url.href, store.imageSource(id, face, 'zh'));
     }
-    assert.equal(store.readCard(en.name).zhCheckedVersion, 2);
+    assert.equal(store.readCard(en.name).zh.status, 'found');
   });
 }
 
@@ -707,13 +709,14 @@ test('无关 oracle、无中文结果与无效查询 ID 回退繁中', async t =
 test('旧单卡缓存升级免重拉英文，冷启动写元数据也清除旧图', async t => {
   const { client, store, dir, calls } = setup(t, url => url.pathname === '/cards/named' ? base : null);
   await client.getCardDetails(base.name);
-  const record = store.readCard(base.name);
-  assert.equal(record.zhCheckedVersion, 2);
-  store.writeCard({ ...record, zhCheckedVersion: 1, images: { ...record.images, zh: [uris('old').normal] } });
+  const { zh, ...record } = store.readCard(base.name);
+  assert.equal(zh.status, 'none');
+  const legacy = { ...record, zhChecked: true, zhCheckedVersion: 1 };
+  store.writeCard({ ...legacy, images: { ...record.images, zh: [uris('old').normal] } });
   const file = id + '_0_zh.jpg';
   store.writeImage(file, jpeg);
   const cold = new CacheStore(dir);
-  cold.writeCard({ ...record, zhCheckedVersion: 1 });
+  cold.writeCard(legacy);
   assert.equal(cold.readImage(file), null);
   calls.length = 0;
   client.fetchImpl = async input => {
@@ -725,43 +728,402 @@ test('旧单卡缓存升级免重拉英文，冷启动写元数据也清除旧�
   assert.deepEqual(calls, ['/cards/search', '/api/v2/result']);
 });
 
-function assertRetry(record, version, start) {
-  assert.equal(record[version], 1);
-  assert.ok(record.zhRetryAt >= start + 600000 && record.zhRetryAt <= Date.now() + 600000);
+test('旧卡面状态在读取时折算，重查与主干一致', async t => {
+  const now = Date.now(), savedAt = now - DAY;
+  t.mock.method(Date, 'now', () => now);
+  for (const [fields, hasChinese, mtgchDisabled, status, retryAt, shouldFetch] of [
+    [{ zhChecked: true, zhCheckedVersion: 2 }, true, false, 'found', undefined, false],
+    [{ zhChecked: true, zhCheckedVersion: 2 }, false, false, 'none', undefined, false],
+    [{ zhChecked: true, zhCheckedVersion: 1 }, true, false, 'unavailable', undefined, false],
+    [{ zhChecked: true, zhCheckedVersion: 1 }, false, false, 'unavailable', 0, true],
+    [{ zhChecked: true }, false, true, 'unavailable', undefined, false],
+    [{ zhChecked: false, zhCheckedVersion: 2 }, false, true, 'unavailable', undefined, true],
+    [{ zhChecked: false, zhRetryAt: now + 1 }, false, false, 'unavailable', now + 1, false],
+    [{ zhChecked: true, zhCheckedVersion: 2, zhRetryAt: now }, true, true, 'unavailable', now, true],
+  ]) {
+    const { client, store, dir, calls } = setup(t, () => ({ data: [translated] }), undefined, { mtgchDisabled });
+    const source = hasChinese ? 'scryfall' : '';
+    const legacy = { savedAt, ...fields, images: { en: [], zh: [] }, card: {
+      id, oracle_id: base.oracle_id, en_name: base.name, has_zh_print: hasChinese, zh_source: source,
+      zh_name: hasChinese ? '旧中文名' : '', faces: [{ name: base.name }],
+    } };
+    store.writeCard(legacy);
+    const cacheDir = join(dir, 'cards');
+    const cacheFile = join(cacheDir, readdirSync(cacheDir)[0]);
+    const migrated = store.readCard(base.name, { mtgchDisabled });
+    assert.deepEqual(migrated.zh, { status, source, checkedAt: fields.zhChecked ? savedAt : null,
+      ...(retryAt === undefined ? {} : { retryAt }) });
+    assert.ok(!['zhChecked', 'zhCheckedVersion', 'zhRetryAt'].some(field => Object.hasOwn(migrated, field)));
+    assert.deepEqual(JSON.parse(readFileSync(cacheFile, 'utf8')), legacy);
+    const result = await client.getCardDetails(base.name);
+    assert.equal(result.zh_name, shouldFetch ? translated.printed_name : legacy.card.zh_name);
+    if (retryAt > now) assert.deepEqual(result, legacy.card);
+    assert.deepEqual(calls.map(c => c.url.pathname), shouldFetch ? ['/cards/search'] : []);
+  }
+});
+
+test('确认有中文和确认无中文均按 savedAt 保留 30 天', async t => {
+  for (const status of ['found', 'none']) {
+    const savedAt = Date.now() - 30 * DAY;
+    let now = savedAt + 30 * DAY;
+    const clock = t.mock.method(Date, 'now', () => now);
+    const { client, store, calls } = setup(t, url =>
+      url.pathname === '/cards/named' ? base : { data: [translated] });
+    const [record] = seedEnglish(store, [base.name]);
+    store.writeCard({ ...record, savedAt, zh: { status, source: status === 'found' ? 'mtgch' : '', checkedAt: savedAt - 1 } });
+    await client.getCardDetails(base.name);
+    assert.equal(calls.length, 0);
+    now++;
+    await client.getCardDetails(base.name);
+    assert.deepEqual(calls.map(c => c.url.pathname), ['/cards/named', '/cards/search']);
+    assert.deepEqual(store.readCard(base.name).zh, { status: 'found', source: 'scryfall', checkedAt: now });
+    clock.mock.restore();
+  }
+});
+
+function assertRetry(record, start) {
+  if (record.zh) assert.equal(record.zh.status, 'unavailable');
+  const retryAt = (record.zh ?? record).retryAt;
+  assert.ok(retryAt >= start + 600000 && retryAt <= Date.now() + 600000);
 }
 
 for (const late of ['503', 'miss']) {
-  test('较早的普通重试在手动刷新成功后返回 ' + late + ' 时保留新缓存', async t => {
-    let started, release;
-    const waiting = new Promise(resolve => { started = resolve; });
-    const delayed = new Promise(resolve => { release = resolve; });
+  test('普通重试返回 ' + late + ' 时，同名手动刷新独立执行一次', { timeout: 4000 }, async t => {
+    const started = deferred(), delayed = deferred();
+    const refreshStarted = deferred(), refreshSearch = deferred();
     let searches = 0;
-    const { client, store } = setup(t, url => {
+    const { client, store, calls } = setup(t, url => {
       if (url.pathname === '/cards/collection') return { data: [base] };
       if (url.pathname === '/cards/named') return base;
       if (url.searchParams.get('q')?.endsWith('lang:zhs')) {
-        if (++searches > 1) return { data: [translated] };
-        started();
-        return delayed;
+        if (++searches > 1) {
+          refreshStarted.resolve();
+          return refreshSearch.promise;
+        }
+        started.resolve();
+        return delayed.promise;
       }
       return null;
     });
     await client.prefetchCollection([base.name]);
-    store.writeCard({ ...store.readCard(base.name), zhCheckedVersion: 1, zhRetryAt: Date.now() - 1 });
     const retry = client.getCardDetails(base.name);
-    await waiting;
-    const fresh = await client.getCardDetails(base.name, { refresh: true });
+    await started.promise;
+    const refresh = client.getCardDetails(base.name, { refresh: true });
+    const duplicate = client.getCardDetails(base.name, { refresh: true });
+    assert.strictEqual(duplicate, refresh);
+    await refreshStarted.promise;
+    assert.equal(calls.filter(c => c.url.pathname === '/cards/named').length, 1);
+    delayed.resolve(late === '503' ? new Response(null, { status: 503 }) : null);
+    assert.equal((await retry).has_zh_print, false);
+    refreshSearch.resolve({ data: [translated] });
+    const fresh = await refresh;
     const saved = store.readCard(base.name);
     assert.equal(fresh.zh_name, translated.printed_name);
-    assert.equal(saved.zhCheckedVersion, 2);
-    assert.equal(saved.zhRetryAt, undefined);
-    release(late === '503' ? new Response(null, { status: 503 }) : null);
-    assert.deepEqual(await retry, fresh);
-    assert.deepEqual(store.readCard(base.name), saved);
+    assert.equal(saved.zh.status, 'found');
+    assert.equal(saved.zh.retryAt, undefined);
+    assert.equal(searches, 2);
   });
 }
 
+test('并发刷新在开始时取得新序号并覆盖先完成的普通查询结果', { timeout: 4000 }, async t => {
+  const firstStarted = deferred(), firstSearch = deferred();
+  const secondStarted = deferred(), secondSearch = deferred();
+  let searches = 0;
+  const { client, store, calls } = setup(t, url => {
+    if (url.pathname === '/cards/named') return base;
+    if (++searches === 1) { firstStarted.resolve(); return firstSearch.promise; }
+    secondStarted.resolve();
+    return secondSearch.promise;
+  });
+  const original = client.getCardDetails(base.name);
+  await firstStarted.promise;
+  const firstSeq = client.cardOpSeq;
+  const refresh = client.getCardDetails(base.name.toLowerCase(), { refresh: true });
+  assert.equal(client.cardOpSeq, firstSeq + 1);
+  await secondStarted.promise;
+  firstSearch.resolve({ data: [translated] });
+  const initial = await original;
+  const key = base.name.toLowerCase();
+  assert.equal(initial.zh_name, translated.printed_name);
+  assert.equal(client.cardCommittedSeq.get(key), firstSeq);
+  assert.equal(client.cardOpSeq, firstSeq + 1);
+  assert.deepEqual(store.readCard(base.name).card, initial);
+  const changed = { ...translated, printed_name: '刷新译名' };
+  secondSearch.resolve({ data: [changed] });
+  const result = await refresh;
+  assert.equal(result.zh_name, changed.printed_name);
+  assert.deepEqual(store.readCard(base.name).card, result);
+  assert.equal(client.cardCommittedSeq.get(key), firstSeq + 1);
+  assert.deepEqual(calls.map(({ url }) => url.pathname), ['/cards/named', '/cards/search', '/cards/named', '/cards/search']);
+});
+
+test('在途刷新 503 时，独立的普通请求仍可查到并写入中文', { timeout: 4000 }, async t => {
+  const named = deferred(), started = deferred();
+  const { client, store, calls } = setup(t, url => {
+    if (url.pathname === '/cards/named') { started.resolve(); return named.promise; }
+    if (url.pathname === '/cards/collection') return { data: [base] };
+    return { data: [translated] };
+  });
+  await client.prefetchCollection([base.name]);
+  calls.length = 0;
+  const refresh = client.getCardDetails(base.name, { refresh: true });
+  await started.promise;
+  const ordinary = client.getCardDetails(base.name.toLowerCase());
+  assert.strictEqual(client.getCardDetails(base.name), ordinary);
+  assert.strictEqual(client.getCardDetails(base.name.toLowerCase(), { refresh: true }), refresh);
+  assert.notStrictEqual(ordinary, refresh);
+  const result = await ordinary;
+  assert.equal(result.zh_name, translated.printed_name);
+  named.resolve(new Response(null, { status: 503 }));
+  assert.deepEqual(await refresh, result);
+  assert.deepEqual(store.readCard(base.name).card, result);
+  assert.equal(result.zh_error, undefined);
+  assert.deepEqual(calls.map(c => c.url.pathname), ['/cards/named', '/cards/search']);
+  assert.equal(client.pending.size, 0);
+});
+
+test('冷启动从缓存识别双面全名，正面名与全名分别查询', async t => {
+  const { client, store, dir, calls } = setup(t, () => ({ data: [translated] }));
+  seedEnglish(store, ['Front // Back']);
+  const cold = new CacheStore(dir);
+  client.store = cold;
+  const front = client.getCardDetails('Front');
+  const full = client.getCardDetails('Front // Back');
+  assert.notStrictEqual(front, full);
+  const [a, b] = await Promise.all([front, full]);
+  assert.equal(a.en_name, 'Front // Back');
+  assert.deepEqual(a, b);
+  assert.deepEqual(calls.map(c => c.url.pathname), ['/cards/search', '/cards/search']);
+});
+
+const doubleFaced = { ...base, name: 'Front // Back', layout: 'transform', card_faces: [
+  { name: 'Front', image_uris: uris('front') }, { name: 'Back', image_uris: uris('back') },
+] };
+const translatedDoubleFaced = { ...translated, printed_name: '正面 // 背面', card_faces: [
+  { printed_name: '正面', image_uris: uris('front-zh') }, { printed_name: '背面', image_uris: uris('back-zh') },
+] };
+
+for (const scenario of ['正面名先成功', '全名先成功', '正面名先确认无中文']) {
+  test('空缓存和字典中双面牌并发：' + scenario, { timeout: 4000 }, async t => {
+    const names = ['Front', doubleFaced.name];
+    const english = names.map(() => deferred()), chinese = names.map(() => deferred());
+    const named = deferred(), searching = names.map(() => deferred());
+    let namedCount = 0, searchCount = 0;
+    const { client, store, calls } = setup(t, url => {
+      if (url.pathname === '/cards/named') {
+        if (++namedCount === names.length) named.resolve();
+        return english[names.indexOf(url.searchParams.get('exact'))].promise;
+      }
+      if (!url.searchParams.get('q')?.endsWith('lang:zhs')) return null;
+      const index = searchCount++;
+      searching[index].resolve();
+      return chinese[index].promise;
+    }, undefined, { mtgchDisabled: false });
+    const call = routes({ store, scryfall: client, vault: { dictionary: [], lookupCard: async () => ({}) } });
+    assert.equal(store.readCard(doubleFaced.name), null);
+    const requests = names.map((name, index) => call('card', { name, refresh: index === 1 ? '1' : undefined }));
+    await named.promise;
+    for (const [index, reply] of english.entries()) {
+      reply.resolve(doubleFaced);
+      await searching[index].promise;
+    }
+    const ordinaryMisses = scenario === '正面名先确认无中文';
+    const first = scenario === '全名先成功' ? 1 : 0, last = 1 - first;
+    chinese[first].resolve(ordinaryMisses ? null : { data: [translatedDoubleFaced] });
+    const firstCard = (await requests[first]).card;
+    assert.equal(firstCard.zh_name, ordinaryMisses ? '' : translatedDoubleFaced.printed_name);
+    assert.deepEqual(firstCard, store.readCard(doubleFaced.name).card);
+    assert.equal(store.readCard(doubleFaced.name).zh.status, ordinaryMisses ? 'none' : 'found');
+    assert.equal(client.hasPendingCard(doubleFaced.name), true);
+    chinese[last].resolve(ordinaryMisses ? { data: [translatedDoubleFaced] } : new Response(null, { status: 503 }));
+    const lastCard = (await requests[last]).card;
+    const saved = store.readCard(doubleFaced.name);
+    assert.deepEqual(lastCard, saved.card);
+    assert.equal(saved.card.zh_name, translatedDoubleFaced.printed_name);
+    if (!ordinaryMisses) assert.deepEqual(firstCard, saved.card);
+    assert.equal(saved.zh.status, 'found');
+    assert.equal(client.hasPendingCard(doubleFaced.name), false);
+    assert.equal(client.pending.size, 0);
+    assert.equal(searchCount, 2);
+    assert.equal(calls.length, ordinaryMisses ? 6 : 4);
+  });
+}
+
+for (const status of ['found', 'none', 'unavailable']) {
+  test('同毫秒启动的旧请求晚到 ' + status + ' 时保留刷新写入的 found', { timeout: 4000 }, async t => {
+    const now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    const firstStarted = deferred(), secondStarted = deferred();
+    const firstNamed = deferred(), secondNamed = deferred();
+    const firstSearch = deferred(), late = deferred();
+    let zhsCalls = 0;
+    const { client, store, calls } = setup(t, url => {
+      if (url.pathname === '/cards/named') {
+        if (url.searchParams.get('exact') === 'Front') {
+          firstStarted.resolve();
+          return firstNamed.promise;
+        }
+        secondStarted.resolve();
+        return secondNamed.promise;
+      }
+      if (url.searchParams.get('q')?.endsWith('lang:zhs')) {
+        if (++zhsCalls > 1) return { data: [translatedDoubleFaced] };
+        firstSearch.resolve();
+        return late.promise;
+      }
+      return null;
+    }, undefined, { mtgchDisabled: false });
+
+    const older = client.getCardDetails('Front');
+    await firstStarted.promise;
+    const refresh = client.getCardDetails(doubleFaced.name, { refresh: true });
+    await secondStarted.promise;
+    firstNamed.resolve(doubleFaced);
+    await firstSearch.promise;
+    secondNamed.resolve(doubleFaced);
+    const newer = await refresh;
+    const saved = store.readCard(doubleFaced.name);
+    assert.equal(newer.zh_name, translatedDoubleFaced.printed_name);
+    assert.equal(saved.zh.status, 'found');
+    const olderPrint = { ...translatedDoubleFaced, printed_name: '旧译名' };
+    late.resolve(status === 'found' ? { data: [olderPrint] }
+      : status === 'unavailable' ? new Response(null, { status: 503 }) : null);
+    assert.deepEqual(await older, newer);
+    assert.deepEqual(store.readCard(doubleFaced.name), saved);
+    assert.equal(saved.zh.checkedAt, now);
+    assert.deepEqual(await client.getCardDetails('Front'), newer);
+    assert.equal(store.aliases[olderPrint.printed_name], undefined);
+    assert.deepEqual(calls.slice(4).map(({ url }) => url.pathname),
+      status === 'none' ? ['/api/v2/result', '/cards/search'] : []);
+  });
+}
+
+test('英文预热登记全名后，全名查询独立于身份尚未确定的正面名请求', { timeout: 4000 }, async t => {
+  const started = deferred(), named = deferred();
+  const other = { ...doubleFaced, name: 'Front // Other' };
+  const { client, store, calls } = setup(t, url => {
+    if (url.pathname === '/cards/named') {
+      assert.equal(url.searchParams.get('exact'), 'Front');
+      started.resolve();
+      return named.promise;
+    }
+    if (url.pathname === '/cards/collection') return { data: [doubleFaced] };
+    return { data: [translatedDoubleFaced] };
+  });
+  const front = client.getCardDetails('Front');
+  await started.promise;
+  await client.prefetchCollection([doubleFaced.name]);
+  assert.equal(store.fullNameByFront.get('front'), doubleFaced.name);
+  const full = client.getCardDetails(doubleFaced.name);
+  assert.notStrictEqual(front, full);
+  const result = await full;
+  assert.equal(result.en_name, doubleFaced.name);
+  assert.equal(result.zh_name, translatedDoubleFaced.printed_name);
+  named.resolve(other);
+  assert.equal((await front).en_name, other.name);
+  assert.deepEqual(store.readCard(doubleFaced.name).card, result);
+  assert.deepEqual(calls.map(c => c.url.pathname), ['/cards/named', '/cards/collection', '/cards/search', '/cards/search']);
+  assert.equal(client.pending.size, 0);
+});
+
+test('模糊匹配命中旧格式已确认中文，简中 503 时按规范名保留', async t => {
+  let offline = false;
+  const { client, store, calls } = setup(t, url => {
+    if (url.pathname === '/cards/named') return url.searchParams.has('fuzzy') || !offline ? base : null;
+    if (offline) return new Response(null, { status: 503 });
+    return { data: [translated] };
+  });
+  const card = await client.getCardDetails(base.name);
+  assert.equal(card.zh_name, translated.printed_name);
+  const { zh, ...legacy } = store.readCard(base.name);
+  store.writeCard({ ...legacy, zhChecked: true, zhCheckedVersion: 2 });
+  offline = true;
+  calls.length = 0;
+  const returned = await client.getCardDetails('Sol Ringg');
+  const saved = store.readCard(base.name);
+  assert.deepEqual(returned, card);
+  assert.deepEqual(returned, saved.card);
+  assert.equal(returned.zh_error, undefined);
+  assert.equal(saved.zh.status, zh.status);
+  assert.deepEqual(calls.map(({ url }) => [...url.searchParams.keys()][0]), ['exact', 'fuzzy', 'q']);
+});
+
+for (const [failingPath, elapsed] of [['/cards/named', 0], ['/cards/search', 0], ['/cards/search', 1]]) {
+  test('英文预热替换过期记录时，前台 ' + failingPath + ' 失败（预热晚 ' + elapsed + ' 毫秒）', { timeout: 4000 }, async t => {
+    let now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    const started = deferred(), pending = deferred();
+    const preheated = { ...base, oracle_text: 'English preheat' };
+    let offline = false;
+    const { client, store } = setup(t, url => {
+      if (url.pathname === '/cards/collection') return { data: [preheated] };
+      if (offline && url.pathname === failingPath) { started.resolve(); return pending.promise; }
+      if (url.pathname === '/cards/named') return base;
+      return { data: [translated] };
+    });
+    const original = await client.getCardDetails(base.name);
+    now += 31 * DAY;
+    offline = true;
+    const foreground = client.getCardDetails(base.name);
+    await started.promise;
+    now += elapsed;
+    await client.prefetchCollection([base.name]);
+    const english = store.readCard(base.name);
+    assert.equal(english.card.id, original.id);
+    assert.equal(english.card.faces[0].oracle_text, preheated.oracle_text);
+    assert.equal(english.card.has_zh_print, false);
+    pending.resolve(new Response(null, { status: 503 }));
+    const returned = await foreground;
+    assert.equal(original.zh_name, translated.printed_name);
+    if (failingPath === '/cards/named') {
+      assert.deepEqual(returned, original);
+      assert.deepEqual(store.readCard(base.name), english);
+    } else {
+      assert.deepEqual(returned, { ...original, zh_error: '中文印刷查询暂不可用' });
+      const saved = store.readCard(base.name);
+      assert.deepEqual(saved.card, returned);
+      assert.equal(saved.zh.retryAt, now + 600000);
+      assert.equal(store.imageSource(id, 0, 'zh'), translated.image_uris.normal);
+    }
+  });
+}
+
+test('英文预热可替换同印刷 ID 的过期退避记录', { timeout: 4000 }, async t => {
+  let now = Date.now(), offline = false;
+  t.mock.method(Date, 'now', () => now);
+  const collectionStarted = deferred(), collection = deferred();
+  const { client, store, calls } = setup(t, url => {
+    if (url.pathname === '/cards/named') return base;
+    if (url.pathname === '/cards/collection') {
+      collectionStarted.resolve();
+      return collection.promise;
+    }
+    return offline ? new Response(null, { status: 503 }) : { data: [translated] };
+  });
+  const confirmed = await client.getCardDetails(base.name);
+  const saved = store.readCard(base.name);
+  now += 31 * DAY;
+  offline = true;
+  calls.length = 0;
+  const prefetch = client.prefetchCollection([base.name]);
+  await collectionStarted.promise;
+  const fallback = { ...confirmed, zh_error: '中文印刷查询暂不可用' };
+  assert.deepEqual(await client.getCardDetails(base.name), fallback);
+  const retrying = store.readCard(base.name);
+  assert.deepEqual(retrying, { ...saved, card: fallback,
+    zh: { ...saved.zh, status: 'unavailable', checkedAt: null, retryAt: now + 600000 } });
+  collection.resolve({ data: [base] });
+  await prefetch;
+  const english = store.readCard(base.name);
+  assert.equal(english.card.id, confirmed.id);
+  assert.equal(english.card.has_zh_print, false);
+  assert.equal(english.zh.retryAt, undefined);
+  assert.deepEqual(calls.map(({ url }) => url.pathname), ['/cards/collection', '/cards/named', '/cards/search']);
+});
+
 test('手动刷新遇到临时故障时复用已确认的中文缓存', async t => {
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
   let offline = false;
   const { client, store } = setup(t, url => {
     if (url.pathname === '/cards/named') return base;
@@ -773,6 +1135,130 @@ test('手动刷新遇到临时故障时复用已确认的中文缓存', async t 
   offline = true;
   assert.deepEqual(await client.getCardDetails(base.name, { refresh: true }), fresh);
   assert.deepEqual(store.readCard(base.name), saved);
+});
+
+for (const status of ['found', 'none']) {
+  test('过期 ' + status + ' 遇持续故障，十分钟内只查一次中文', async t => {
+    let now = Date.now(), offline = false;
+    t.mock.method(Date, 'now', () => now);
+    const { client, store, calls } = setup(t, url => {
+      if (url.pathname === '/cards/named') return base;
+      if (offline) return new Response(null, { status: 503 });
+      return status === 'found' ? { data: [translated] } : null;
+    }, undefined, { mtgchDisabled: false });
+    const confirmed = await client.getCardDetails(base.name);
+    const saved = store.readCard(base.name);
+    assert.equal(saved.zh.status, status);
+    now += 31 * DAY;
+    offline = true;
+    calls.length = 0;
+    const fallback = { ...confirmed, zh_error: '中文印刷查询暂不可用' };
+    assert.deepEqual(await client.getCardDetails(base.name), fallback);
+    const retrying = store.readCard(base.name);
+    assert.deepEqual(retrying, { ...saved, card: fallback,
+      zh: { ...saved.zh, status: 'unavailable', checkedAt: null, retryAt: now + 600000 } });
+    assert.equal(client.needsChinese({ ...retrying, savedAt: now }), false);
+    now += 599999;
+    assert.deepEqual(await client.getCardDetails(base.name), fallback);
+    assert.deepEqual(calls.map(({ url }) => url.pathname), ['/cards/named', '/cards/search']);
+    now++;
+    assert.deepEqual(await client.getCardDetails(base.name), fallback);
+    assert.equal(calls.filter(({ url }) => url.pathname === '/cards/search').length, 2);
+  });
+}
+
+test('新鲜 none 强刷得到 retry:true 时保留旧记录并且无 zh_error', async t => {
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { client, store } = setup(t, url => url.pathname === '/cards/named' ? base : null,
+    undefined, { mtgchDisabled: false });
+  await client.getCardDetails(base.name);
+  const confirmed = store.readCard(base.name);
+  assert.equal(confirmed.zh.status, 'none');
+  t.mock.method(client, 'lookupChinese', async () => ({ zh: null, source: '', retry: true }));
+  const returned = await client.getCardDetails(base.name, { refresh: true });
+  assert.equal(returned.zh_error, undefined);
+  assert.deepEqual(returned, confirmed.card);
+  assert.deepEqual(store.readCard(base.name), confirmed);
+});
+
+test('仅有英文预热缓存时，强刷 named 503 只在响应附加 zh_error', async t => {
+  const { client, store, calls } = setup(t, url => url.pathname === '/cards/collection'
+    ? { data: [base] } : new Response(null, { status: 503 }));
+  await client.prefetchCollection([base.name]);
+  const english = store.readCard(base.name);
+  const write = t.mock.method(store, 'writeCard');
+  const call = routes({ store, scryfall: client, vault: { dictionary: [], lookupCard: async () => ({}) } });
+  const result = await call('card', { name: base.name, refresh: '1' });
+  assert.deepEqual(result.card, { ...english.card, zh_error: '中文印刷查询暂不可用' });
+  assert.deepEqual(store.readCard(base.name), english);
+  assert.equal(write.mock.callCount(), 1);
+  assert.deepEqual(write.mock.calls[0].arguments, [english]);
+  assert.deepEqual(calls.map(({ url }) => url.pathname), ['/cards/collection', '/cards/named']);
+});
+
+test('卡面缓存是空对象时，手动刷新请求上游并修复磁盘', async t => {
+  const { dir, client, store, calls } = setup(t, url => url.pathname === '/cards/named' ? base : { data: [translated] });
+  seedEnglish(store, [base.name]);
+  const cardsDir = join(dir, 'cards');
+  const [file] = readdirSync(cardsDir);
+  const path = join(cardsDir, file);
+  writeFileSync(path, '{}');
+
+  const call = routes({ store, scryfall: client, vault: { dictionary: [], lookupCard: async () => ({}) } });
+  const result = await call('card', { name: base.name, refresh: '1' });
+  assert.deepEqual(calls.map(({ url }) => url.pathname), ['/cards/named', '/cards/search']);
+  assert.equal(result.error, undefined);
+  assert.equal(result.card.zh_name, translated.printed_name);
+  const repaired = JSON.parse(readFileSync(path, 'utf8'));
+  assert.deepEqual(repaired.card, result.card);
+  assert.equal(repaired.zh.status, 'found');
+});
+
+test('旧英文缓存过期遇 named 503 时附加 zh_error，已检查的退避记录强刷时原样返回', async t => {
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { client, store, calls } = setup(t, () => new Response(null, { status: 503 }));
+  const [{ zh, ...entry }] = seedEnglish(store, [base.name]);
+  const legacy = { ...entry, savedAt: now - 31 * DAY, zhChecked: false };
+  store.writeCard(legacy);
+  assert.deepEqual(await client.getCardDetails(base.name), { ...legacy.card, zh_error: '中文印刷查询暂不可用' });
+  assert.deepEqual(store.readCard(base.name).card, legacy.card);
+
+  store.writeCard({ ...entry, zhChecked: true, zhRetryAt: now + 600000 });
+  const checked = store.readCard(base.name);
+  const write = t.mock.method(store, 'writeCard');
+  assert.deepEqual(await client.getCardDetails(base.name, { refresh: true }), checked.card);
+  assert.deepEqual(store.readCard(base.name), checked);
+  assert.equal(write.mock.callCount(), 0);
+  assert.deepEqual(calls.map(({ url }) => url.pathname), ['/cards/named', '/cards/named']);
+});
+
+test('/api/card 写缓存遇 ENOSPC 时返回旧牌面', async t => {
+  let en = base, zh = translated;
+  const { client, store } = setup(t, url => url.pathname === '/cards/named' ? en : { data: [zh] });
+  await client.getCardDetails(base.name);
+  const saved = store.readCard(base.name);
+  en = { ...base, id: '00000000-1234-5678-abcd-000000000002' };
+  zh = { ...zh, printed_name: '新中文名' };
+  const write = t.mock.method(store, 'writeCard', () => {
+    throw Object.assign(new Error('No space left on device'), { code: 'ENOSPC' });
+  });
+  const api = createApi({ store, scryfall: client, vault: { dictionary: [], lookupCard: async () => ({}) } });
+  const http = await startHttp({ projectId: 'ca4d', api, token: 'fixture' });
+  t.after(() => http.server.close());
+  const query = new URLSearchParams({ name: base.name, refresh: '1' });
+  const response = await fetch(http.baseUrl + '/api/card?' + query, { headers: { 'X-Viewer-Token': 'fixture' } });
+  assert.equal(response.status, 200);
+  const result = await response.json();
+  assert.equal(write.mock.callCount(), 1);
+  assert.equal(write.mock.calls[0].arguments[0].card.id, en.id);
+  assert.equal(write.mock.calls[0].arguments[0].card.zh_name, zh.printed_name);
+  assert.deepEqual(result.card, saved.card);
+  assert.equal(result.error, undefined);
+  assert.deepEqual(store.readCard(base.name), saved);
+  assert.equal(store.imageSource(saved.card.id, 0, 'zh'), translated.image_uris.normal);
+  assert.equal(store.imageSource(en.id, 0, 'zh'), null);
 });
 
 for (const failure of ['network', 'timeout', '503', '429', 'disabled', 'zhs', 'zht', 'zht-hit']) {
@@ -792,20 +1278,20 @@ for (const failure of ['network', 'timeout', '503', '429', 'disabled', 'zhs', 'z
     const start = Date.now();
     const card = await client.getCardDetails(base.name);
     const record = store.readCard(base.name);
-    assertRetry(record, 'zhCheckedVersion', start);
-    assert.equal(record.zhChecked, failure !== 'zhs');
-    if (failure === 'zhs') assert.ok(card.zh_error);
+    assertRetry(record, start);
+    assert.equal(card.zh_error, failure === 'zhs' ? '中文印刷查询暂不可用' : undefined);
+    assert.deepEqual(card, record.card);
     if (failure === 'disabled' || failure === 'zhs') assert.ok(calls.every(c => c.url.hostname !== 'mtgch.com'));
     const count = calls.length;
-    await client.getCardDetails(base.name);
+    assert.deepEqual(await client.getCardDetails(base.name), card);
     assert.equal(calls.length, count);
-    store.writeCard({ ...record, zhRetryAt: start - 1 });
+    store.writeCard({ ...record, zh: { ...record.zh, retryAt: start - 1 } });
     client.mtgchDisabled = false;
     client.mtgchCooldownUntil = 0;
     client.fetchImpl = async () => Response.json({ data: [translated] });
     await client.getCardDetails(base.name);
-    assert.equal(store.readCard(base.name).zhCheckedVersion, 2);
-    assert.equal(store.readCard(base.name).zhRetryAt, undefined);
+    assert.equal(store.readCard(base.name).zh.status, 'found');
+    assert.equal(store.readCard(base.name).zh.retryAt, undefined);
   });
 }
 
@@ -855,22 +1341,89 @@ test('指定印刷冷缓存由英文升级到简中 WebP，校验 set 与编号'
     const result = await client.getPrintingImage('tst', '7', 'zhs', 0, { expectedName: base.name });
     const hit = !Object.keys(patch).length;
     assert.deepEqual(result, { bytes: hit ? webp : jpeg, resolvedLang: hit ? 'zhs' : 'en', fallback: !hit });
-    assert.equal(store.readPrinting(key).zhPrintingVersion, 2);
+    assert.equal(store.readPrinting(key).retryAt, null);
     assert.deepEqual(store.readImage(file), result.bytes);
     if (hit) assert.equal(calls.at(-1).url.href, sourceImage);
     const url = calls[1].url;
     assert.equal(url.pathname, '/api/v2/card');
     assert.deepEqual(Object.fromEntries(url.searchParams), { set: 'tst', collector_number: '7' });
-    // Even if the source URL stays the same, changing language or version invalidates the bytes.
     const record = store.readPrinting(key);
-    for (const change of [{ zhPrintingVersion: 1 }, { resolved_lang: 'zht' }]) {
+    // Retry and status alone do not invalidate the image. Version and language changes do.
+    for (const [change, cached] of [
+      [{ retryAt: Date.now() + 600000 }, jpeg],
+      [{ status: 'unavailable' }, jpeg],
+      [{ imageVersion: 1 }, null],
+      [{ resolved_lang: 'zht' }, null],
+    ]) {
       store.writeImage(file, jpeg);
       store.writePrinting(key, { ...store.readPrinting(key), ...change });
-      assert.equal(store.readImage(file), null);
+      assert.deepEqual(store.readImage(file), cached);
     }
     assert.equal(record.resolved_lang, result.resolvedLang);
   }
 });
+
+test('旧印刷状态在读取时折算，只有符合主干条件的记录重查', async t => {
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  for (const [lang, fields, mtgchDisabled, retryAt, shouldFetch] of [
+    ['zhs', { zhPrintingVersion: 2 }, false, null, false],
+    ['zhs', { zhPrintingVersion: 1 }, false, 0, true],
+    ['zhs', {}, false, 0, true],
+    ['zhs', { zhPrintingVersion: 1 }, true, null, false],
+    ['zhs', { zhPrintingVersion: 1, resolved_lang: 'zhs' }, false, null, false],
+    ['en', { zhPrintingVersion: 1 }, false, null, false],
+    ['zhs', { zhPrintingVersion: 1, zhRetryAt: now + 1 }, false, now + 1, false],
+    ['zhs', { zhPrintingVersion: 2, zhRetryAt: now }, true, now, true],
+    ['zhs', { zhPrintingVersion: 1, status: 'not_found' }, false, null, false],
+  ]) {
+    const { client, store, dir, calls } = setup(t, url => url.hostname === 'cards.scryfall.io' ?
+      new Response(jpeg) : { ...base, lang: 'en' }, undefined, { mtgchDisabled });
+    const key = printingKey('tst', '7', lang);
+    const legacy = { savedAt: now, status: 'ok', resolved_lang: 'en', lang, en_name: base.name,
+      images: [uris('sol').normal], ...fields };
+    store.writePrinting(key, legacy);
+    store.writeImage('print_' + key + '_0.jpg', jpeg);
+    const migrated = store.readPrinting(key, { lang, mtgchDisabled });
+    assert.equal(migrated.retryAt, retryAt);
+    assert.equal(migrated.status, legacy.status);
+    assert.ok(!['zhPrintingVersion', 'zhRetryAt'].some(field => Object.hasOwn(migrated, field)));
+    assert.deepEqual(JSON.parse(readFileSync(join(dir, 'printings', key + '.json'), 'utf8')), legacy);
+    const result = await client.getPrintingImage('tst', '7', lang);
+    assert.deepEqual(result?.bytes ?? null, legacy.status === 'ok' ? jpeg : null);
+    assert.equal(calls.some(c => c.url.pathname === '/cards/tst/7/' + lang), shouldFetch);
+    assert.equal(store.readPrinting(key, { lang, mtgchDisabled }).retryAt, shouldFetch ? null : retryAt);
+  }
+});
+
+for (const unavailable of [true, false]) {
+  test('到期的无版本简中印刷图' + (unavailable ? '遇 429 保留已有图' : '查新成功后替换同 URL 的图'), async t => {
+    const now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    const current = { ...base, lang: 'zhs' };
+    const oldBytes = Buffer.from('ffd8ff01', 'hex'), newBytes = Buffer.from('ffd8ff02', 'hex');
+    const { client, store, calls } = setup(t, url => {
+      if (url.pathname === '/cards/tst/7/zhs') {
+        return unavailable ? new Response(null, { status: 429 }) : current;
+      }
+      assert.equal(url.href, current.image_uris.normal);
+      return unavailable ? new Response(null, { status: 503 }) : new Response(newBytes);
+    });
+    const key = printingKey('tst', '7', 'zhs');
+    const file = 'print_' + key + '_0.jpg';
+    store.writePrinting(key, { savedAt: now - 31 * DAY, status: 'ok', lang: 'zhs',
+      resolved_lang: 'zhs', en_name: base.name, images: [current.image_uris.normal] });
+    store.writeImage(file, oldBytes);
+
+    const result = await client.getPrintingImage('tst', '7', 'zhs', 0, { expectedName: base.name });
+    const expected = unavailable ? oldBytes : newBytes;
+    assert.deepEqual(result, { bytes: expected, resolvedLang: 'zhs', fallback: false });
+    assert.deepEqual(store.readImage(file), expected);
+    assert.equal(store.readPrinting(key).retryAt, unavailable ? now + 600000 : null);
+    assert.deepEqual(calls.map(c => c.url.pathname), unavailable
+      ? ['/cards/tst/7/zhs'] : ['/cards/tst/7/zhs', '/normal/sol.jpg']);
+  });
+}
 
 test('指定简中版本的临时错误保留英文图并退避，默认印刷故障也可重试', async t => {
   for (const stage of ['scryfall', 'mtgch', 'default', 'disabled']) {
@@ -886,7 +1439,7 @@ test('指定简中版本的临时错误保留英文图并退避，默认印刷�
     const result = await load();
     if (['default', 'scryfall'].includes(stage)) assert.equal(result, null);
     else assert.equal(result.fallback, true);
-    assertRetry(store.readPrinting(printingKey('tst', '7', 'zhs')), 'zhPrintingVersion', start);
+    assertRetry(store.readPrinting(printingKey('tst', '7', 'zhs')), start);
     if (['scryfall', 'disabled'].includes(stage)) assert.ok(calls.every(c => c.url.hostname !== 'mtgch.com'));
     const count = calls.length;
     await load();
@@ -1048,10 +1601,9 @@ for (const path of ['单卡', '指定印刷']) {
     const card = path === '单卡';
     const load = () => card ? client.getCardDetails(base.name) : client.getPrintingImage('tst', '7', 'zhs');
     const record = () => card ? store.readCard(base.name) : store.readPrinting(printingKey('tst', '7', 'zhs'));
-    const version = card ? 'zhCheckedVersion' : 'zhPrintingVersion';
-    await load();
-    assertRetry(record(), version, now);
-    const retryAt = record().zhRetryAt;
+      await load();
+    assertRetry(record(), now);
+    const retryAt = (record().zh ?? record()).retryAt;
     const before = calls.length;
     recovered = true;
     now = retryAt - 1;
@@ -1067,8 +1619,10 @@ for (const path of ['单卡', '指定印刷']) {
       assert.deepEqual(result, { bytes: jpeg, resolvedLang: 'zhs', fallback: false });
       assert.equal(calls[before].url.pathname, '/cards/tst/7/zhs');
     }
-    assert.equal(record()[version], 2);
-    assert.equal(record().zhRetryAt, undefined);
+    if (card) {
+      assert.equal(record().zh.status, 'found');
+      assert.equal(record().zh.retryAt, undefined);
+    } else assert.equal(record().retryAt, null);
     assert.ok(calls.every(c => c.url.hostname !== 'mtgch.com'));
   });
 }
@@ -1085,7 +1639,7 @@ test('错误 expectedName 后正确牌名命中同一份 mtgch 印刷元数据',
   const cached = store.readPrinting(printingKey('tst', '7', 'zhs'));
   assert.equal(cached.en_name, base.name);
   assert.equal(cached.resolved_lang, 'zhs');
-  assert.equal(cached.zhPrintingVersion, 2);
+  assert.equal(cached.retryAt, null);
   assert.deepEqual(calls.map(c => c.url.pathname), ['/cards/tst/7/zhs', '/api/v2/card']);
   const cold = new ScryfallClient(new CacheStore(dir), { fetchImpl: client.fetchImpl });
   assert.deepEqual(await load(cold, base.name), { bytes: webp, resolvedLang: 'zhs', fallback: false });
@@ -1099,9 +1653,7 @@ test('空的 mtgch 结果列表确认未命中', async t => {
   });
   assert.equal((await client.getCardDetails(base.name)).has_zh_print, false);
   const record = store.readCard(base.name);
-  assert.equal(record.zhChecked, true);
-  assert.equal(record.zhCheckedVersion, 2);
-  assert.equal(record.zhRetryAt, undefined);
+  assert.deepEqual(record.zh, { status: 'none', source: '', checkedAt: record.zh.checkedAt });
 });
 
 for (const endpoint of ['result', 'card']) {
@@ -1129,10 +1681,10 @@ for (const endpoint of ['result', 'card']) {
       const start = Date.now();
       if (endpoint === 'result') {
         assert.equal((await client.getCardDetails(base.name)).has_zh_print, false);
-        assertRetry(store.readCard(base.name), 'zhCheckedVersion', start);
+        assertRetry(store.readCard(base.name), start);
       } else {
         assert.equal(await client.getPrintingImage('tst', '7', 'zhs'), null);
-        assertRetry(store.readPrinting(printingKey('tst', '7', 'zhs')), 'zhPrintingVersion', start);
+        assertRetry(store.readPrinting(printingKey('tst', '7', 'zhs')), start);
       }
       assert.ok(calls.some(c => c.url.pathname === '/api/v2/' + endpoint));
     }
@@ -1148,7 +1700,7 @@ for (const kind of ['单卡', '指定印刷']) {
     const key = printingKey('tst', '7', 'zhs');
     if (card) store.writeCard({ card: { id, en_name: base.name }, images: { en: [source] } });
     else store.writePrinting(key, { savedAt: Date.now(), status: 'ok', resolved_lang: 'zhs',
-      en_name: base.name, zhPrintingVersion: 2, images: [source] });
+      en_name: base.name, retryAt: null, images: [source] });
     const file = card ? id + '_0_en.jpg' : 'print_' + key + '_0.jpg';
     store.writeImage(file, Buffer.from('<html>bad gateway</html>'));
     const load = () => card ? client.getCardImage(id, 0, 'en') : client.getPrintingImage('tst', '7', 'zhs');
@@ -1248,7 +1800,7 @@ test('getCardDetails() 在 Scryfall 全部空壳时实际回落 mtgch', async t 
   assert.equal(card.has_zh_print, true);
   assert.equal(card.zh_source, 'mtgch');
   assert.equal(card.zh_name, '阳光戒');
-  assert.equal(store.readCard(base.name).zhCheckedVersion, 2);
+  assert.equal(store.readCard(base.name).zh.status, 'found');
 });
 
 test('存量空壳中毒缓存（v1.3/v1.4）会在下次读取时自动自愈', async t => {
@@ -1285,6 +1837,30 @@ test('存量空壳中毒缓存（v1.3/v1.4）会在下次读取时自动自愈',
   }
 });
 
+test('旧空壳印次自愈遇简中 503 时保留旧图并返回 zh_error', async t => {
+  const now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { client, store, calls } = setup(t, () => new Response(null, { status: 503 }));
+  const oldImage = '/api/image?id=' + id + '&face=0&lang=zh';
+  const poisoned = {
+    savedAt: now, zhChecked: true, zhCheckedVersion: 2,
+    images: { en: [uris('sol').normal], zh: [uris('pl24').normal] },
+    card: { id, oracle_id: base.oracle_id, en_name: base.name, zh_name: '', has_zh_print: true,
+      zh_print_set: 'pl24', zh_source: 'scryfall', faces: [{ name: base.name, image_url_zh: oldImage }] },
+  };
+  store.writeCard(poisoned);
+  const card = await client.getCardDetails(base.name);
+  assert.deepEqual(card, { ...poisoned.card, zh_error: '中文印刷查询暂不可用' });
+  const saved = store.readCard(base.name);
+  assertRetry(saved, now);
+  assert.deepEqual(saved.card, card);
+  assert.deepEqual(saved.images, poisoned.images);
+  assert.equal(store.imageSource(id, 0, 'zh'), poisoned.images.zh[0]);
+  assert.equal((await client.getCardDetails(base.name)).faces[0].image_url_zh, oldImage);
+  assert.deepEqual(calls.map(({ url }) => url.pathname), ['/cards/search']);
+  assert.match(calls[0].url.searchParams.get('q'), /lang:zhs$/);
+});
+
 test('空壳中毒缓存自愈遇到 mtgch 临时故障时写入十分钟退避', async t => {
   let now = Date.now();
   t.mock.method(Date, 'now', () => now);
@@ -1308,7 +1884,7 @@ test('空壳中毒缓存自愈遇到 mtgch 临时故障时写入十分钟退避'
   const card = await client.getCardDetails(base.name);
   assert.equal(card.has_zh_print, false);
   const saved = store.readCard(base.name);
-  assertRetry(saved, 'zhCheckedVersion', now);
+  assertRetry(saved, now);
   const count = calls.length;
   await client.getCardDetails(base.name);
   assert.equal(calls.length, count);
@@ -1317,7 +1893,9 @@ test('空壳中毒缓存自愈遇到 mtgch 临时故障时写入十分钟退避'
 function seedEnglish(store, names) {
   return names.map((en_name, i) => {
     const oid = '00000000-abcd-1234-5678-' + String(i + 1).padStart(12, '0');
-    const record = { savedAt: Date.now(), zhChecked: false, images: { en: [], zh: [] },
+    const savedAt = Date.now();
+    const record = { savedAt, zh: { status: 'unavailable', source: '', checkedAt: null },
+      images: { en: [], zh: [] },
       card: { id: oid, oracle_id: oid, en_name, faces: [{ name: en_name }] } };
     store.writeCard(record);
     return record;
@@ -1361,7 +1939,7 @@ test('批量简中命中立即写盘，空壳优先核查印次，预算外无�
   assert.equal(store.readCard('Traditional').card.zh_name, '繁體名');
   assert.equal(calls.filter(c => c.url.searchParams.get('unique') === 'cards').length, 1);
   assert.equal(client.batchZhsCache.size, 0);
-  assert.equal(store.readCard('Reversible').zhChecked, false);
+  assert.equal(client.needsChinese(store.readCard('Reversible')), true);
 });
 
 test('简中批查还有下一页时，未出现的 Oracle ID 仍按印次查简中', async t => {
@@ -1428,8 +2006,8 @@ test('中文预热作业串行，按正面和全名去重，作业异常后可�
   client.chineseInFlight.add(r.card.id);
   assert.deepEqual((await client.prefetchChinese(['Front'])).yielded, new Set(['front']));
   client.chineseInFlight.clear();
-  for (const name of ['front','front // back']) for (const refresh of ['true','false']) {
-    client.pending.set(name + ':' + refresh, Promise.resolve());
+  for (const refresh of [true, false]) {
+    client.pending.set('front:' + refresh, Promise.resolve());
     assert.deepEqual((await client.prefetchChinese(['Front // Back'])).yielded, new Set(['front // back']));
     client.pending.clear();
   }
@@ -1445,7 +2023,7 @@ test('中文预热作业串行，按正面和全名去重，作业异常后可�
   assert.equal(client.chineseInFlight.size, 0);
 });
 
-for (const stage of [1,2]) test('阶段 ' + stage + ' 在请求前取序号，旧响应无法覆盖并发强刷', async t => {
+for (const stage of [1,2]) test('阶段 ' + stage + ' 的旧响应无法覆盖已完成的前台强刷', async t => {
   const background = deferred(), started = deferred();
   const { client, store } = setup(t, url => {
     if (url.pathname === '/cards/named') return { ...base, id:r.card.id, oracle_id:r.card.id, name:r.card.en_name };
@@ -1460,19 +2038,105 @@ for (const stage of [1,2]) test('阶段 ' + stage + ' 在请求前取序号，�
   const [r] = seedEnglish(store, ['Front // Back']);
   const job = client.prefetchChinese(['Front']);
   await started.promise;
-  const seq = client.cardOpSeq;
-  assert.ok(seq > 0);
   const foreground = await client.getCardDetails('Front', { refresh:true });
   assert.equal(foreground.zh_name, '前台强刷');
-  assert.ok(client.cardCommittedSeq.get('front // back') > seq);
+  const saved = store.readCard('Front // Back');
   if (stage === 1) background.resolve({ data:[{ ...translated, lang:'zhs', oracle_id:r.card.id }] });
   else background.resolve({ items:[{ ...mtgchItem, oracle_id:r.card.id }] });
-  await job;
-  assert.equal(store.readCard('Front // Back').card.zh_name, '前台强刷');
+  assert.deepEqual((await job).yielded, new Set(['front']));
+  assert.deepEqual(store.readCard('Front // Back'), saved);
   assert.ok(!store.aliases[translated.printed_name]);
 });
 
-for (const guard of ['savedAt','pending','sequence','needsChinese']) test('同牌晚到写回单独受 ' + guard + ' 保护', async t => {
+test('从正面名启动的前台刷新仍在途时，后台全名命中也放弃写回', async t => {
+  const batch = deferred(), batchStarted = deferred(), named = deferred(), namedStarted = deferred();
+  const { client, store } = setup(t, url => {
+    if (url.searchParams.get('unique') === 'cards') { batchStarted.resolve(); return batch.promise; }
+    if (url.pathname === '/cards/named') { namedStarted.resolve(); return named.promise; }
+    return { data: [{ ...translated, printed_name: '前台结果' }] };
+  });
+  const [original] = seedEnglish(store, ['Front // Back']);
+  const prefetch = client.prefetchChinese([original.card.en_name]);
+  await batchStarted.promise;
+  const refresh = client.getCardDetails('Front', { refresh: true });
+  await namedStarted.promise;
+  assert.equal(client.hasPendingCard('Front'), true);
+  batch.resolve({ data: [{ ...translated, lang: 'zhs', oracle_id: original.card.id }] });
+  assert.deepEqual((await prefetch).yielded, new Set(['front // back']));
+  assert.deepEqual(store.readCard(original.card.en_name), original);
+  assert.equal(store.aliases[translated.printed_name], undefined);
+  named.resolve({ ...base, name: original.card.en_name, id: original.card.id, oracle_id: original.card.oracle_id });
+  assert.equal((await refresh).zh_name, '前台结果');
+  assert.equal(store.readCard(original.card.en_name).card.zh_name, '前台结果');
+});
+
+test('空缓存正面名在途时，英文预热登记全名后中文预热让出写入', { timeout: 4000 }, async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const started = deferred(), pending = deferred();
+  const { client, store, calls } = setup(t, url => {
+    if (url.pathname === '/cards/named') return doubleFaced;
+    if (url.pathname === '/cards/collection') return { data: [doubleFaced] };
+    if (url.searchParams.get('unique') === 'cards') {
+      return { data: [{ ...translatedDoubleFaced, lang: 'zhs', oracle_id: doubleFaced.oracle_id }] };
+    }
+    started.resolve();
+    return pending.promise;
+  });
+  const foreground = client.getCardDetails('Front');
+  await started.promise;
+  assert.equal(store.readCard(doubleFaced.name), null);
+  now += 5;
+  await client.prefetchCollection([doubleFaced.name]);
+  assert.equal(store.fullNameByFront.get('front'), doubleFaced.name);
+  const english = store.readCard(doubleFaced.name);
+  const summary = await client.prefetchChinese([doubleFaced.name]);
+  assert.deepEqual(summary.yielded, new Set(['front // back']));
+  assert.equal(summary.attempted.size, 0);
+  assert.deepEqual(store.readCard(doubleFaced.name), english);
+  assert.equal(calls.some(({ url }) => url.searchParams.get('unique') === 'cards'), false);
+  pending.resolve({ data: [translatedDoubleFaced] });
+  const card = await foreground;
+  assert.equal(card.zh_name, translatedDoubleFaced.printed_name);
+  assert.deepEqual(card, store.readCard(doubleFaced.name).card);
+  assert.equal(client.hasPendingCard(doubleFaced.name), false);
+});
+
+for (const refresh of [false, true]) {
+  test('正面名 ' + (refresh ? '强刷' : '普通请求') + ' 暂停在 named 时，建索引后全名识别在途', { timeout: 4000 }, async t => {
+    const now = Date.now();
+    t.mock.method(Date, 'now', () => now);
+    const namedStarted = deferred(), named = deferred();
+    const { client, store, calls } = setup(t, url => {
+      if (url.pathname === '/cards/collection') return { data: [doubleFaced] };
+      if (url.pathname === '/cards/named' && url.searchParams.get('exact') === 'Front') {
+        namedStarted.resolve();
+        return named.promise;
+      }
+      if (url.pathname === '/cards/named') return doubleFaced;
+      return { data: [{ ...translatedDoubleFaced, lang: 'zhs', oracle_id: doubleFaced.oracle_id }] };
+    }, undefined, { scryfallIntervalMs: 0, scryfallSlowIntervalMs: 0 });
+    const foreground = client.getCardDetails('Front', { refresh });
+    await namedStarted.promise;
+    await client.prefetchCollection([doubleFaced.name]);
+    assert.equal(store.fullNameByFront.get('front'), doubleFaced.name);
+    assert.equal(client.hasPendingCard(doubleFaced.name), true);
+    const english = store.readCard(doubleFaced.name);
+    const summary = await client.prefetchChinese([doubleFaced.name]);
+    assert.deepEqual(summary.yielded, new Set(['front // back']));
+    assert.equal(summary.attempted.size, 0);
+    assert.deepEqual(store.readCard(doubleFaced.name), english);
+
+    named.resolve(doubleFaced);
+    const result = await foreground;
+    assert.equal(result.zh_name, translatedDoubleFaced.printed_name);
+    assert.deepEqual(result, store.readCard(doubleFaced.name).card);
+    assert.deepEqual(calls.map(({ url }) => url.pathname), ['/cards/named', '/cards/collection', '/cards/search']);
+    assert.equal(client.hasPendingCard(doubleFaced.name), false);
+  });
+}
+
+for (const guard of ['savedAt','pending','needsChinese']) test('同牌晚到写回单独受 ' + guard + ' 保护', async t => {
   const gate = deferred(), started = deferred();
   const { client, store } = setup(t, () => { started.resolve(); return gate.promise; });
   const [record] = seedEnglish(store, ['Front // Back']);
@@ -1480,9 +2144,8 @@ for (const guard of ['savedAt','pending','sequence','needsChinese']) test('同�
   await started.promise;
   if (guard === 'pending') client.pending.set('front:true', Promise.resolve());
   if (guard === 'savedAt') store.writeCard({ ...record, savedAt: record.savedAt + 1 });
-  if (guard === 'sequence') client.commitCard(record, ++client.cardOpSeq);
   if (guard === 'needsChinese') {
-    store.writeCard({ ...record, zhChecked:true, zhCheckedVersion:2 });
+    store.writeCard({ ...record, zh: { status: 'none', source: '', checkedAt: record.savedAt } });
     assert.equal(client.needsChinese(store.readCard(record.card.en_name)),false);
   }
   const before = store.readCard(record.card.en_name);
@@ -1503,7 +2166,7 @@ for (const stage of [1,2]) test('阶段 ' + stage + ' 遇 429 立即停止，并
   const count = calls.length;
   assert.deepEqual((await client.prefetchChinese(names)).rateLimited, keys);
   assert.equal(calls.length, count);
-  assert.equal(store.readCard('First').zhRetryAt, undefined);
+  assert.equal(client.needsChinese(store.readCard('First')), true);
   assert.equal(client.chineseInFlight.size, 0);
 });
 
@@ -1526,7 +2189,7 @@ test('mtgch 实际返回 429 时后台停止回退并礼让全部未解决牌，
   assert.equal((await client.getCardDetails('First')).zh_name,'繁體名');
   assert.deepEqual(calls.slice(2).map(({url}) => url.pathname),['/cards/search','/api/v2/result','/cards/search']);
   assert.match(calls.at(-1).url.searchParams.get('q'),/lang:zht$/);
-  assertRetry(store.readCard('First'),'zhCheckedVersion',start);
+  assertRetry(store.readCard('First'), start);
 });
 
 test('阶段 2 逐印次简中查询期间前台触发 mtgch 429，后台礼让全部未解决牌', async t => {
@@ -1599,7 +2262,7 @@ for (const stage of [1,2]) test('阶段 ' + stage + ' 非 429 故障按牌名报
   const [r] = seedEnglish(store, ['First']);
   const failed = await client.prefetchChinese(['First']);
   assert.deepEqual(failed.failed, new Set(['first']));
-  assert.equal(store.readCard('First').zhRetryAt, undefined);
+  assert.equal(client.needsChinese(store.readCard('First')), true);
   fail = false;
   assert.deepEqual((await client.prefetchChinese(['First'])).resolved, new Set(['first']));
 });

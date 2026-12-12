@@ -30,12 +30,45 @@ function readJson(path) {
 
 export const cacheDirectory = () => process.env.WORKBUDDY_MTG_CACHE_DIR || join(homedir(), '.local/share/workbuddy-mtg-card-viewer-cache');
 
+function cardWithChineseState(record, mtgchDisabled) {
+  if (!record || typeof record !== 'object') return null;
+  const { card } = record;
+  if (!card || typeof card !== 'object' || Array.isArray(card)) return null;
+  if (record.zh) return record;
+  const { zhChecked, zhCheckedVersion, zhRetryAt, ...entry } = record;
+  const { has_zh_print, zh_source } = card;
+  const legacyCheck = (zhCheckedVersion || 1) < 2;
+  const confirmed = zhChecked && !zhRetryAt && !legacyCheck;
+  // A completed legacy lookup can supply a fallback even if it needs another check.
+  const zh = { status: confirmed ? (has_zh_print ? 'found' : 'none') : 'unavailable',
+    source: zh_source || '', checkedAt: zhChecked ? entry.savedAt : null };
+  if (zhRetryAt != null) zh.retryAt = zhRetryAt;
+  else if (zhChecked && legacyCheck && !has_zh_print && !mtgchDisabled) zh.retryAt = 0;
+  return { ...entry, zh };
+}
+
+function printingWithRetry(record, lang, mtgchDisabled) {
+  if (!record) return record;
+  if (Object.hasOwn(record, 'retryAt')) {
+    if (Object.hasOwn(record, 'imageVersion')) return record;
+    // Records written before the image version was stored use the lookup outcome.
+    const imageVersion = (lang ?? record.lang) === 'zhs' && record.retryAt === null ? 2 : 1;
+    return { ...record, imageVersion };
+  }
+  const { zhPrintingVersion, zhRetryAt, ...entry } = record;
+  const imageVersion = zhPrintingVersion || 1;
+  // Legacy zhs records with an unresolved language must try mtgch once.
+  const unchecked = (lang ?? entry.lang) === 'zhs' && entry.status === 'ok' && entry.resolved_lang !== 'zhs'
+    && imageVersion < 2 && !mtgchDisabled;
+  return { ...entry, retryAt: zhRetryAt ?? (unchecked ? 0 : null), imageVersion };
+}
+
 // Exact English names take precedence. A front face can identify just one full name.
-export function readCachedCard(store, name) {
-  const exact = store.readCard(name);
+export function readCachedCard(store, name, options) {
+  const exact = store.readCard(name, options);
   if (exact || name.includes(' // ')) return exact;
   const full = store.fullNameByFront?.get(name.toLowerCase());
-  return full ? store.readCard(full) : null;
+  return full ? store.readCard(full, options) : null;
 }
 
 export class CacheStore {
@@ -133,10 +166,10 @@ export class CacheStore {
     this.scanned = true;
   }
 
-  readCard(name) {
+  readCard(name, { mtgchDisabled = process.env.MTG_MTGCH_DISABLED === '1' } = {}) {
     const record = readJson(join(this.dir, 'cards', digest(name) + '.json'));
     this.register(record);
-    return record;
+    return cardWithChineseState(record, mtgchDisabled);
   }
 
   writeCard(record) {
@@ -162,20 +195,21 @@ export class CacheStore {
     return this.imageUrlById.get(id)?.[lang]?.[face] || null;
   }
 
-  readPrinting(key) {
+  readPrinting(key, { lang, mtgchDisabled = process.env.MTG_MTGCH_DISABLED === '1' } = {}) {
     if (!validHash(key)) throw new Error('无效的版本缓存键');
     if (!this.printingImageUrlByKey.has(key)) {
       const record = readJson(join(this.dir, 'printings', key + '.json'));
       if (record) this.printingImageUrlByKey.set(key, record);
     }
-    return this.printingImageUrlByKey.get(key);
+    return printingWithRetry(this.printingImageUrlByKey.get(key), lang, mtgchDisabled);
   }
 
-  writePrinting(key, record) {
-    const previous = this.readPrinting(key);
+  writePrinting(key, record, { lang = record.lang, mtgchDisabled } = {}) {
+    const previous = this.readPrinting(key, { lang, mtgchDisabled });
+    const { imageVersion } = printingWithRetry(record, lang, mtgchDisabled);
     for (const face of [0, 1]) {
       if (previous?.images?.[face] !== record.images?.[face] || previous?.resolved_lang !== record.resolved_lang
-          || (previous?.zhPrintingVersion || 1) !== (record.zhPrintingVersion || 1)) {
+          || (previous?.imageVersion || 1) !== imageVersion) {
         rmSync(join(this.dir, 'images', 'print_' + key + '_' + face + '.jpg'), { force: true });
       }
     }

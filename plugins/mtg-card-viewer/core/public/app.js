@@ -37,6 +37,27 @@ async function api(path, query = {}, body) {
 let cards = [], selected = '', pinned = false, card, vault, face = 0, artLang = 'en', mode = 'zh';
 let detailSeq = 0, pollSeq = 0, timer, etag = '', boundId = '', serverId = '';
 let cardOfflineFailure = false;
+const refreshButton = $('refresh');
+const refreshTokens = new Map();
+function syncRefreshButton() {
+  refreshButton.disabled = refreshTokens.has(selected);
+}
+function startRefresh(name) {
+  const token = Symbol();
+  refreshTokens.set(name, token);
+  syncRefreshButton();
+  return token;
+}
+function finishRefresh(name, token) {
+  if (refreshTokens.get(name) === token) refreshTokens.delete(name);
+  syncRefreshButton();
+}
+function refreshRulings() {
+  if (!rulingsId) return;
+  const name = selected;
+  const token = startRefresh(name);
+  return loadRulings(true).finally(() => finishRefresh(name, token));
+}
 const visibleCards = () => cards.filter(c => !$('owned').checked || c.in_vault_hint === 'owned');
 function current(c) {
   const names = [c.en_name, c.en_name.split(' // ')[0]].map(s => s.toLowerCase());
@@ -121,6 +142,8 @@ async function poll(listOnly = false) {
     if (boundId && serverId !== boundId) {
       lastFocusSeq = 0;
       selected = ''; pinned = false; card = null; vault = null; detailSeq++;
+      refreshTokens.clear();
+      syncRefreshButton();
       $('detail').hidden = true; $('status').textContent = '';
       $('conversation').open = false;
     }
@@ -346,7 +369,7 @@ function resetRulings(id) {
 function renderRulings() {
   rulingsList.replaceChildren();
   if (rulingsData.translation_error) {
-    rulingsList.append(aiNotice('原文无中文，AI 翻译暂不可用（显示英文原文）', '重试翻译', () => loadRulings(true)));
+    rulingsList.append(aiNotice('原文无中文，AI 翻译暂不可用（显示英文原文）', '重试翻译', refreshRulings));
   } else if (rulingsData.translated) {
     rulingsList.append(aiNotice(rulingsShowOriginal ? '原文无中文，当前显示英文原文' : '原文无中文，AI 翻译',
       rulingsShowOriginal ? '查看中文翻译' : '查看英文原文', () => {
@@ -384,7 +407,7 @@ async function loadRulings(refresh = false) {
     if (seq !== rulingsSeq) return;
     const message = el('p', '官方规则裁定加载失败 · ' + error.message, 'rulings-status');
     const retry = el('button', '重试');
-    retry.onclick = () => loadRulings(true);
+    retry.onclick = refreshRulings;
     message.append(retry);
     rulingsList.replaceChildren(message);
   } finally {
@@ -479,6 +502,8 @@ async function selectCard(name, manual = true, refresh = false) {
   pinned = manual;
   const same = selected === name;
   selected = name;
+  const refreshToken = refresh ? startRefresh(name) : null;
+  if (!refresh) syncRefreshButton();
   syncWideLink(name);
   if (refresh) {
     failedPrintingArt.clear();
@@ -514,6 +539,8 @@ async function selectCard(name, manual = true, refresh = false) {
     cardOfflineFailure = Boolean(error?.networkOffline);
     $('detail').hidden = true;
     $('status').textContent = '读取失败 · ' + error.message + '。可点顶部刷新重试。';
+  } finally {
+    if (refreshToken) finishRefresh(name, refreshToken);
   }
 }
 
@@ -611,7 +638,8 @@ $('stock').onclick = async () => {
     if (seq === detailSeq) { vault = result; assets(); renderDetail(); await poll(true); }
   } catch (error) { $('status').textContent = error.message; }
 };
-$('refresh').onclick = () => {
+refreshButton.onclick = () => {
+  if (refreshButton.disabled) return;
   poll();
   if (rulingsBox.open) {
     if (failedPrintingArt.size) {
@@ -619,7 +647,7 @@ $('refresh').onclick = () => {
       if (printingFallback) { printingFallback = false; artLang = 'printing'; }
       if (selected && card) renderDetail();
     }
-    return loadRulings(true);
+    return refreshRulings();
   }
   if (selected) return selectCard(selected, pinned, true);
 };
@@ -634,6 +662,8 @@ function onSuspend() {
   suspended = true;
   pollSeq++;
   detailSeq++;
+  refreshTokens.clear();
+  syncRefreshButton();
   clearTimeout(timer);
   clearTimeout(debounce);
   clearTimeout(reconnectTimer);

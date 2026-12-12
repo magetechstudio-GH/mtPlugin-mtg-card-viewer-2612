@@ -9,9 +9,9 @@ import { SessionMentions } from '../../plugins/mtg-card-viewer/server/session_me
 import { createApi } from '../../plugins/mtg-card-viewer/core/api_handlers.mjs';
 import { CardMatcher } from '../../plugins/mtg-card-viewer/core/card_matcher.mjs';
 
-test('项目端口冲突回退、HTML 注入、跨项目及跨站校验和刷新冷却', async t => {
+test('项目端口冲突回退、HTML 注入、跨项目及跨站校验和连续刷新', async t => {
   const projectId = 'a5cd01234567';
-  const api = {refreshKey:(_,q)=>q.name.toLowerCase(), routes:new Map([
+  const api = {routes:new Map([
     ['GET /api/card',()=>({ok:true})],['POST /api/mentions/extract',()=>({cards:[]})],
   ])};
   const first = await startHttp({projectId,api,allowedOrigins:'https://preview.example'});
@@ -66,7 +66,32 @@ test('项目端口冲突回退、HTML 注入、跨项目及跨站校验和刷新
   const force = headers=>fetch(url+'/api/card?name=Test&refresh=1',{headers});
   assert.equal((await force({})).status,403);
   assert.equal((await force({'X-Viewer-Token':token})).status,200);
-  assert.equal((await force({'Sec-Fetch-Site':'none'})).status,429);
+  assert.equal((await force({'Sec-Fetch-Site':'none'})).status,200);
+});
+
+test('D4 同牌连续刷新卡面后立即刷新裁定均返回 200', async t => {
+  const id = '00000000-1234-5678-abcd-000000000001';
+  const calls = [];
+  let ready = 0;
+  const api = createApi({
+    vault: { dictionary: [], lookupCard: async () => ({}) },
+    scryfall: {
+      async getCardDetails(name, options) { calls.push([name, options]); return { id, en_name: name }; },
+      async getCardRulings(id, options) { calls.push([id, options]); return []; },
+    },
+    ensureReady() { ready++; },
+  });
+  const http = await startHttp({ projectId: 'd400', api, token: 'fixture' });
+  t.after(() => http.server.close());
+  const refresh = query => fetch(http.baseUrl + '/api/' + query + '&refresh=1', { headers: { 'X-Viewer-Token': 'fixture' } });
+  assert.equal((await refresh('card?name=')).status, 400);
+  assert.equal((await refresh('rulings?id=')).status, 400);
+  assert.equal(ready, 0);
+  for (const query of ['card?name=Opt', 'card?name=Opt', 'rulings?id=' + id + '&name=Opt']) {
+    assert.equal((await refresh(query)).status, 200);
+  }
+  assert.equal(ready, 3);
+  assert.deepEqual(calls, ['Opt', 'Opt', id].map(value => [value, { refresh: true }]));
 });
 
 test('卡面翻译接口已移除，项目面板请求返回 404', async t => {

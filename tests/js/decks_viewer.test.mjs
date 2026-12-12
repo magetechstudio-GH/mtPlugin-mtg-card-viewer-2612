@@ -92,7 +92,9 @@ test('两种主题真实文字色对比度、CSP 和浮窗边界', () => {
   assert.match(html,/<dialog id="card-modal"/); assert.match(html,/<dialog id="lightbox"/);
   const single = asset('app.js');
   const between = (s,a,b) => s.slice(s.indexOf(a),s.indexOf(b,s.indexOf(a))).trim();
-  assert.equal(between(script,'function cleanPrintedText','let artRequest'),between(single,'function cleanPrintedText','let artRequest'));
+  const singleRules = between(single,'function cleanPrintedText','let artRequest');
+  assert.equal(between(script,'function cleanPrintedText','let artRequest'),
+    singleRules.replaceAll(/\brefreshRulings\b/g, '() => loadRulings(true)'));
   const groups = s => [...s.matchAll(/^\s*group\('([^']+)'/gm)].map(m=>m[1]);
   assert.equal(groups(script).length,6); assert.deepEqual(groups(script),groups(single));
 });
@@ -239,12 +241,91 @@ test('实际面板脚本：文本/卡图切换、曲线筛选、增量补图、�
   rows[0].children[1].onclick();
   assert.equal(get('rulings-list').children[1].children[0].textContent,'English ruling.');
   const refresh = get('refresh').onclick();
+  assert.equal(get('refresh').disabled, true);
   pending[2](details('A','https://user@scryfall.com/card/a')); await refresh;
+  assert.equal(get('refresh').disabled, false);
   assert.equal(get('external').hidden,true);
   assert.deepEqual(calls.filter(u=>u.pathname==='/api/rulings').map(u=>u.searchParams.get('refresh')), ['0','1']);
   assert.equal(calls.filter(u=>u.pathname==='/api/card').at(-1).searchParams.get('refresh'),'1');
   get('dismiss').onclick(); assert.equal(signals.length,8);
   assert.ok(calls.filter(u=>u.pathname==='/api/deck').every(u=>!u.searchParams.has('refresh')));
+});
+
+test('套牌浮窗刷新进行中禁用按钮，接口失败后恢复', async () => {
+  const cards = [slot('Sol Ring', '神器', 1)];
+  const { context, get, calls, pending } = await startPanel({ deck, cards, stats: deckStats(cards), tactics: [] });
+  const opening = context.openCard('Sol Ring');
+  pending[0](reply({ card: { id, en_name: 'Sol Ring', faces: [{ name: 'Sol Ring' }] }, vault: {} }));
+  await opening;
+  const button = get('refresh');
+  const refresh = button.onclick();
+  assert.equal(button.disabled, true);
+  await button.onclick();
+  assert.equal(calls.filter(u => u.pathname === '/api/card' && u.searchParams.get('refresh') === '1').length, 1);
+  pending[1](Response.json({ error: '上游错误' }, { status: 503 }));
+  await refresh;
+  assert.equal(get('status').textContent, '上游错误');
+  assert.equal(button.disabled, false);
+});
+
+test('套牌浮窗切回在途刷新的牌时禁用按钮且不发请求', async () => {
+  const cards = [slot('Sol Ring', '神器', 1), slot('Other', '神器', 1)];
+  const { context, get, calls, pending } = await startPanel({ deck, cards, stats: deckStats(cards), tactics: [] });
+  const response = name => reply({ card: { en_name: name, faces: [{ name }] }, vault: {} });
+  const first = context.openCard('Sol Ring');
+  pending[0](response('Sol Ring'));
+  await first;
+  const button = get('refresh');
+  const refreshing = button.click();
+  assert.equal(button.disabled, true);
+  const second = get('next').click();
+  pending[2](response('Other'));
+  await second;
+  assert.equal(get('title').textContent, 'Other');
+  assert.equal(button.disabled, false);
+
+  const returning = get('previous').click();
+  assert.equal(button.disabled, true);
+  pending[3](response('Sol Ring'));
+  await returning;
+  assert.equal(get('title').textContent, 'Sol Ring');
+  assert.equal(button.disabled, true);
+  const beforeRepeat = calls.length;
+  button.click();
+  assert.equal(calls.length, beforeRepeat);
+  pending[1](response('Sol Ring'));
+  await refreshing;
+  assert.equal(button.disabled, false);
+});
+
+test('套牌浮窗切牌后可刷新当前牌，旧牌结束时保留当前刷新状态', async () => {
+  const cards = [slot('Sol Ring', '神器', 1), slot('Other', '神器', 1)];
+  const { context, get, calls, pending } = await startPanel({ deck, cards, stats: deckStats(cards), tactics: [] });
+  const response = name => reply({ card: { en_name: name, faces: [{ name }] }, vault: {} });
+  const first = context.openCard('Sol Ring');
+  pending[0](response('Sol Ring'));
+  await first;
+  const button = get('refresh');
+  const refreshingA = button.click();
+  assert.equal(button.disabled, true);
+  const second = context.openCard('Other');
+  pending[2](response('Other'));
+  await second;
+  assert.equal(get('title').textContent, 'Other');
+  assert.equal(button.disabled, false);
+  const refreshingB = button.click();
+  assert.equal(button.disabled, true);
+  assert.equal(calls.filter(u => u.pathname === '/api/card' &&
+    u.searchParams.get('name') === 'Other' && u.searchParams.get('refresh') === '1').length, 1);
+
+  pending[1](response('Sol Ring'));
+  await refreshingA;
+  assert.equal(button.disabled, true);
+  assert.equal(get('title').textContent, 'Other');
+  pending[3](response('Other'));
+  await refreshingB;
+  assert.equal(button.disabled, false);
+  assert.equal(get('title').textContent, 'Other');
 });
 
 for (const separate of [false,true]) test('套牌详情 · ' + (separate ? '翻面切换中英文标题' : '共图多面牌保留完整中英文标题'), async () => {

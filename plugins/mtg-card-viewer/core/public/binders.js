@@ -452,11 +452,21 @@ function syncSingleLink(cardName) {
 }
 
 let navigation = [], selectedSlot;
+const refreshButton = $('refresh');
+const refreshTokens = new Map();
+function syncRefreshButton() {
+  refreshButton.disabled = refreshTokens.has(selected);
+}
+function clearRefreshes() {
+  refreshTokens.clear();
+  syncRefreshButton();
+}
 async function openCard(name, refresh = false, slot) {
   syncSingleLink(name);
   if (!refresh) selectedSlot = slot || visible.find(c => c.en_name === name);
   const seq = ++modalSeq;
   if (!modal.open) {
+    refreshTokens.clear();
     modalBase = captureServerBase();
     navigation = visible.slice();
     if (!navigation.includes(selectedSlot)) navigation = [selectedSlot];
@@ -474,6 +484,9 @@ async function openCard(name, refresh = false, slot) {
   void displayArt(null);
   selected = name; card = null; $('detail').hidden = true;
   $('status').textContent = '正在读取 ' + name + '…';
+  const refreshToken = refresh ? Symbol() : null;
+  if (refreshToken) refreshTokens.set(name, refreshToken);
+  syncRefreshButton();
   try {
     const result = await api('card', { name, refresh: refresh ? '1' : '0' });
     if (seq !== modalSeq) return;
@@ -489,10 +502,18 @@ async function openCard(name, refresh = false, slot) {
       rulingsBox.open = true;
       await loadRulings(true);
     }
-  } catch (e) { if (seq === modalSeq) $('status').textContent = e.message; }
+  } catch (e) {
+    if (seq === modalSeq) $('status').textContent = e.message;
+  } finally {
+    if (refreshToken) {
+      if (refreshTokens.get(name) === refreshToken) refreshTokens.delete(name);
+      syncRefreshButton();
+    }
+  }
 }
 modal.onclose = () => {
   if (modal.open) return;
+  clearRefreshes();
   syncSingleLink('');
   ++modalSeq; resetRulings(); void displayArt(null); pumpImages();
 };
@@ -500,7 +521,9 @@ modal.onclick = e => { if (e.target === modal) modal.close(); };
 $('previous').onclick = () => previewEntry(navigation[navigation.indexOf(selectedSlot)-1]);
 $('next').onclick = () => previewEntry(navigation[navigation.indexOf(selectedSlot)+1]);
 $('dismiss').onclick = () => modal.close();
-$('refresh').onclick = () => openCard(selected, true);
+refreshButton.onclick = () => {
+  if (!refreshButton.disabled) return openCard(selected, true);
+};
 $('stock').onclick = async () => {
   const seq = modalSeq;
   try {
@@ -1519,6 +1542,7 @@ async function subscribe() {
 }
 function onSuspend() {
   hiddenPage = true; ++snapshotRequest; cancelMetaRefresh(); clearInterval(pollTimer); clearTimeout(reconnect); eventController?.abort(); clearImages();
+  clearRefreshes();
   for (const id of ['lightbox','card-modal','slot-modal','binder-modal','entry-modal']) if ($(id).open) $(id).close();
 }
 function start() {

@@ -125,7 +125,7 @@ async function viewer(card, vault = {}, {
       if (pathname === '/api/health') return health(searchParams);
       if (pathname === '/api/events') return events(init);
       if (pathname === '/api/image') return getImage(searchParams);
-      if (pathname === '/api/card' && cardResponse) return cardResponse(searchParams.get('name'));
+      if (pathname === '/api/card' && cardResponse) return cardResponse(searchParams.get('name'), searchParams);
       searchParams.set('conversationId', conversationId);
       const data = pathname === '/api/mentions/extract' ? extract(JSON.parse(init.body)) :
         pathname === '/api/stock' ? vault : pathname === '/api/rulings' ? await getRulings(searchParams.get('id')) :
@@ -245,7 +245,9 @@ const ruling = { source: 'wotc', published_at: '2023-11-10', comment: 'Official 
 
 test('官方裁定默认折叠，展开时读取，重开复用；只有展开时顶部刷新才更新裁定', async () => {
   assert.doesNotMatch(html.match(/<details\b[^>]*\bid="rulings-box"[^>]*>/)[0], /\bopen\b/);
-  const ui = await viewer(balaGed, {}, { getRulings: () => ({ rulings: [ruling] }) });
+  const refreshedRulings = deferred();
+  let requests = 0;
+  const ui = await viewer(balaGed, {}, { getRulings: () => ++requests === 1 ? { rulings: [ruling] } : refreshedRulings.promise });
   const label = ui.byId('rulings-label'), list = ui.byId('rulings-list');
   assert.equal(ui.byId('rulings-box').open, false);
   assert.equal(label.textContent, '展开规则');
@@ -262,16 +264,213 @@ test('官方裁定默认折叠，展开时读取，重开复用；只有展开�
   assert.equal(item.children[1].dateTime, ruling.published_at);
   ui.toggle(false);
   assert.equal(label.textContent, '展开规则 (1)');
-  await ui.byId('refresh').onclick();
+  const button = ui.byId('refresh');
+  await button.onclick();
   await ui.toggle(true);
   assert.equal(rulingsRequests(ui).length, 1);
-  await ui.byId('refresh').onclick();
+  const beforeRefresh = ui.requests.length;
+  const refresh = button.onclick();
+  assert.equal(button.disabled, true);
+  const beforeRepeat = ui.requests.length;
+  button.onclick();
+  assert.equal(ui.requests.length, beforeRepeat);
+  refreshedRulings.resolve({ rulings: [ruling] });
+  await refresh;
+  assert.equal(button.disabled, false);
+  assert.deepEqual(ui.requests.slice(beforeRefresh).filter(r => ['/api/card', '/api/rulings'].includes(r.pathname))
+    .map(r => [r.pathname, r.query.refresh]), [
+    ['/api/rulings', '1'],
+  ]);
   assert.deepEqual(rulingsRequests(ui), ['0', '1'].map(refresh => ({
     id: balaGed.id, name: balaGed.en_name, zhName: '', refresh, project:'project-a',
   })));
   assert.equal(ui.byId('rulings-box').open, true);
   assert.equal(label.textContent, '收起规则 (1)');
 });
+
+test('仅刷新裁定失败后恢复顶部刷新按钮', async () => {
+  const pending = deferred();
+  let calls = 0;
+  const ui = await viewer(balaGed, {}, { getRulings: () => ++calls === 1 ? { rulings: [ruling] } : pending.promise });
+  await ui.toggle(true);
+  const button = ui.byId('refresh');
+  const refresh = button.onclick();
+  assert.equal(button.disabled, true);
+  pending.resolve({ error: '上游错误' });
+  await refresh;
+  assert.match(ui.byId('rulings-list').children[0].textContent, /上游错误/);
+  assert.equal(button.disabled, false);
+});
+
+for (const fail of [false, true]) {
+  test('卡面刷新' + (fail ? '失败' : '成功') + '后恢复顶部刷新按钮', async () => {
+    const pending = deferred();
+    const ui = await viewer(balaGed, {}, { cardResponse: (_, params) => params.get('refresh') === '1'
+      ? pending.promise : Response.json({ card: balaGed, vault: {} }) });
+    const button = ui.byId('refresh');
+    const refresh = button.onclick();
+    assert.equal(button.disabled, true);
+    const beforeRepeat = ui.requests.length;
+    button.onclick();
+    assert.equal(ui.requests.length, beforeRepeat);
+    assert.equal(ui.requests.filter(r => r.pathname === '/api/card' && r.query.refresh === '1').length, 1);
+    assert.deepEqual(rulingsRequests(ui), []);
+    pending.resolve(fail ? Response.json({ error: '上游错误' }, { status: 503 })
+      : Response.json({ card: balaGed, vault: {} }));
+    await refresh;
+    if (fail) assert.match(ui.byId('status').textContent, /上游错误/);
+    else assert.equal(ui.byId('status').textContent, '');
+    assert.equal(button.disabled, false);
+  });
+}
+
+for (const openRulings of [false, true]) {
+  test((openRulings ? '裁定' : '卡面') + '刷新期间重选同牌，按钮保持禁用且不重复发请求', async () => {
+    const pending = deferred();
+    const name = balaGed.faces[0].name;
+    const cardResponse = () => Response.json({ card: balaGed, vault: {} });
+    const rulingsResponse = { rulings: [ruling] };
+    let rulingsCalls = 0;
+    const ui = await viewer(balaGed, {}, {
+      cardResponse: (_, params) => params.get('refresh') === '1' ? pending.promise : cardResponse(),
+      getRulings: () => ++rulingsCalls === 1 ? rulingsResponse : pending.promise,
+    });
+    if (openRulings) await ui.toggle(true);
+    const button = ui.byId('refresh');
+    const refreshing = button.onclick();
+    assert.equal(button.disabled, true);
+
+    const reselecting = ui.select(name);
+    assert.equal(button.disabled, true);
+    await reselecting;
+    assert.equal(button.disabled, true);
+    const beforeRepeat = ui.requests.length;
+    button.onclick();
+    assert.equal(ui.requests.length, beforeRepeat);
+
+    pending.resolve(openRulings ? rulingsResponse : cardResponse());
+    await refreshing;
+    assert.equal(button.disabled, false);
+  });
+}
+
+test('卡面刷新中切到别牌可刷新，切回原牌时仍禁用', async () => {
+  const pending = deferred();
+  const name = balaGed.faces[0].name;
+  const cardResponse = name => Response.json({ card: name === 'Other' ? namedCard(name) : balaGed, vault: {} });
+  const ui = await viewer(balaGed, {}, {
+    cardResponse: (name, params) => params.get('refresh') === '1' ? pending.promise : cardResponse(name),
+  });
+  const button = ui.byId('refresh');
+  const refreshing = button.onclick();
+  assert.equal(button.disabled, true);
+  await ui.select('Other');
+  assert.equal(button.disabled, false);
+
+  const selectingA = ui.select(name);
+  assert.equal(button.disabled, true);
+  await selectingA;
+  assert.equal(button.disabled, true);
+  const beforeRepeat = ui.requests.length;
+  button.onclick();
+  assert.equal(ui.requests.length, beforeRepeat);
+  pending.resolve(cardResponse(name));
+  await refreshing;
+  assert.equal(button.disabled, false);
+});
+
+test('同时刷新两张牌，切回原牌后分别等待各自完成', async () => {
+  const name = balaGed.faces[0].name;
+  const first = deferred(), second = deferred();
+  const response = name => Response.json({ card: name === 'Other' ? namedCard(name) : balaGed, vault: {} });
+  const ui = await viewer(balaGed, {}, {
+    cardResponse(name, params) {
+      if (params.get('refresh') === '1') return (name === 'Other' ? second : first).promise;
+      return response(name);
+    },
+  });
+  const button = ui.byId('refresh');
+  const refreshingA = button.onclick();
+  await ui.select('Other');
+  const refreshingB = button.onclick();
+  assert.equal(button.disabled, true);
+
+  await ui.select(name);
+  assert.equal(button.disabled, true);
+  const beforeRepeat = ui.requests.length;
+  button.onclick();
+  assert.equal(ui.requests.length, beforeRepeat);
+
+  first.resolve(response(name));
+  await refreshingA;
+  assert.equal(button.disabled, false);
+  await ui.select('Other');
+  assert.equal(button.disabled, true);
+  second.resolve(response('Other'));
+  await refreshingB;
+  assert.equal(button.disabled, false);
+  assert.deepEqual(ui.requests.filter(r => r.pathname === '/api/card' && r.query.refresh === '1')
+    .map(r => r.query.name), [name, 'Other']);
+});
+
+for (const openRulings of [false, true]) {
+  test('切牌后可刷新当前牌，旧牌' + (openRulings ? '裁定' : '卡面') + '刷新结束不影响当前按钮', async () => {
+    const first = deferred(), second = deferred();
+    const response = name => Response.json({ card: name === 'Other' ? namedCard(name) : balaGed, vault: {} });
+    let rulingsCalls = 0;
+    const ui = await viewer(balaGed, {}, {
+      cardResponse(name, params) {
+        if (params.get('refresh') === '1') return (name === 'Other' ? second : first).promise;
+        return response(name);
+      },
+      getRulings: () => ++rulingsCalls === 1 ? { rulings: [ruling] } : first.promise,
+    });
+    if (openRulings) await ui.toggle(true);
+    const button = ui.byId('refresh');
+    const refreshingA = button.onclick();
+    assert.equal(button.disabled, true);
+    const selectingB = ui.select('Other');
+    assert.equal(button.disabled, false);
+    await selectingB;
+    assert.equal(ui.subtitle(), 'Other');
+    const refreshingB = button.onclick();
+    assert.equal(button.disabled, true);
+    assert.equal(ui.requests.filter(r => r.pathname === '/api/card' &&
+      r.query.name === 'Other' && r.query.refresh === '1').length, 1);
+
+    first.resolve(openRulings ? { rulings: [ruling] } : response('Bala Ged Recovery'));
+    await refreshingA;
+    assert.equal(button.disabled, true);
+    assert.equal(ui.subtitle(), 'Other');
+    second.resolve(response('Other'));
+    await refreshingB;
+    assert.equal(button.disabled, false);
+    assert.equal(ui.subtitle(), 'Other');
+  });
+}
+
+for (const reset of ['重新绑定会话', '挂起面板']) {
+  test(reset + '时恢复在途卡面刷新的顶部按钮', async () => {
+    const pending = deferred();
+    const response = () => Response.json({ card: balaGed, vault: {} });
+    const ui = await viewer(balaGed, {}, { conversationId: 'session-a',
+      cardResponse: (_, params) => params.get('refresh') === '1' ? pending.promise : response() });
+    await ui.poll();
+    const button = ui.byId('refresh');
+    const refresh = button.onclick();
+    assert.equal(button.disabled, true);
+    if (reset === '重新绑定会话') {
+      ui.setSession('session-b');
+      await ui.poll();
+    } else {
+      ui.dispatch('pagehide');
+    }
+    assert.equal(button.disabled, false);
+    pending.resolve(response());
+    await refresh;
+    assert.equal(button.disabled, false);
+  });
+}
 
 test('切牌清空裁定、折叠面板并忽略旧牌晚到的响应', async () => {
   const other = { ...balaGed, id: '00000000-1234-5678-abcd-000000000002' };
