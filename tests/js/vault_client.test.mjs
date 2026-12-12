@@ -92,6 +92,17 @@ test('严格牌名、ambiguous、正面名和资产分组', async t => {
   assert.deepEqual(v.in_transit_items,[{status:'ordered'}]);
   assert.equal((await client.lookupCard('Friend')).owned,false);
 });
+test('带空格的中文名查询不污染正确名称的缓存', async t => {
+  const {client,data,save} = setup(t);
+  data['card lookup 测试'] = {card:{en_name:'Owned',zh_name:'测试'},binder_items:[{qty:1}]};
+  data['card lookup  测试 '] = data['card lookup 测试'];
+  save();
+
+  await client.lookupCard(' 测试 ');
+  const plain = await client.lookupCard('测试');
+  const refreshed = await client.lookupCard('测试', {refresh:true});
+  assert.deepEqual([plain.found, refreshed.found], [true, true]);
+});
 test('注入命令沿用原有五级提示、10 秒缓存与手动刷新', async t => {
   const {client,data,inventory,save,calls} = setup(t);
   client.cliCommand = {cmd:client.python.cmd, prefixArgs:['engine','--repo-dir',client.repoDir]};
@@ -335,6 +346,20 @@ test('自定义命令与初始化判定可独立于项目运行', async () => {
   assert.equal((await vault.lookupCard('Card')).vault_initialized,true);
   assert.ok(calls.includes('deck show --by-id 01') && calls.includes('card lookup Card'));
   assert.equal(calls.includes('viewer snapshot'),false);
+});
+
+test('注入命令宿主恢复初始化后普通查询重新加载', async t => {
+  const {client} = setup(t);
+  let ready = true;
+  const vault = new VaultClient(null, {
+    cliCommand:{cmd:client.python.cmd, prefixArgs:['engine','--repo-dir',client.repoDir]},
+    isInitializedFn:()=>ready,
+  });
+  assert.equal((await vault.lookupCard('Friend')).found, true);
+  ready = false;
+  assert.equal((await vault.lookupCard('Friend')).vault_initialized, false);
+  ready = true;
+  assert.equal((await vault.lookupCard('Friend')).found, true);
 });
 
 test('真实引擎下仅未持有槽位的牌仍进入本地词典且不计入默认库存', async t => {
