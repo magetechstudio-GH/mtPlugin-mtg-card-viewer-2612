@@ -96,7 +96,7 @@ export function createApi({ store, vault, scryfall, session, translator, project
   get('/api/vault/status', vaultStatus);
 
   const inFlight = new Set(), cooldownUntil = new Map(), zhCooldownUntil = new Map();
-  const cached = name => readCachedCard(store, name);
+  const cached = name => readCachedCard(store, name, { mtgchDisabled: scryfall?.mtgchDisabled });
   const safeCached = name => {
     try { return cached(name); } catch { return null; }
   };
@@ -387,16 +387,10 @@ export function createApi({ store, vault, scryfall, session, translator, project
     const unique = new Map(cards.map(card => [card.en_name.toLowerCase(), card]));
     return session.recordMentions([...unique.values()], source, { focusCard: focusCard && resolve(focusCard).en_name });
   }
-  function refreshKey(path, query) {
-    if (path === '/api/rulings') return query.id?.toLowerCase();
-    const name = query.name?.trim().toLowerCase();
-    const canonical = dictionary().names.get(name)?.en_name.toLowerCase() || name;
-    return store.metaByName.get(canonical)?.id || canonical;
-  }
   return { setBinderFocus(id) {
     if (!validBinderScope(id)) throw new Error('无效的牌册 ID');
     for (const fn of binderFocus) fn({ binder_id: id });
   }, onBinderFocusChange: fn => subscribe(binderFocus, fn), onBinderUpdate: fn => subscribe(binderUpdated, fn),
     setDeckFocus: id => session.setDeckFocus(id), onDeckFocusChange: cb => session.onDeckFocusChange(cb),
-    routes, prefetch, vaultStatus, record, dictionary, refreshKey, ensureReady, onFocusChange: listener => session.onFocusChange(listener) };
+    routes, prefetch, vaultStatus, record, dictionary, ensureReady, onFocusChange: listener => session.onFocusChange(listener) };
 }

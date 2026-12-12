@@ -42,7 +42,7 @@ function element(tag) {
   };
 }
 const reply = (data,status = 200) => ({ok:status < 400,status,json:async () => structuredClone(data)});
-async function panel({state = snapshot(),storage = new Map(),id = bid,loopback = '',response,binderServer,readDetail,cardDetail,health = assert.fail,skipSse = true} = {}) {
+async function panel({state = snapshot(),storage = new Map(),id = bid,loopback = '',response,binderServer,readDetail,cardDetail,cardResponse,health = assert.fail,skipSse = true} = {}) {
   const nodes = new Map();
   for (const [tagMarkup, tag, id] of html.matchAll(/<(\w+)\b[^>]*\bid="([^"]+)"[^>]*>/g)) {
     const node = element(tag);
@@ -99,6 +99,7 @@ async function panel({state = snapshot(),storage = new Map(),id = bid,loopback =
         imageSignals.push(opts.signal);
         return new Promise((_,reject) => opts.signal.addEventListener('abort',()=>reject(Error('aborted'))));
       }
+      if (route === '/api/card' && cardResponse) return cardResponse(url.searchParams);
       if (route === '/api/card') return reply({card:cardDetail || {id:'id',en_name:'Sol Ring',faces:[{name:'Sol Ring',oracle_text:'Add mana.'}],scryfall_uri:'https://scryfall.com/card/cmm/410'},
         vault:{found:false}});
       assert.fail('Unhandled '+route);
@@ -247,6 +248,81 @@ test('牌册写入拒绝虚拟套牌位置和条目标识',() => {
     {op:'update_entry',entry_id:'de_0123456789abcdef',qty:2}]) {
     assert.throws(() => validateBatch({expected_revision:'a'.repeat(64),operations:[operation]}),{code:'INVALID_INPUT'});
   }
+});
+
+test('牌册浮窗刷新进行中禁用按钮，接口失败后恢复', async () => {
+  let resolve;
+  const pending = new Promise(done => { resolve = done; });
+  const { ctx, get, requests } = await panel({ cardResponse: params => params.get('refresh') === '1' ? pending :
+    reply({ card: { en_name: 'Sol Ring', faces: [{ name: 'Sol Ring' }] }, vault: {} }) });
+  await ctx.openCard('Sol Ring', false, entries[1]);
+  const button = get('refresh');
+  const refresh = button.click();
+  assert.equal(button.disabled, true);
+  button.click();
+  assert.equal(requests.filter(({ url }) => url.pathname === '/api/card' && url.searchParams.get('refresh') === '1').length, 1);
+  resolve(reply({ error: '上游错误' }, 503));
+  await refresh;
+  assert.equal(get('status').textContent, '上游错误');
+  assert.equal(button.disabled, false);
+});
+
+test('牌册浮窗切回在途刷新的牌时禁用按钮且不发请求', async () => {
+  const [first, second] = entries;
+  const response = name => reply({ card: { en_name: name, faces: [{ name }] }, vault: {} });
+  let resolve;
+  const pending = new Promise(done => { resolve = done; });
+  const { ctx, get, requests } = await panel({ cardResponse: params => params.get('refresh') === '1'
+    ? pending : response(params.get('name')) });
+  await ctx.previewEntry(first);
+  const button = get('refresh');
+  const refreshing = button.click();
+  assert.equal(button.disabled, true);
+  await ctx.previewEntry(second);
+  assert.equal(get('title').textContent, second.en_name);
+  assert.equal(button.disabled, false);
+
+  const returning = ctx.previewEntry(first);
+  assert.equal(button.disabled, true);
+  await returning;
+  assert.equal(get('title').textContent, first.en_name);
+  assert.equal(button.disabled, true);
+  const beforeRepeat = requests.length;
+  button.click();
+  assert.equal(requests.length, beforeRepeat);
+  resolve(response(first.en_name));
+  await refreshing;
+  assert.equal(button.disabled, false);
+});
+
+test('牌册浮窗切牌后可刷新当前牌，旧牌结束时保留当前刷新状态', async () => {
+  const [next, first] = entries;
+  const resolve = new Map();
+  const response = name => reply({ card: { en_name: name, faces: [{ name }] }, vault: {} });
+  const { ctx, get, requests } = await panel({ cardResponse(params) {
+    const name = params.get('name');
+    return params.get('refresh') === '1' ? new Promise(done => resolve.set(name, done)) : response(name);
+  } });
+  await ctx.previewEntry(first);
+  const button = get('refresh');
+  const refreshingA = button.click();
+  assert.equal(button.disabled, true);
+  await ctx.previewEntry(next);
+  assert.equal(get('title').textContent, next.en_name);
+  assert.equal(button.disabled, false);
+  const refreshingB = button.click();
+  assert.equal(button.disabled, true);
+  assert.equal(requests.filter(({ url }) => url.pathname === '/api/card' &&
+    url.searchParams.get('name') === next.en_name && url.searchParams.get('refresh') === '1').length, 1);
+
+  resolve.get(first.en_name)(response(first.en_name));
+  await refreshingA;
+  assert.equal(button.disabled, true);
+  assert.equal(get('title').textContent, next.en_name);
+  resolve.get(next.en_name)(response(next.en_name));
+  await refreshingB;
+  assert.equal(button.disabled, false);
+  assert.equal(get('title').textContent, next.en_name);
 });
 
 test('六种标识色、三种模式、无色归一化与选择互斥',async () => {

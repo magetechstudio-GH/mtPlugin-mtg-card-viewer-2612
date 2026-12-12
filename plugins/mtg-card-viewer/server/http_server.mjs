@@ -46,7 +46,6 @@ class ViewerServer extends Server {
 
 export async function startHttp({ projectId, api, token = randomBytes(32).toString('hex'), allowedOrigins = process.env.WORKBUDDY_ALLOWED_ORIGINS || '', onError }) {
   const origins = new Set(allowedOrigins.split(',').map(s => s.trim()).filter(s => s && s !== 'null' && s !== '*'));
-  const cooldown = new Map();
   async function handle(req, res) {
     function send(status, type, body) {
       if (type.startsWith('text/html')) res.setHeader('Content-Security-Policy', csp);
@@ -138,7 +137,7 @@ export async function startHttp({ projectId, api, token = randomBytes(32).toStri
     const handler = api.routes.get(req.method + ' ' + path);
     if (!handler) return json(404, { error: '未知接口' });
     const query = Object.fromEntries(url.searchParams);
-    let expires, readiness;
+    let readiness;
     if (query.refresh === '1') {
       const reference = path === '/api/rulings' ? query.id : query.name;
       if (!reference?.trim()) return json(400, { error: '缺少牌名或 ID' });
@@ -146,13 +145,6 @@ export async function startHttp({ projectId, api, token = randomBytes(32).toStri
         readiness = Promise.resolve(api.ensureReady());
         await readiness;
       }
-      const now = Date.now();
-      for (const [key, expires] of cooldown) if (expires <= now) cooldown.delete(key);
-      const key = api.refreshKey(path, query);
-      if (cooldown.has(key) || (path !== '/api/rulings' && cooldown.has(reference.trim().toLowerCase()))) return json(429, { error: '同一张牌请在 10 秒后再刷新' });
-      expires = now + 10000;
-      cooldown.set(key, expires);
-      if (query.name) cooldown.set(query.name.trim().toLowerCase(), now + 10000);
     }
     const imageRequest = path === '/api/image' ? new AbortController() : null;
     let imageTimeout, imageTimedOut = false, clientClosed = false;
@@ -176,8 +168,6 @@ export async function startHttp({ projectId, api, token = randomBytes(32).toStri
     }
     clearTimeout(imageTimeout);
     if (res.destroyed) return;
-    // A first lookup can resolve an unknown name to a printing ID.
-    if (expires && result?.card?.id) cooldown.set(result.card.id, expires);
     if (!(result instanceof Response)) return json(200, result);
     for (const [name, value] of result.headers) res.setHeader(name, value);
     return send(result.status, result.headers.get('content-type'), Buffer.from(await result.arrayBuffer()));
