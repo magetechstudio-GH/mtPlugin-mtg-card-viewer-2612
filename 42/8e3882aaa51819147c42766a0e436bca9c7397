@@ -1,0 +1,51 @@
+plugins/mtg-card-viewer/core/public/binders.js
+  s_547b6ce5c7e8cc::t_9a4014ef0a0a8a 441,464,480-484,495-496
+plugins/mtg-card-viewer/core/public/app.js
+  s_547b6ce5c7e8cc::t_9a4014ef0a0a8a 124,472,490,518-519,617,620,633
+tests/js/viewer.test.mjs
+  s_547b6ce5c7e8cc::t_fa5cd9795816fd 128,315-340
+  s_547b6ce5c7e8cc::t_e5e6b37350d3a1 341-342
+plugins/mtg-card-viewer/core/cache_store.mjs
+  s_547b6ce5c7e8cc::t_d9bfcb44b04ed3 48-54,56,59-60,206,209
+tests/js/decks_viewer.test.mjs
+  s_547b6ce5c7e8cc::t_fa5cd9795816fd 267-296
+docs/ARCHITECTURE.md
+  s_547b6ce5c7e8cc::t_716261c8e74a9c 40,64
+  s_547b6ce5c7e8cc::t_850cc7f31f75a8 169
+  s_547b6ce5c7e8cc::t_a5148ff376b3d9 170
+plugins/mtg-card-viewer/core/scryfall_client.mjs
+  s_547b6ce5c7e8cc::t_d9bfcb44b04ed3 756-759
+  s_547b6ce5c7e8cc::t_10195b123f5004 392-393,698-700
+tests/js/scryfall_cache.test.mjs
+  s_547b6ce5c7e8cc::t_01627ba1a5c1ab 791-793,799-804,810,813-816,818,828,842-843,860,864,867-868,872-880,882,885,890-893,895-896,1001-1003,1005-1009,1011,1013,1016-1025,1992,2113,2116,2127
+  s_547b6ce5c7e8cc::t_627db1a03d0af0 1333-1339,1342,1381-1408
+  s_0f96cad75b5048::t_667d13a4312f11 1409
+tests/js/binders_viewer.test.mjs
+  s_547b6ce5c7e8cc::t_fa5cd9795816fd 136-165
+plugins/mtg-card-viewer/core/public/decks.js
+  s_547b6ce5c7e8cc::t_9a4014ef0a0a8a 864,886,902-906,917-918
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "428e3882aaa51819147c42766a0e436bca9c7397",
+  "prompts": {},
+  "sessions": {
+    "s_0f96cad75b5048": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2680d-fc46-7063-841b-b0e84a10b748",
+        "model": "gpt-6.1-terra"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    },
+    "s_547b6ce5c7e8cc": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2680d-d8a1-7c92-8666-a8e7c4563052",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}
