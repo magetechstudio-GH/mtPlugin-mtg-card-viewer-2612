@@ -7,7 +7,9 @@
   <title>我的牌册 · MTG</title>
   <link rel="stylesheet" href="/decks.css"><link rel="stylesheet" href="/binders.css">
   <script src="/viewer_connection.js" defer></script>
-  <script src="/viewer_singleton.js" defer></script><script src="/binders.js" defer></script>
+  <script src="/viewer_singleton.js" defer></script>
+  <script src="/mana_symbols.js" defer></script>
+  <script src="/binders.js" defer></script>
 </head><body>
   <section id="server-offline" class="notice server-offline" role="alert" hidden>本地查牌服务已断开，正在尝试自动重连（未保存草稿已保留）；若服务已更换端口或长时间未恢复，请在对话中重新打开面板。</section>
 <section id="singleton-dormant" class="singleton-dormant" role="alert" hidden>
@@ -81,7 +83,7 @@
     <button id="edit-current">编辑此条</button><button id="dismiss" aria-label="关闭单卡">关闭 ×</button></nav>
   <p id="status" role="status"></p>
   <article id="detail" hidden>
-    <aside class="art-pane"><button id="zoom" aria-label="放大卡图"><img id="art" alt=""></button>
+    <aside class="art-pane"><button id="zoom" aria-label="放大卡图"><img id="art" class="card-art" alt=""></button>
       <div class="segments"><button id="art-printing" hidden>牌册版本</button><button id="art-en">英文卡图</button><button id="art-zh">中文卡图</button></div>
       <div class="bar"><button id="flip" hidden>🔄 翻转</button><a id="external" target="_blank" rel="noopener noreferrer">Scryfall ↗</a></div>
     </aside>
@@ -108,5 +110,5 @@
     </div>
   </article>
 </dialog>
-<dialog id="lightbox" aria-label="卡图大图"><button id="close">关闭</button><img id="large" alt="放大卡图"></dialog>
+<dialog id="lightbox" aria-label="卡图大图"><button id="close">关闭</button><img id="large" class="card-art" alt="放大卡图"></dialog>
 </body></html>
