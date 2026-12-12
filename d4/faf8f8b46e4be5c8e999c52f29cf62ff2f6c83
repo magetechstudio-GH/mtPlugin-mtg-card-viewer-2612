@@ -1,0 +1,23 @@
+tests/js/binders_viewer.test.mjs
+  s_54d73a6e4661b0::t_feb166017937bd 46,61,105,968-1000
+tests/js/decks_viewer.test.mjs
+  s_54d73a6e4661b0::t_bb9fcbaf3ee2a4 1032-1046
+tests/js/viewer.test.mjs
+  s_54d73a6e4661b0::t_a34034e556b62a 1310-1323
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "d4faf8f8b46e4be5c8e999c52f29cf62ff2f6c83",
+  "prompts": {},
+  "sessions": {
+    "s_54d73a6e4661b0": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "01a26986-2eb0-7e63-90a2-c2f7fda8e0f7",
+        "model": "unknown"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}
