@@ -1,0 +1,213 @@
+tests/js/binders_viewer.test.mjs
+  s_547b6ce5c7e8cc::t_fa5cd9795816fd 164-193
+  s_ec1601938fe38f::t_98691c8aa61c37 136-146,148-150,152-163
+  s_b257b1bfdfb130::t_33a57837e4ff91 45,97,119-134
+  s_ec1601938fe38f::t_b1a50112338f73 147,151
+  s_b257b1bfdfb130::t_e7b2782cc8aa70 135
+plugins/mtg-card-viewer/server/http_server.mjs
+  s_b257b1bfdfb130::t_ece50210ee46db 140
+tests/js/viewer.test.mjs
+  s_f6943775d430fb::t_d0b9de0dda8ba9 271,274-276,280-283,291-294,299,301,305-325,327,417-473
+  s_547b6ce5c7e8cc::t_e5e6b37350d3a1 474
+  s_547b6ce5c7e8cc::t_fa5cd9795816fd 128,326
+  s_8684ac139d8606::t_538ea5ce3424d0 300,302-304
+  s_ec1601938fe38f::t_98691c8aa61c37 374-376,380-413
+  s_a613e476d34c04::t_72c891f07a1efa 295-298
+  s_b257b1bfdfb130::t_e50925d1237d20 248-250,267-268,272-273,277-279
+  s_be1f671b319120::t_45af27f2ac21dc 328-373,377-379,414-416
+plugins/mtg-card-viewer/core/public/decks.js
+  s_547b6ce5c7e8cc::t_9a4014ef0a0a8a 942,991-993,998,1017-1018
+  s_b257b1bfdfb130::t_951e3752282972 1019
+  s_ec1601938fe38f::t_f10b636f1d63e2 943-950,956,973-975,994-997,1002,1199
+docs/ARCHITECTURE.md
+  s_f6943775d430fb::t_cf97cfec5ddfea 26
+  s_a7772d41136df8::t_91636c6e4830c9 37,67
+  s_547b6ce5c7e8cc::t_850cc7f31f75a8 169
+  s_547b6ce5c7e8cc::t_a5148ff376b3d9 170
+  s_4b4f6e8e834bac::t_8bac34aa6a367d 36,38-39,65
+  s_547b6ce5c7e8cc::t_716261c8e74a9c 40,64
+  s_c18beef9b2df24::t_6a83905d2a0a94 66
+tests/js/decks_viewer.test.mjs
+  s_ec1601938fe38f::t_7563f3e2f1ae82 95-97
+  s_ec1601938fe38f::t_98691c8aa61c37 271-300
+  s_b257b1bfdfb130::t_4c869338e15110 244,246,254-267
+  s_547b6ce5c7e8cc::t_fa5cd9795816fd 268-269,301-330
+  s_ec1601938fe38f::t_c575750ee250f3 270
+tests/js/http_server.test.mjs
+  s_b257b1bfdfb130::t_8fba218d4bc9f0 12,14,69-94
+plugins/mtg-card-viewer/core/scryfall_client.mjs
+  s_547b6ce5c7e8cc::t_d9bfcb44b04ed3 756-759
+  s_4b4f6e8e834bac::t_1a387174835f1f 258,387-388,706,708-709,721,724,727,740-742,747,750
+  s_b257b1bfdfb130::t_985ecacf87a3f1 17,128-131,259,397,435
+  s_b257b1bfdfb130::t_78d9131cda6dc6 755,761,763-764,793,795,810,812-813,820-822,848,852-853
+  s_a7772d41136df8::t_20babf92bd1971 720
+plugins/mtg-card-viewer/core/cache_store.mjs
+  s_b257b1bfdfb130::t_53c17fc43766bc 61
+  s_b257b1bfdfb130::t_4dcc8bc55e5463 33,38,47-50,58,60,64-65,67-68,71,169,172,198,204,207-208
+  s_4b4f6e8e834bac::t_2858ee51adca11 40-46
+  s_ec1601938fe38f::t_f10b636f1d63e2 34-37,39
+  s_547b6ce5c7e8cc::t_d9bfcb44b04ed3 51-57,59,62-63,209,212
+plugins/mtg-card-viewer/core/api_handlers.mjs
+  s_b257b1bfdfb130::t_02b5c6bdd98a97 99,394
+plugins/mtg-card-viewer/core/public/app.js
+  s_f6943775d430fb::t_cf97cfec5ddfea 40
+  s_ec1601938fe38f::t_f10b636f1d63e2 41-45,47-48,51-53,145-146,505-506,543,665-666
+  s_be1f671b319120::t_bc65b330611ba6 46,49,54
+  s_ec1601938fe38f::t_7563f3e2f1ae82 50,55-60,372,410,650
+  s_b257b1bfdfb130::t_d2a503e183b5ac 642
+  s_547b6ce5c7e8cc::t_9a4014ef0a0a8a 542,641
+plugins/mtg-card-viewer/core/public/binders.js
+  s_ec1601938fe38f::t_f10b636f1d63e2 456-463,469,487-489,508-511,516,1545
+  s_547b6ce5c7e8cc::t_9a4014ef0a0a8a 455,505-507,512,524-525
+  s_b257b1bfdfb130::t_1c472febc3df97 526
+tests/js/scryfall_cache.test.mjs
+  s_4b4f6e8e834bac::t_ff84a2717e80a0 932,934,936,938,942-943
+  s_b257b1bfdfb130::t_af2a1f34a39f57 1380-1381,1392-1393
+  s_c18beef9b2df24::t_77ead068536f64 1198,1840-1863,2105-2106,2109-2117,2119-2130,2133,2135-2138
+  s_0f96cad75b5048::t_667d13a4312f11 1427
+  s_c18beef9b2df24::t_bd477ff2ec49ae 1199
+  s_4b4f6e8e834bac::t_2390ef12eeb3eb 1056,1072-1074,1077-1087,1091,1094,1108,1110-1111,1113-1114,1116-1120
+  s_b257b1bfdfb130::t_4e23663ad40507 1398
+  s_4b4f6e8e834bac::t_0e4696a49af0f8 316,737,739-740,754-755,765,767-768,770-771,773,778,829-841,844-859,993
+  s_4b4f6e8e834bac::t_428bcce620fcb7 1218-1236,2099-2101
+  s_a7772d41136df8::t_a3e082c1172da3 10,760,899-905,908-911,913-916,918-920,922-929,933,935,937,939-941,944-947,949-951,1004,1010,1012,1014-1015,1026-1050,1055,1057-1064,1066-1068,1070,1075-1076,1088-1090,1125-1126,1140-1154,1157,1160-1161,1163-1164,1166-1181,1240-1241,1243-1254,1258,1282-1283,1286
+  s_1d72757ed2c867::t_c738694ed88308 898,1259,1263
+  s_b257b1bfdfb130::t_13e59344570608 731-736,738,741-753,756-759,761-764,766,769,772,774-777,779-783,1366-1379,1382-1391,1394-1396
+  s_b257b1bfdfb130::t_ddb0c071a5a763 1397,2009,2026,2043,2046-2047,2051-2062,2064-2072,2148
+  s_c18beef9b2df24::t_e6cc91116f8f4c 956-957,961-968,978-981,983-984,2107-2108,2132
+  s_c18beef9b2df24::t_f32b8a276486cc 958
+  s_b257b1bfdfb130::t_924d8e66001f6a 174,315,665,712-715,719,784-787,1281,1288,1293-1294,1344,1442,1604-1606,1622-1625,1642,1656,1684,1687,1703,1803,1887,1896,1898,1942,2169,2192,2265
+  s_c18beef9b2df24::t_977317d7f00c14 2118
+  s_c18beef9b2df24::t_fe00b5fb6edb99 952-955,959-960,969-977,982,985-992,994-997,1051-1054,1065,1069,1071,1092-1093,1095-1107,1109,1112,1115,1121-1123,1182-1194,1197
+  s_547b6ce5c7e8cc::t_01627ba1a5c1ab 791-793,799-804,810,813-816,818,828,842-843,860,864,867-868,872-880,882,885,890-893,895-896,1001-1003,1005-1009,1011,1013,1016-1025,2010,2131,2134
+  s_9bf892cd4afed0::t_546ed781bdc74c 825,827
+  s_ec1601938fe38f::t_98691c8aa61c37 1200-1217
+  s_4b4f6e8e834bac::t_7660851a7b09f0 1155-1156,1158-1159,1162,1165,1237-1239,1242,1255-1257,1260-1261,1897,2139
+  s_4b4f6e8e834bac::t_cbbda1d9dec2e7 921,948,1195-1196,2074-2075,2089
+  s_547b6ce5c7e8cc::t_627db1a03d0af0 1351-1357,1360,1399-1426
+  s_4b4f6e8e834bac::t_dd0973aac57440 906-907,912,917,930-931
+  s_4b4f6e8e834bac::t_66652bff06c1e3 2063
+  s_b257b1bfdfb130::t_1475233b0caf37 795,811-812,817,819,822-824,861-863,865-866,869-871,881,883-884,886-889,894
+  s_a7772d41136df8::t_cd6ce88f2ef0c3 897,1262,2073,2076-2088,2090-2098,2102-2104
+  s_2694c6a8ef1549::t_3c0d0e1d7ee9ee 826
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "71f345fdbfa18b401eb3d5e30ea620308b51941d",
+  "prompts": {},
+  "sessions": {
+    "s_0f96cad75b5048": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2680d-fc46-7063-841b-b0e84a10b748",
+        "model": "gpt-6.1-terra"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    },
+    "s_1d72757ed2c867": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "626d3c82-716a-41b1-bc7a-24522a7db994",
+        "model": "claude-opus-5-5"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    },
+    "s_2694c6a8ef1549": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25f8e-6bbd-7c23-9d02-659833b791f2",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    },
+    "s_4b4f6e8e834bac": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a265b6-d336-7ff3-bf82-b30c41fb692f",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    },
+    "s_547b6ce5c7e8cc": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2680d-d8a1-7c92-8666-a8e7c4563052",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    },
+    "s_8684ac139d8606": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2682c-0b5a-7441-a533-941e7adba6e0",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    },
+    "s_9bf892cd4afed0": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a25fb4-512c-7a52-a452-39ea841744ec",
+        "model": "gpt-6.2-astra"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    },
+    "s_a613e476d34c04": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2681d-4013-7841-bca6-27acf918a435",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    },
+    "s_a7772d41136df8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26580-573d-77e1-ad27-803f4e0eac3d",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    },
+    "s_b257b1bfdfb130": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2656d-a8e0-7f51-839c-e860ce01aed7",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    },
+    "s_be1f671b319120": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26854-25bb-7a73-a090-2d4d0fdbd255",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": null
+    },
+    "s_c18beef9b2df24": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2658f-e09c-7710-8301-f05902f52c60",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    },
+    "s_ec1601938fe38f": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2685f-9e38-7662-8729-467952438956",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": null
+    },
+    "s_f6943775d430fb": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26845-0949-73b0-b635-fe830d8d7bb7",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}
