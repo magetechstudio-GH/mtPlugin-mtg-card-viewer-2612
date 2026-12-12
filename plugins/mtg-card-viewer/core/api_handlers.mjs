@@ -232,7 +232,8 @@ export function createApi({ store, vault, scryfall, session, translator, project
         const record = safeCached(e.en_name), card = record?.card, face = card?.faces?.[0];
         if (!card) missing++;
         if (!scryfall.fresh(record) || needsChinese(record)) {
-          const prioritized = validBinderScope(priority) && priority === (e.binder_id || 'pool');
+          const entryScope = e.entry_kind === 'deck' ? 'decks' : (e.binder_id || 'pool');
+          const prioritized = validBinderScope(priority) && priority === entryScope;
           (prioritized ? priorityNames : stale).push(e.en_name);
         }
         const type = face?.type_line || e.primary_category || '';

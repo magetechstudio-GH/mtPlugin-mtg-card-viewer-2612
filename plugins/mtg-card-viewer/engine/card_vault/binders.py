@@ -682,31 +682,104 @@ def delete_binder(conn, binder_id, *, move_to_pool=False, expected_revision=None
     return single(conn, dict(op="delete_binder", binder_id=binder_id, move_to_pool=move_to_pool), expected_revision)
 
 
+_SLOT_FIELDS = "dc.deck_id, dc.en_name, dc.role, dc.qty, dc.physical_status, dc.note"
+_OWNER_STOCK = "WHERE d.is_owner_deck=1 AND dc.physical_status IN ('genuine','proxy','in_transit')"
+_SLOT_ORDER = "ORDER BY dc.deck_id, CASE dc.role WHEN 'commander' THEN 0 ELSE 1 END, dc.en_name"
+_ALLOCATION_QUERY = f"""SELECT a.deck_id, a.en_name, a.role, a.set_code, a.collector_number,
+    a.lang, a.finish, a.qty, p.set_name, p.rarity, p.released_at, p.scryfall_id
+    FROM deck_card_printings a JOIN decks d USING(deck_id)
+    JOIN deck_cards dc USING(deck_id, en_name, role)
+    LEFT JOIN card_printings p ON p.en_name=a.en_name AND p.set_code=a.set_code
+        AND p.collector_number=a.collector_number
+    {_OWNER_STOCK}
+    ORDER BY a.deck_id, a.en_name, a.role, a.created_at, a.set_code, a.collector_number, a.lang, a.finish"""
+
+
+def deck_pool_revision(conn):
+    data = {
+        "decks": db.rows(conn, "SELECT deck_id, title, short_name FROM decks WHERE is_owner_deck=1 ORDER BY deck_id"),
+        "deck_cards": db.rows(conn, f"""SELECT {_SLOT_FIELDS}, c.zh_name, c.mana_cost, c.primary_category,
+            c.color_identity, c.is_game_changer, c.is_mdfc, c.scryfall_uri, c.binder_bucket, i.bucket
+            FROM deck_cards dc JOIN decks d USING(deck_id) JOIN cards c USING(en_name)
+            LEFT JOIN binder_items i USING(en_name) {_OWNER_STOCK} {_SLOT_ORDER}"""),
+        "deck_card_printings": db.rows(conn, _ALLOCATION_QUERY),
+    }
+    encoded = json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def deck_pool_entries(conn):
+    slots = db.rows(conn, f"""SELECT {_SLOT_FIELDS}, d.title AS deck_title, d.short_name AS deck_short_name,
+        c.zh_name, c.mana_cost, c.primary_category, c.color_identity, c.is_game_changer, c.is_mdfc,
+        c.scryfall_uri, c.binder_bucket AS card_bucket, i.bucket AS item_bucket
+        FROM deck_cards dc JOIN decks d USING(deck_id) JOIN cards c USING(en_name)
+        LEFT JOIN binder_items i USING(en_name) {_OWNER_STOCK} {_SLOT_ORDER}""")
+    by_slot = {}
+    for allocation in db.rows(conn, _ALLOCATION_QUERY):
+        key = (allocation["deck_id"], allocation["en_name"], allocation["role"])
+        by_slot.setdefault(key, []).append(allocation)
+
+    unspecified = {**EMPTY_PRINTING, **dict.fromkeys(printings.METADATA)}
+    result = []
+    for slot in slots:
+        key = (slot["deck_id"], slot["en_name"], slot["role"])
+        allocations = by_slot.get(key, [])
+        remaining = slot["qty"]
+        item_bucket, card_bucket = slot.pop("item_bucket"), slot.pop("card_bucket")
+        base = dict(slot, entry_kind="deck", read_only=True, binder_id=None, binder_name=None,
+                    page=None, pocket=None, qty_at_least=0, qty_verified=1,
+                    bucket=item_bucket or card_bucket or infer_bucket(slot["primary_category"], slot["mana_cost"]),
+                    over_allocated=sum(a["qty"] for a in allocations) > remaining)
+        for printing in [*allocations, unspecified]:
+            if remaining == 0:
+                break
+            take = min(printing.get("qty", remaining), remaining)
+            identity = (slot["deck_id"], slot["role"], slot["en_name"], *(printing[k] or "" for k in printings.ATTRS))
+            eid = "de_" + hashlib.sha256("\0".join(identity).encode("utf-8")).hexdigest()[:16]
+            result.append({**base, **printing, "qty": take, "entry_id": eid, "slot_order": len(result)})
+            remaining -= take
+    return result
+
+
 def list_binders(conn, *, migration_required=False):
     records = db.rows(conn, """SELECT b.*,count(entry_id) entry_count,coalesce(sum(qty),0) total_qty
         FROM binders b LEFT JOIN binder_entries e USING(binder_id) GROUP BY b.binder_id
         ORDER BY b.sort_order,b.binder_id""")
     pool = db.one(conn, "SELECT count(*) entry_count,coalesce(sum(qty),0) total_qty FROM binder_entries "
                   "WHERE binder_id IS NULL")
+    deck_rows = deck_pool_entries(conn)
     return dict(binders=records, pool=pool, migration_required=migration_required,
+                deck_pool=dict(entry_count=len(deck_rows), total_qty=sum(r["qty"] for r in deck_rows),
+                               deck_count=len({r["deck_id"] for r in deck_rows})),
+                deck_pool_revision=None if migration_required else deck_pool_revision(conn),
                 state_revision=None if migration_required else compute_state_revision(conn))
 
 
-def show_binder(conn, ref=None, *, pool=False, all_entries=False, by_id=False, migration_required=False):
-    if int(pool) + int(all_entries) + int(ref is not None) != 1 or (by_id and ref is None):
-        raise VaultError("INVALID_INPUT", "需要指定一个牌册、--pool 或 --all")
-    binder = None
-    where, params = "", ()
-    if pool:
-        where = "WHERE e.binder_id IS NULL"
-    elif not all_entries:
-        binder = resolve_binder(conn, ref, by_id=by_id)
-        where, params = "WHERE e.binder_id=?", (binder["binder_id"],)
-    records = db.rows(conn, """SELECT e.*,b.name binder_name,c.zh_name,c.mana_cost,c.primary_category,
+def physical_entries(conn, where, params):
+    return db.rows(conn, """SELECT e.*,b.name binder_name,c.zh_name,c.mana_cost,c.primary_category,
         c.color_identity,c.is_game_changer,c.is_mdfc,c.scryfall_uri,i.bucket,i.qty_at_least,i.qty_verified,
         p.set_name,p.rarity,p.released_at,p.scryfall_id FROM binder_entries e
         JOIN cards c USING(en_name) LEFT JOIN binders b USING(binder_id) LEFT JOIN binder_items i USING(en_name)
         LEFT JOIN card_printings p USING(en_name,set_code,collector_number) """ + where +
         " ORDER BY b.sort_order,e.binder_id,e.page,e.pocket,e.slot_order,e.entry_id", params)
-    return dict(binder=binder, entries=records, migration_required=migration_required,
+
+
+def show_binder(conn, ref=None, *, pool=False, decks=False, all_entries=False, by_id=False, migration_required=False):
+    if int(pool) + int(decks) + int(all_entries) + int(ref is not None) != 1 or (by_id and ref is None):
+        raise VaultError("INVALID_INPUT", "需要指定一个牌册、--pool、--decks 或 --all")
+    binder = None
+    where, params = "", ()
+    if ref is not None:
+        binder = resolve_binder(conn, ref, by_id=by_id)
+        where, params = "WHERE e.binder_id=?", (binder["binder_id"],)
+    elif pool:
+        where = "WHERE e.binder_id IS NULL"
+    records = [] if decks else [dict(row, entry_kind="binder", read_only=False)
+                                for row in physical_entries(conn, where, params)]
+    revision = None
+    if decks or all_entries:
+        records.extend(deck_pool_entries(conn))
+        if not migration_required:
+            revision = deck_pool_revision(conn)
+    return dict(binder=binder, entries=records, deck_pool_revision=revision, migration_required=migration_required,
                 state_revision=None if migration_required else compute_state_revision(conn))

@@ -8,7 +8,7 @@
   const validId = id => typeof id === 'string' && id.length > 0 && id.length <= 128;
   const validSeq = seq => Number.isInteger(seq) && seq >= 0;
   const validDeck = id => typeof id === 'string' && /^[A-Za-z0-9_]{1,32}$/.test(id);
-  const validBinder = id => id === 'pool' || id === 'all' || (typeof id === 'string' && /^bd_[0-9a-f]{2,29}$/.test(id));
+  const validBinder = id => id === 'pool' || id === 'decks' || id === 'all' || (typeof id === 'string' && /^bd_[0-9a-f]{2,29}$/.test(id));
   const paths = { card: '/', decks: '/decks', binders: '/binders' };
   function cardName(raw) {
     if (typeof raw !== 'string' || /[\r\n\t\0]/.test(raw)) return '';

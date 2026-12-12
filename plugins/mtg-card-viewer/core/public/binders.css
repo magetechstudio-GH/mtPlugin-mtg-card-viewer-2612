@@ -15,6 +15,9 @@ main { padding-bottom:7rem }
 .entry-table th,.entry-table td { padding:.5rem; text-align:start; border-bottom:1px solid var(--dv-line) }
 .entry-table th { color:var(--dv-muted); font-weight:500; font-size:.85rem }
 .entry-table td { overflow-wrap:anywhere }
+.entry-table .deck-link,.tile .deck-link { color:var(--dv-accent); font-weight:600; text-underline-offset:.16em }
+.entry-table .deck-link + .badge,.entry-table .card-name + .badge { margin-inline-start:.4em }
+.badge.commander,.badge.genuine,.badge.proxy,.badge.in_transit { white-space:nowrap }
 .card-name { border:none; text-align:start; color:var(--dv-accent); font-weight:650; background:transparent; padding:.25rem 0 }
 .stepper { flex-wrap:nowrap; gap:.3rem; font-variant-numeric:tabular-nums }
 .stepper button { padding:.1rem .45rem }

@@ -26,6 +26,7 @@
   <p id="token-notice" class="notice" role="status" hidden>已重新连接本项目，刷新后可同步写入令牌。 <button id="token-reload" type="button">刷新页面同步令牌</button></p>
   <p id="migration-banner" class="notice" hidden>当前牌库为 Schema v4，只读浏览已启用。请运行 schema migrate --apply 升级至 Schema v5 后编辑。</p>
   <p id="external-update-banner" class="notice" role="status" hidden>外部数据已更新，保存时将自动核对冲突</p>
+  <p id="decks-pool-notice" class="notice" hidden>套牌池由「我的套牌」中正版、代牌与在途牌张实时同步，仅供浏览；如需调整请前往对应套牌页或使用 CLI。</p>
   <h1 id="scope-title">我的牌册</h1><p id="binder-status" role="status"></p>
   <div class="bar view-controls">
     <div class="segments" aria-label="浏览方式"><button id="view-list">文字列表</button><button id="view-grid">卡图网格</button><button id="view-binder">牌册模拟</button></div>
@@ -38,6 +39,7 @@
       <small id="color-hint" hidden>无色牌在子集模式下已自动包含</small></div>
     <div class="bar"><span>法术力值</span><div id="cmcs" class="bar"></div>
       <select id="category" aria-label="类别"><option value="">全部类别</option></select></div>
+    <div id="deck-status-row" class="bar" hidden><span>套牌状态</span><div id="deck-statuses" class="bar"></div></div>
     <div class="bar"><div id="quick" class="bar"></div><button id="clear">清除筛选</button><span id="shown" role="status"></span></div>
   </section>
   <section id="pager" class="bar" aria-label="牌册翻页" hidden>
