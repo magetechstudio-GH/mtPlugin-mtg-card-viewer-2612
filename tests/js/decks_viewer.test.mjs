@@ -1029,3 +1029,18 @@ test('裁定区重试翻译时重新请求已降级的符号', async () => {
     assert.match(node.querySelector('img.mana-icon').src, /code=W&refresh=1&_r=2/);
   }
 });
+
+test('嵌入帧内未开 inPlaceNav 时弹窗单卡链接走 _self，帧内无法开弹窗', async () => {
+  const opened = [];
+  const singleton = () => ({ isDormant: () => false, isTopLevel: () => false, windowTarget: k => 'test:' + k,
+    openPeer(...args) { opened.push(structuredClone(args)); return false; } });
+  const cards = [slot('A & B', '神器', 3, { image_url_en: '/api/image?id=A' })];
+  const detail = { deck, cards, stats: deckStats(cards), tactics: [] };
+  const { context, get } = await startPanel(detail, { singleton });
+  void context.openCard('A & B');
+  const link = get('open-single');
+  assert.equal(link.href, '/?card=A+%26+B&project=p');
+  assert.equal(link.target, '_self');
+  assert.equal(link.onclick, null);
+  assert.equal(opened.length, 0);
+});

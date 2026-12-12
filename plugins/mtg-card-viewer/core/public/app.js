@@ -220,6 +220,9 @@ function deckLink(id, label) {
   } else if (host.inPlaceNav) {
     link.target = '_self';
     link.title = '在套牌页打开';
+  } else if (singleton && !singleton.isTopLevel()) {
+    link.target = '_self';
+    link.title = '在套牌页打开';
   } else {
     link.target = singleton?.isTopLevel() ? singleton.windowTarget('decks') : '_blank';
     link.title = '在套牌页打开';
