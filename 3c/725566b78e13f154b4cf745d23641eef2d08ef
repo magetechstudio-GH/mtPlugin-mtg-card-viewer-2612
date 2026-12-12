@@ -1,0 +1,27 @@
+plugins/mtg-card-viewer/core/tactics_guide.mjs
+  s_2afba2d56ccbf4::t_e6ff45001f0625 39-40
+plugins/mtg-card-viewer/core/vault_client.mjs
+  s_2afba2d56ccbf4::t_e6ff45001f0625 74-75,83,86,88,93-106,195-205,280-311,313-320,324,326-331,337,345,352-355,363,365,368,377-381,383,391-394,400,405
+tests/js/mcp_server.test.mjs
+  s_2afba2d56ccbf4::t_0586341214f5ae 402-408
+tests/js/vault_client.test.mjs
+  s_2afba2d56ccbf4::t_0586341214f5ae 3,55-60,62,95,97,113-180,193,229,337
+plugins/mtg-card-viewer/server/mcp_server.mjs
+  s_2afba2d56ccbf4::t_e6ff45001f0625 8,185,187
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "3c725566b78e13f154b4cf745d23641eef2d08ef",
+  "prompts": {},
+  "sessions": {
+    "s_2afba2d56ccbf4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "01a2686f-9b8a-78c3-9310-5bdd5fbac982",
+        "model": "unknown"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}
