@@ -211,7 +211,7 @@ export function createApi({ store, vault, scryfall, session, translator, project
       prefetching, ...await deckTactics(data.deck, guideCards) };
   });
 
-  const binderFocus = new Set(), binderUpdated = new Set();
+  const binderUpdated = new Set();
   function subscribe(listeners, fn) {
     listeners.add(fn);
     return () => listeners.delete(fn);
@@ -298,7 +298,7 @@ export function createApi({ store, vault, scryfall, session, translator, project
     return { cards };
   });
 
-  get('/api/card', async ({ name, refresh }) => {
+  async function cardDetail({ name, refresh }) {
     if (!name?.trim()) return fail(400, '缺少牌名');
     name = dictionary().names.get(name.trim().toLowerCase())?.en_name || name.trim();
     const opts = { refresh: refresh === '1' };
@@ -309,11 +309,12 @@ export function createApi({ store, vault, scryfall, session, translator, project
     if (remote.card) remote.card = { ...remote.card, color_identity: local.color_identity || remote.card.color_identity,
       zh_name: preferredZh(remote.card.zh_name, local.zh_name) };
     return { ...remote, vault: local };
-  });
+  }
+  get('/api/card', cardDetail);
 
   get('/api/stock', ({ name }) => name?.trim() ? vault.lookupCard(name, { refresh: true }) : fail(400, '缺少牌名'));
 
-  get('/api/rulings', async ({ id, name = '', zhName = '', refresh }) => {
+  async function rulings({ id, name = '', zhName = '', refresh }) {
     if (!validId(id)) return fail(400, '无效的牌张 ID');
     try {
       const rulings = await scryfall.getCardRulings(id, { refresh: refresh === '1' });
@@ -328,7 +329,8 @@ export function createApi({ store, vault, scryfall, session, translator, project
     } catch (error) {
       return { id, rulings: [], error: error.message };
     }
-  });
+  }
+  get('/api/rulings', rulings);
 
   get('/api/search', async ({ q = '' }) => {
     if (!q.trim()) return { results: [] };
@@ -390,8 +392,15 @@ export function createApi({ store, vault, scryfall, session, translator, project
   }
   return { setBinderFocus(id) {
     if (!validBinderScope(id)) throw new Error('无效的牌册 ID');
-    for (const fn of binderFocus) fn({ binder_id: id });
-  }, onBinderFocusChange: fn => subscribe(binderFocus, fn), onBinderUpdate: fn => subscribe(binderUpdated, fn),
+    session.setBinderFocus(id);
+  }, onBinderFocusChange: fn => session.onBinderFocusChange(fn), onBinderUpdate: fn => subscribe(binderUpdated, fn),
     setDeckFocus: id => session.setDeckFocus(id), onDeckFocusChange: cb => session.onDeckFocusChange(cb),
-    routes, prefetch, vaultStatus, record, dictionary, ensureReady, onFocusChange: listener => session.onFocusChange(listener) };
+    eventSnapshot() {
+      const { card, seq } = session.getFocus();
+      return { focus: { card, seq }, deck_focus: session.getDeckFocus(), binder_focus: session.getBinderFocus(),
+        mentions_version: session.state.version };
+    },
+    onFocusChange: listener => session.onFocusChange(listener),
+    onMentionsChange: listener => session.onMentionsChange(listener),
+    routes, cardDetail, rulings, prefetch, vaultStatus, record, dictionary, ensureReady };
 }

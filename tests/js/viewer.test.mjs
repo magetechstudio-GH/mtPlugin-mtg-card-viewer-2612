@@ -76,7 +76,7 @@ const balaGed = {
 // Run the shipped browser script with an in-memory card response and no polling timer.
 async function viewer(card, vault = {}, {
   getCard = () => card, cardResponse, getRulings = assert.fail, getImage = assert.fail,
-  mentions = [], getMentions = searchParams => ({
+  mentions = [], mentionsResponse, getMentions = searchParams => ({
     cards: mentions, conversationId: searchParams.get('conversationId') || '', etag: 'v1',
   }),
   host, singleton, browserUrl = '', health = assert.fail, events = () => ({ ok: false, status: 503 }), timers = {}, search = '', conversationId = '', skipSelect = false, extract = assert.fail, responseStatus = 200,
@@ -127,6 +127,7 @@ async function viewer(card, vault = {}, {
       if (pathname === '/api/image') return getImage(searchParams);
       if (pathname === '/api/card' && cardResponse) return cardResponse(searchParams.get('name'), searchParams);
       searchParams.set('conversationId', conversationId);
+      if (pathname === '/api/conversation-cards' && mentionsResponse) return mentionsResponse();
       const data = pathname === '/api/mentions/extract' ? extract(JSON.parse(init.body)) :
         pathname === '/api/stock' ? vault : pathname === '/api/rulings' ? await getRulings(searchParams.get('id')) :
         pathname === '/api/card' ? { card: getCard(searchParams.get('name')), vault } :
@@ -148,6 +149,7 @@ async function viewer(card, vault = {}, {
     byId, requests, modes, scrolls, displayArt:context.displayArt, setSession(id) { conversationId = id; },
     select: context.selectCard, poll: context.poll, choose: context.choose,
     dispatch(type, event = {}) { return listeners.get(type)(event); },
+    setHidden(hidden) { context.document.hidden = hidden; listeners.get('visibilitychange')(); },
     keydown(key, overrides = {}) {
       const event = { key, target: { closest: () => null }, defaultPrevented: false,
         preventDefault() { this.defaultPrevented = true; }, ...overrides };
@@ -788,8 +790,14 @@ function deferred() {
 
 test('粘贴提牌静默更新计数且全部请求带项目与令牌', async () => {
   const mentions = [];
-  const ui = await viewer(null, {}, {skipSelect:true, mentions, extract({text}) {
-    assert.equal(text,'Sol Ring'); mentions.push(conversationMentions[0]); return {cards:mentions};
+  let stream;
+  const ui = await viewer(null, {}, {skipSelect:true, mentions,
+    events: () => new Response(new ReadableStream({ start(c) { stream = c; } })),
+    extract({text}) {
+      assert.equal(text,'Sol Ring');
+      mentions.push(conversationMentions[0]);
+      stream.enqueue(new TextEncoder().encode('event: mentions_changed\ndata: {"version":1}\n\n'));
+      return {cards:mentions};
   }});
   await nextRender();
   ui.byId('paste-text').value = 'Sol Ring';
@@ -872,7 +880,7 @@ test('单牌直达链接忽略首屏已有焦点，后续新焦点照常切换',
   assert.equal(ui.byId('conversation').open, false);
 });
 
-test('空面板 1.5 秒轮询，事件流退避重连，离开页面取消连接和计时器', async () => {
+test('事件流不可用时每 1.5 秒轮询并重连，离开页面取消连接和计时器', async () => {
   const pending = new Map();
   const ui = await viewer(null, {}, { skipSelect: true, timers: {
     setTimeout(fn, ms) { const id = Symbol(); pending.set(id, { fn, ms }); return id; },
@@ -880,16 +888,84 @@ test('空面板 1.5 秒轮询，事件流退避重连，离开页面取消连接
   } });
   await nextRender();
   const delays = () => [...pending.values()].map(t => t.ms).sort((a, b) => a - b);
-  assert.deepEqual(delays(), [500, 1500]);
-  const [id, retry] = [...pending].find(([, t]) => t.ms === 500);
-  pending.delete(id);
-  retry.fn();
+  assert.deepEqual(delays(), [1500, 1500]);
+  const before = ui.requests.filter(r => r.pathname === '/api/conversation-cards').length;
+  for (const [id, job] of [...pending]) {
+    pending.delete(id);
+    job.fn();
+  }
   await nextRender();
-  assert.deepEqual(delays(), [1000, 1500]);
+  assert.deepEqual(delays(), [1500, 1500]);
+  assert.equal(ui.requests.filter(r => r.pathname === '/api/conversation-cards').length, before + 1);
   assert.equal(ui.requests.filter(r => r.pathname === '/api/events').length, 2);
   ui.dispatch('pagehide');
   assert.deepEqual(delays(), []);
   assert.ok(ui.requests.filter(r => r.pathname === '/api/events').every(r => r.init.signal.aborted));
+});
+
+test('单卡页用快照和提及事件刷新列表，SSE 正常时停止轮询，宿主禁用时保留轮询', async () => {
+  const makeTimers = () => {
+    const pending = new Map();
+    return { pending, setTimeout(fn, ms) { const id = Symbol(); pending.set(id, { fn, ms }); return id; },
+      clearTimeout(id) { pending.delete(id); } };
+  };
+  const listReads = ui => ui.requests.filter(r => r.pathname === '/api/conversation-cards').length;
+  const timers = makeTimers(), ready = deferred();
+  let stream, connections = 0, reads = 0;
+  const ui = await viewer(null, {}, { skipSelect: true, timers, getCard: namedCard,
+    mentionsResponse() {
+      if (++reads === 1) return Response.json({ error: '暂时无法读取提及' }, { status: 503 });
+      return Response.json({ cards: [], etag: 'v1' });
+    },
+    events: () => ++connections === 1 ? ready.promise : new Promise(() => {}),
+    health: () => Response.json({ ok: true, project_id: 'project-a' }),
+  });
+  await nextRender();
+  assert.equal(listReads(ui), 1);
+  assert.deepEqual([...timers.pending.values()].map(job => job.ms), [1500]);
+
+  ready.resolve(new Response(new ReadableStream({ start(c) { stream = c; } })));
+  const send = (event, data) => stream.enqueue(new TextEncoder().encode('event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n'));
+  send('snapshot', { focus: { card: 'Sol Ring', seq: 1 }, mentions_version: 1 });
+  await nextRender();
+  assert.equal(ui.subtitle(), 'Sol Ring');
+  assert.equal(listReads(ui), 2);
+  assert.equal(timers.pending.size, 0);
+  send('mentions_changed', { version: 2 });
+  await nextRender();
+  assert.equal(listReads(ui), 3);
+  assert.equal(timers.pending.size, 0);
+
+  stream.close();
+  await nextRender();
+  const tick = timer => {
+    const [id, job] = [...timer.pending].at(-1);
+    assert.equal(job.ms, 1500);
+    timer.pending.delete(id);
+    job.fn();
+  };
+  tick(timers);
+  await nextRender();
+  assert.equal(connections, 2);
+  const afterRecovery = listReads(ui);
+  tick(timers);
+  await nextRender();
+  assert.equal(listReads(ui), afterRecovery + 1);
+  const secondStream = ui.requests.filter(r => r.pathname === '/api/events').at(-1);
+  ui.setHidden(true);
+  assert.equal(secondStream.init.signal.aborted, true);
+  assert.equal(timers.pending.size, 0);
+  ui.dispatch('pagehide');
+
+  const hostTimers = makeTimers();
+  const embedded = await viewer(null, {}, { skipSelect: true, host: { skipSse: true }, timers: hostTimers });
+  await nextRender();
+  assert.equal(listReads(embedded), 1);
+  tick(hostTimers);
+  await nextRender();
+  assert.equal(listReads(embedded), 2);
+  assert.equal(embedded.requests.some(r => r.pathname === '/api/events'), false);
+  embedded.dispatch('pagehide');
 });
 
 test('嵌入查牌面板传会话参数，图片可使用只提供字节的独立传输', async () => {
@@ -1040,7 +1116,8 @@ for (const conflict of ['409', 'project_id', null]) test('单卡页断连后核�
   for (let i = 0; i < 6; i++) {
     assert.equal(ui.byId('server-offline').hidden, false);
     assert.equal(snapshots(), before);
-    const [id, retry] = [...jobs].find(([, job]) => job.ms === 500);
+    const [id, retry] = [...jobs].at(-1);
+    assert.equal(retry.ms, 1500);
     jobs.delete(id); retry.fn(); await nextRender();
   }
   assert.equal(ui.byId('server-offline').hidden, true);
@@ -1080,7 +1157,8 @@ test('离线直达页从 BFCache 恢复时，探活缺少项目标识则保持�
 for (const scenario of ['原会话', '新会话', '读取响应体时断线'])
 test('直达牌面断网后，同项目恢复会补拉并保持选牌固定 · ' + scenario, async () => {
   const names = [];
-  let retry, online = false, probes = 0;
+  const pending = new Map();
+  let online = false, probes = 0;
   const ui = await viewer(null, {}, {
     search:'?card=Opt', skipSelect:true, conversationId:'session-1', mentions:[{en_name:'Forest', last_step:1}],
     cardResponse(name) {
@@ -1098,7 +1176,10 @@ test('直达牌面断网后，同项目恢复会补拉并保持选牌固定 · '
       probes++;
       return Response.json({ok:true, project_id:'project-a'});
     },
-    timers:{setTimeout(fn, ms) { if (ms === 500) retry = fn; }},
+    timers:{
+      setTimeout(fn, ms) { const id = Symbol(); pending.set(id, { fn, ms }); return id; },
+      clearTimeout(id) { pending.delete(id); },
+    },
   });
   await nextRender();
   assert.equal(ui.byId('server-offline').hidden, false);
@@ -1106,7 +1187,11 @@ test('直达牌面断网后，同项目恢复会补拉并保持选牌固定 · '
   assert.deepEqual(names, ['Opt']);
   if (scenario === '新会话') ui.setSession('session-2');
   online = true;
-  retry();
+  for (const [id, job] of [...pending]) {
+    if (job.ms !== 1500) continue;
+    pending.delete(id);
+    job.fn();
+  }
   await nextRender();
   assert.equal(probes, 1);
   assert.equal(ui.byId('server-offline').hidden, true);

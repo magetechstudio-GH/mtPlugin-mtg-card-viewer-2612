@@ -6,7 +6,7 @@
 
 1. **MCP 服务与本地面板（`server/` + `core/`，Node.js 20+）**：
    - `server/mcp_server.mjs` 通过 stdio 向 WorkBuddy 暴露 10 个只读/聚焦工具（`mtg_vault_status`、`mtg_lookup_card`、`mtg_get_rulings`、`mtg_open_viewer`、`mtg_vault_search`、`mtg_record_mentions`、`mtg_list_decks`、`mtg_open_deck_viewer`、`mtg_list_binders`、`mtg_open_binder_viewer`），启动时从 `.codebuddy-plugin/plugin.json` 动态读取版本号。
-   - `server/http_server.mjs` 仅在 `127.0.0.1` 监听本地端口，提供查牌面板静态资源、REST API 及 `GET /api/events` SSE 推送，使对话中的所有查牌链接复用同一个右侧预览标签页并在切牌时原地聚焦。
+   - `server/http_server.mjs` 仅在 `127.0.0.1` 监听本地端口，提供查牌面板静态资源、REST API 及 `GET /api/events` SSE 推送，使对话中的所有查牌链接复用同一个右侧预览标签页并在切牌时原地聚焦。HTTP 与 MCP 的单卡详情和裁定入口共用 `createApi` 提供的 `cardDetail` 和 `rulings` 业务函数。
    - `core/scryfall_client.mjs` 与 `core/cache_store.mjs` 负责 Scryfall 卡面/官方裁定拉取与本地持久化缓存；`core/translator.mjs` 仅负责可选的官方裁定 AI 简体中文翻译（卡面中文依序查询 Scryfall 简中、mtgch.com 与 Scryfall 繁中）。
 2. **WorkBuddy 技能层（`skills/`）**：
    - `skills/mtg-card-viewer/SKILL.md`：规范工作区确认、默认正文牌名加链、单标签页原地聚焦与查牌体验。
@@ -19,9 +19,13 @@
 
 宿主发出 `notifications/initialized` 后，服务按 roots、工作区环境变量的顺序尝试预热 HTTP 监听。没有工作区时，首次工具调用可提供 `repo_dir`。预热只创建项目会话，首个需要牌库的请求才触发字典刷新，并发请求共享这次刷新。`/api/health` 和 SSE 可直接使用。
 
-监听关闭后，下次工具调用在原会话内重绑，继续使用原来的写入令牌、提及记录和 Scryfall 冷却状态。首选端口被占用时，`mtg_vault_status` 给出实际链接、首选端口和回退标记。stdio 关闭时服务自然退出。SIGTERM、SIGINT 和致命异常的退出码分别为 143、130 和 1。缓存目录内的 `mcp-lifecycle.log` 仅记录枚举事件、项目摘要和运行字段，当前文件与一份轮转备份各限 256 KiB，权限为 0600。
+监听关闭后，下次工具调用在原会话内重绑，继续使用原来的写入令牌、会话状态和 Scryfall 冷却状态。首选端口被占用时，`mtg_vault_status` 给出实际链接、首选端口和回退标记。stdio 关闭时服务自然退出。SIGTERM、SIGINT 和致命异常的退出码分别为 143、130 和 1。缓存目录内的 `mcp-lifecycle.log` 仅记录枚举事件、项目摘要和运行字段，当前文件与一份轮转备份各限 256 KiB，权限为 0600。
 
-面板断连后重试 SSE，同项目健康检查通过后才恢复内容或同步牌册写入令牌。项目冲突时页面停止自动重连和刷新。牌册页保留会话草稿，存在草稿或打开的对话框时由用户选择刷新。保存接口分别报告来源被拒和写入令牌失效，只有令牌失效会提供同步按钮。
+`server/session_mentions.mjs` 在 `<cacheDir>/<projectId>/sessions/<sessionId>.json` 保存提及条目 `cards`、三类焦点 `focus`、`deck_focus`、`binder_focus` 以及 `cleared` 和 `version`。修改前重读该文件，补齐旧文件缺少的字段，并在最新磁盘状态上累加提及、设置焦点或清空。焦点各自递增，清空递增 `cleared` 并移除提及条目。写入先创建权限为 0600 的临时文件，再原子替换会话文件。会话读取与事件通知使用进程内状态。
+
+SSE 每次连接先发 `snapshot`，包含三类焦点和 `mentions_version`，随后发 `focus`、`deck_focus`、`binder_focus` 和 `binder_updated` 增量事件。登记或清空提及后发 `mentions_changed`，携带新版本号。三页通过 `viewer_connection.js` 共用 SSE 订阅。断线后每 1.5 秒重连，页面隐藏或发生项目冲突时停止订阅。套牌页与牌册页仅应用序号更大的焦点，牌册页整页刷新以同步令牌时延续已应用的序号。
+
+单卡页首次加载、收到快照或提及变更时读取 `/api/conversation-cards`。等待 SSE 恢复或宿主设置 `skipSse` 时，每 1.5 秒轮询，连接正常时由事件触发读取。面板显示离线后须通过同项目健康检查才恢复内容或同步牌册写入令牌。项目冲突时页面停止自动重连和刷新。牌册页保留会话草稿，存在草稿或打开的对话框时由用户选择刷新。保存接口分别报告来源被拒和写入令牌失效，只有令牌失效会提供同步按钮。
 
 离线面板从挂起或浏览器往返缓存恢复时仍须探活。带项目标识的面板在探活响应缺少有效项目标识时保持离线。单卡详情请求在连接或读取 JSON 响应体时断网，同项目重连后先同步会话，再按断线时的牌名和固定状态补拉详情。单卡强制刷新每次只等待一次字典就绪。单卡页顶部刷新在裁定展开时只刷新裁定，合上时刷新卡面。生命周期日志只接受白名单中的错误名称和错误码。
 
@@ -57,7 +61,7 @@ mtgch 返回 429 时，后台立即将当前牌和本轮其余未解决牌交给
 
 ## 卡表面板与不可变 ID
 
-卡表链接以 `deck_id` 定位。自动导入和复制分配新 ID，改名、改作者都保留 ID。面板通过 `GET /api/decks` 列出套牌，用 `GET /api/deck?id=…` 严格按 ID 读取。同一项目的三个面板共享 HTTP 服务、令牌、库存字典与 Scryfall 缓存。会话分别广播单卡 `focus`、套牌 `deck_focus`、牌册 `binder_focus` 和 `binder_updated` 事件。
+卡表链接以 `deck_id` 定位。自动导入和复制分配新 ID，改名、改作者都保留 ID。面板通过 `GET /api/decks` 列出套牌，用 `GET /api/deck?id=…` 严格按 ID 读取。同一项目的三个面板共享 HTTP 服务、令牌、库存字典与 Scryfall 缓存。
 
 卡表响应包含槽位、按张数统计的非地法术力曲线、MDFC 地牌数和本地战术快照。缺失的卡面元数据按批补齐，失败的牌名冷却五分钟。卡图仅在靠近视口时加载，打开单卡浮窗会中止网格图片请求。浮窗按需读取裁定和库存。
 
@@ -65,6 +69,7 @@ mtgch 返回 429 时，后台立即将当前牌和本轮其余未解决牌交给
 
 | 设计沿革 | 索引与浏览方式 |
 | --- | --- |
+| 会话与焦点状态方案四 | 同一会话文件保存提及和三类焦点。三页共用 SSE 订阅，初连与重连先同步快照。 |
 | 共享卡面缓存别名修订 | 英文预热与中文刷新保留已学别名，共用别名失去当前归属时索引回退到仍拥有它的牌。 |
 | 单卡中文状态方案三复审修订 | 恢复基线的请求合并键和印刷图失效判据。切牌后按当前详情的请求管理刷新按钮。 |
 | 单卡中文状态方案三 | 恢复基线的请求序号和回退逻辑。卡面和指定印刷使用新状态字段，手动刷新按请求键排队。 |

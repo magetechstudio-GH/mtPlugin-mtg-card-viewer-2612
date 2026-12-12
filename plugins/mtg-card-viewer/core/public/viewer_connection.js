@@ -1,9 +1,10 @@
 'use strict';
 
 // All three pages use the project in their link, including for reconnect probes.
-window.createViewerConnection = function ({ project, host, meta, inactive, interruptStream, stop, recover }) {
+window.createViewerConnection = function ({ project, host, meta, inactive, stop, recover, onEvent, onStreamState }) {
   const offlineNotice = document.getElementById('server-offline');
   let serverOffline = false, conflict = false;
+  let streamController, reconnectTimer, streamConnected = false;
   const conflictMessage = '该链接属于另一项目，请在当前对话重新打开';
   function resetOffline() {
     serverOffline = false;
@@ -13,6 +14,7 @@ window.createViewerConnection = function ({ project, host, meta, inactive, inter
     conflict = true;
     resetOffline();
     document.getElementById('conflict').hidden = false;
+    stopStream();
     stop();
   }
   function markOffline(signal) {
@@ -20,7 +22,7 @@ window.createViewerConnection = function ({ project, host, meta, inactive, inter
     if (!serverOffline) {
       serverOffline = true;
       offlineNotice.hidden = false;
-      interruptStream();
+      if (streamController?.signal !== signal) streamController?.abort();
     }
   }
   function networkFailure(error, signal) {
@@ -69,9 +71,72 @@ window.createViewerConnection = function ({ project, host, meta, inactive, inter
     }
     if (!response.ok || data?.ok !== true) return false;
     resetOffline();
-    recover();
+    await recover();
     return true;
   }
-  return { request, read, readJson, connected, showConflict,
+
+  const canStream = () => !host.skipSse && !conflict && !inactive() && !document.hidden;
+  function setStreamConnected(value) {
+    if (streamConnected === value) return;
+    streamConnected = value;
+    onStreamState?.(value);
+  }
+  function stopStream() {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = undefined;
+    const controller = streamController;
+    streamController = undefined;
+    controller?.abort();
+    setStreamConnected(false);
+  }
+  async function subscribe(retry = false) {
+    if (!canStream() || streamController || reconnectTimer !== undefined) return;
+    const controller = streamController = new AbortController();
+    const { signal } = controller;
+    try {
+      // Verify the project on retry so REST can recover while the new stream is pending.
+      if (retry && serverOffline && !await connected(signal)) return;
+      if (signal.aborted || !canStream()) return;
+      const response = await request('/api/events', {}, null, signal);
+      if (!response.ok || signal.aborted || !canStream()) return;
+      if (serverOffline && !await connected(signal)) return;
+      if (signal.aborted || !canStream()) return;
+      const reader = response.body.getReader(), decoder = new TextDecoder();
+      signal.addEventListener('abort', () => { void reader.cancel().catch(() => {}); }, { once: true });
+      setStreamConnected(true);
+      let buffer = '';
+      while (!signal.aborted) {
+        const { value, done } = await read(reader, signal);
+        if (done || signal.aborted) break;
+        buffer += decoder.decode(value, { stream: true });
+        let end;
+        while (!signal.aborted && (end = buffer.indexOf('\n\n')) >= 0) {
+          const lines = buffer.slice(0, end).split('\n');
+          buffer = buffer.slice(end + 2);
+          const event = lines.find(line => line.startsWith('event:'));
+          const data = lines.find(line => line.startsWith('data:'));
+          if (event && data) onEvent(event.slice(6).trim(), JSON.parse(data.slice(5)));
+        }
+      }
+    } catch { /* Retry while the page is active. */ }
+    finally {
+      controller.abort();
+      if (streamController === controller) {
+        streamController = undefined;
+        if (canStream()) reconnectTimer = setTimeout(() => {
+          reconnectTimer = undefined;
+          void subscribe(true);
+        }, 1500);
+        setStreamConnected(false);
+      }
+    }
+  }
+  function updateStreamVisibility() {
+    if (document.hidden) stopStream();
+    else void subscribe();
+  }
+
+  return { request, readJson, subscribe, stopStream, updateStreamVisibility, showConflict,
+    get streamConnected() { return streamConnected; },
     get offline() { return serverOffline; }, get conflict() { return conflict; } };
 };

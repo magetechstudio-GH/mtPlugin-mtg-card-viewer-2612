@@ -14,9 +14,9 @@ const meta = name => document.querySelector('meta[name="' + name + '"]')?.conten
 const project = params('project') || meta('viewer-project');
 const connection = window.createViewerConnection({
   project, host, meta, inactive: () => hiddenPage || singleton?.isDormant(),
-  interruptStream: () => eventController?.abort(),
+  onEvent: receiveEvent,
   stop() {
-    cancelMetaRefresh(); clearInterval(pollTimer); clearTimeout(reconnect); eventController?.abort();
+    cancelMetaRefresh(); clearInterval(pollTimer);
     $('token-notice').hidden = $('save-token-reload').hidden = true;
   },
   recover() {
@@ -24,7 +24,7 @@ const connection = window.createViewerConnection({
     else $('token-notice').hidden = false;
   },
 });
-const { request } = connection;
+const { request, subscribe } = connection;
 async function api(path, query = {}, body) {
   const response = await request('/api/' + path, query, body);
   const data = await connection.readJson(response);
@@ -34,7 +34,7 @@ async function api(path, query = {}, body) {
 }
 
 const modal = $('card-modal');
-let visible = [], hiddenPage = false, eventController, reconnect;
+let visible = [], hiddenPage = false, lastFocusSeq = history.state?.binderFocusSeq ?? 0;
 let selected = '', card, vault, face = 0, artLang = 'en', mode = 'zh', modalSeq = 0;
 const pressed = (b, value) => b.setAttribute('aria-pressed', String(value));
 const images = new Map(), requests = new Map(), nearby = new Set(), failed = new Set();
@@ -658,8 +658,8 @@ function safeReloadPage() {
   const url = new URL(location.href);
   if (project && !url.searchParams.has('project')) {
     url.searchParams.set('project', project);
-    history.replaceState(null, '', url);
   }
+  history.replaceState({ ...history.state, binderFocusSeq: lastFocusSeq }, '', url);
   window.removeEventListener('beforeunload', preventUnload);
   protecting = false;
   (host.reload || (() => location.reload()))();
@@ -1572,56 +1572,38 @@ async function focusRequested(id) {
   if (!id) return;
   if (['pool','decks','all'].includes(id) || binderBy(id) || !server.state_revision) { focusScope(id); return; }
   // A peer may focus a binder created since our last directory read.
+  const focusSeq = lastFocusSeq;
   try {
     const seq = ++snapshotRequest, state = await readSnapshot();
-    if (seq !== snapshotRequest || saving || !state.binders.some(b => b.binder_id === id)) return;
+    if (seq !== snapshotRequest || focusSeq !== lastFocusSeq || saving || !state.binders.some(b => b.binder_id === id)) return;
     if (hasDirtyDraft()) external ||= draft.revision !== state.state_revision;
     useSnapshot(state); focusScope(id);
   } catch (error) { $('binder-status').textContent = error.message; }
 }
-function receiveEvent(text) {
-  const lines = text.split('\n'), line = lines.find(s => s.startsWith('data:'));
-  if (!line) return;
-  const event = JSON.parse(line.slice(5));
-  if (lines.includes('event: binder_focus') && event.binder_id) void focusRequested(event.binder_id);
-  if (lines.includes('event: binder_updated')) void revisionChanged(event.revision);
-}
-async function subscribe() {
-  if (host.skipSse || connection.conflict || hiddenPage || singleton?.isDormant()) return;
-  const controller = eventController = new AbortController();
-  try {
-    const res = await request('/api/events',{},null,controller.signal);
-    if (!res.ok) throw Error();
-    if (!await connection.connected(controller.signal)) return;
-    const reader = res.body.getReader(), decoder = new TextDecoder();
-    let buffer = '';
-    while (!controller.signal.aborted) {
-      const {value,done} = await connection.read(reader, controller.signal); if (done || controller.signal.aborted) break;
-      buffer += decoder.decode(value,{stream:true});
-      let end;
-      while ((end = buffer.indexOf('\n\n')) >= 0) {
-        receiveEvent(buffer.slice(0,end)); buffer = buffer.slice(end+2);
-      }
-    }
-  } catch { /* Reconnect while active. */ }
-  finally {
-    controller.abort();
-    if (!connection.conflict && !hiddenPage && eventController === controller) reconnect = setTimeout(subscribe,1500);
+function receiveEvent(event, data) {
+  if (event === 'binder_updated') void revisionChanged(data.revision);
+  const focus = event === 'snapshot' ? data.binder_focus : event === 'binder_focus' ? data : null;
+  if (focus?.binder_id && focus.seq > lastFocusSeq) {
+    lastFocusSeq = focus.seq;
+    void focusRequested(focus.binder_id);
   }
 }
 function onSuspend() {
-  hiddenPage = true; ++snapshotRequest; cancelMetaRefresh(); clearInterval(pollTimer); clearTimeout(reconnect); eventController?.abort(); clearImages();
+  hiddenPage = true; ++snapshotRequest; cancelMetaRefresh(); clearInterval(pollTimer); connection.stopStream(); clearImages();
   clearRefreshes();
   for (const id of ['lightbox','card-modal','slot-modal','binder-modal','entry-modal']) if ($(id).open) $(id).close();
 }
 function start() {
   if (connection.conflict) return;
-  hiddenPage = false; clearInterval(pollTimer); clearTimeout(reconnect); eventController?.abort();
+  hiddenPage = false; clearInterval(pollTimer);
   void subscribe();
   if (!connection.offline) void reload();
   pollTimer = setInterval(poll,60000);
 }
-document.addEventListener('visibilitychange',() => { if (!document.hidden) void poll(); });
+document.addEventListener('visibilitychange', () => {
+  connection.updateStreamVisibility();
+  if (!document.hidden) void poll();
+});
 const singleton = window.MTGViewerSingleton.createController({
   kind:'binders',scope:project || 'default',canYield:() => !hasDirtyDraft(),
   initialCommand:initialBinder ? {action:'focus_binder',binderId:initialBinder} : null,

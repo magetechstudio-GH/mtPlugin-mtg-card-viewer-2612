@@ -15,8 +15,12 @@ const meta = name => document.querySelector('meta[name="' + name + '"]')?.conten
 const project = params('project') || meta('viewer-project');
 const connection = window.createViewerConnection({
   project, host, meta, inactive: () => suspended || singleton?.isDormant(),
-  interruptStream: () => streamController?.abort(),
-  stop() { clearTimeout(timer); clearTimeout(reconnectTimer); streamController?.abort(); },
+  stop() { clearTimeout(timer); },
+  onEvent: receiveEvent,
+  onStreamState(connected) {
+    if (connected) clearTimeout(timer);
+    else schedulePoll();
+  },
   async recover() {
     const retryCard = (cardOfflineFailure || $('detail').inert) ? selected : '';
     const retryPinned = pinned;
@@ -26,7 +30,7 @@ const connection = window.createViewerConnection({
     else if (selected && (card || vault)) renderDetail();
   },
 });
-const { request } = connection;
+const { request, subscribe } = connection;
 async function api(path, query = {}, body) {
   const response = await request('/api/' + path, query, body);
   const data = await connection.readJson(response);
@@ -82,56 +86,30 @@ function renderList() {
   $('mentions').replaceChildren(...rows);
   $('list-status').textContent = rows.length ? '' : cards.length ? '本对话暂无已持有的牌。' : '当前对话暂未检测到万智牌，可直接在上框搜索。';
 }
-let lastFocusSeq = 0, hasSnapshot = false, streamController, reconnectTimer, retryMs = 500, suspended = false;
+let lastFocusSeq = 0, hasSnapshot = false, suspended = false, extracting = 0;
 function applyFocus(focus, keepSelection = false) {
   if (!focus?.card || !(focus.seq > lastFocusSeq)) return;
   lastFocusSeq = focus.seq;
   if (!keepSelection) selectCard(focus.card);
 }
 
-async function subscribe() {
-  if (host.skipSse || connection.conflict || suspended || singleton?.isDormant()) return;
-  if (streamController) return;
-  const controller = new AbortController();
-  streamController = controller;
-  try {
-    const response = await request('/api/events', {}, undefined, controller.signal);
-    if (!response.ok) throw new Error('HTTP ' + response.status);
-    retryMs = 500;
-    if (!await connection.connected(controller.signal)) return;
-    const reader = response.body.getReader();
-    const decoder = new TextDecoder();
-    let buffer = '';
-    while (!controller.signal.aborted) {
-      const { value, done } = await connection.read(reader, controller.signal);
-      if (done || controller.signal.aborted) break;
-      buffer += decoder.decode(value, { stream: true });
-      let end;
-      while ((end = buffer.indexOf('\n\n')) >= 0) {
-        const frame = buffer.slice(0, end);
-        buffer = buffer.slice(end + 2);
-        const lines = frame.split('\n');
-        const data = lines.find(line => line.startsWith('data:'));
-        if (data && lines.includes('event: focus')) applyFocus(JSON.parse(data.slice(5)));
-      }
-    }
-  } catch {
-    // Retry below while this page owns the stream.
-  } finally {
-    controller.abort();
-    if (!connection.conflict && !suspended && streamController === controller) {
-      reconnectTimer = setTimeout(() => {
-        streamController = null;
-        void subscribe();
-      }, retryMs);
-      retryMs = Math.min(retryMs * 2, 10000);
-    }
+function receiveEvent(event, data) {
+  if (event === 'focus') applyFocus(data);
+  if (event === 'snapshot') {
+    applyFocus(data.focus, !hasSnapshot && pinned);
+    hasSnapshot = true;
   }
+  if (event === 'snapshot' || event === 'mentions_changed') void poll(extracting > 0);
+}
+function schedulePoll() {
+  if (connection.streamConnected || connection.conflict || connection.offline ||
+      document.hidden || suspended || singleton?.isDormant()) return;
+  clearTimeout(timer);
+  timer = setTimeout(poll, 1500);
 }
 
 async function poll(listOnly = false) {
-  if (suspended || connection.conflict) return;
-  if (connection.offline) { void subscribe(); return; }
+  if (suspended || connection.conflict || connection.offline) return;
   clearTimeout(timer);
   const seq = ++pollSeq;
   try {
@@ -150,7 +128,6 @@ async function poll(listOnly = false) {
     boundId = serverId;
     applyFocus(result.focus, !hasSnapshot && pinned);
     hasSnapshot = true;
-    void subscribe();
     if (!result.unchanged) {
       etag = result.etag;
       cards = result.cards;
@@ -160,10 +137,9 @@ async function poll(listOnly = false) {
       if (listOnly !== true && !lastFocusSeq && !pinned && latest && latest.en_name !== selected) selectCard(latest.en_name, false);
     }
   } catch (error) {
-    if (error.networkOffline) void subscribe();
     if (seq === pollSeq) $('list-status').textContent = '读取对话失败 · ' + error.message;
   } finally {
-    if (seq === pollSeq && !connection.conflict && !connection.offline) timer = setTimeout(poll, 1500);
+    if (seq === pollSeq) schedulePoll();
   }
 }
 
@@ -652,11 +628,13 @@ refreshButton.onclick = () => {
   if (selected) return selectCard(selected, pinned, true);
 };
 $('extract').onclick = async () => {
+  extracting++;
   try {
     const { cards } = await api('mentions/extract', {}, { text: $('paste-text').value });
     $('paste-result').textContent = '识别到 ' + cards.length + ' 张牌';
     await poll(true);
   } catch (error) { $('paste-result').textContent = error.message; }
+  finally { extracting--; }
 };
 function onSuspend() {
   suspended = true;
@@ -666,16 +644,15 @@ function onSuspend() {
   syncRefreshButton();
   clearTimeout(timer);
   clearTimeout(debounce);
-  clearTimeout(reconnectTimer);
-  streamController?.abort();
-  streamController = null;
+  connection.stopStream();
   if ($('lightbox').open) $('lightbox').close();
   void displayArt(null);
 }
 function onResume() {
   if (connection.conflict) return;
   suspended = false;
-  if (connection.offline) { void subscribe(); return; }
+  void subscribe();
+  if (connection.offline) return;
   if (selected && $('detail').inert) void selectCard(selected, pinned);
   else if (card || vault) renderDetail();
   void poll();
@@ -720,7 +697,9 @@ if (!singleton) {
   window.addEventListener('pageshow', () => { if (suspended) onResume(); });
 }
 document.addEventListener('visibilitychange', () => {
-  if (!document.hidden && !suspended && !singleton?.isDormant()) void poll();
+  connection.updateStreamVisibility();
+  if (document.hidden) clearTimeout(timer);
+  else if (!suspended && !singleton?.isDormant() && !connection.streamConnected) void poll();
 });
 const themeQuery = window.matchMedia('(prefers-color-scheme: dark)');
 let manualTheme;
@@ -740,3 +719,4 @@ themeQuery.addEventListener('change', syncTheme);
 if (host.hidePaste) $('paste').hidden = true;
 if (params('card')) selectCard(params('card'));
 poll();
+void subscribe();
