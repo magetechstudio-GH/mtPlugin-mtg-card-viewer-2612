@@ -1,0 +1,19 @@
+docs/reviews/2026-12-11_设计修改方案.md
+  s_2afba2d56ccbf4::t_9b248cf2eeb757 132-159
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "eb2f6d8e76a8fbd8353cf49da54893147f3a75ed",
+  "prompts": {},
+  "sessions": {
+    "s_2afba2d56ccbf4": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "01a2686f-9b8a-78c3-9310-5bdd5fbac982",
+        "model": "unknown"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}
