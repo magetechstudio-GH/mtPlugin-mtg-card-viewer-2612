@@ -115,18 +115,13 @@ export async function startHttp({ projectId, api, token = randomBytes(32).toStri
       };
       res.once('close', release);
       try {
-        unsubscribes.push(api.onFocusChange(({ card, seq }) => {
-          res.write('event: focus\ndata: ' + JSON.stringify({ card, seq }) + '\n\n');
-        }));
-        unsubscribes.push(api.onDeckFocusChange?.(focus => {
-          res.write('event: deck_focus\ndata: ' + JSON.stringify(focus) + '\n\n');
-        }));
-        unsubscribes.push(api.onBinderFocusChange?.(focus => {
-          res.write('event: binder_focus\ndata: ' + JSON.stringify(focus) + '\n\n');
-        }));
-        unsubscribes.push(api.onBinderUpdate?.(({ revision }) => {
-          res.write('event: binder_updated\ndata: ' + JSON.stringify({ revision }) + '\n\n');
-        }));
+        const sendEvent = (event, data) => res.write('event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n');
+        sendEvent('snapshot', api.eventSnapshot());
+        unsubscribes.push(api.onFocusChange(({ card, seq }) => sendEvent('focus', { card, seq })));
+        unsubscribes.push(api.onDeckFocusChange?.(focus => sendEvent('deck_focus', focus)));
+        unsubscribes.push(api.onBinderFocusChange?.(focus => sendEvent('binder_focus', focus)));
+        unsubscribes.push(api.onBinderUpdate?.(({ revision }) => sendEvent('binder_updated', { revision })));
+        unsubscribes.push(api.onMentionsChange?.(change => sendEvent('mentions_changed', change)));
         heartbeat = setInterval(() => res.write(': ping\n\n'), 25000);
       } catch (error) {
         release();

@@ -42,7 +42,7 @@ function element(tag) {
   };
 }
 const reply = (data,status = 200) => ({ok:status < 400,status,json:async () => structuredClone(data)});
-async function panel({state = snapshot(),storage = new Map(),id = bid,loopback = '',response,binderServer,readDetail,cardDetail,cardResponse,health = assert.fail,skipSse = true} = {}) {
+async function panel({state = snapshot(),storage = new Map(),id = bid,loopback = '',response,binderServer,readDetail,cardDetail,cardResponse,health = assert.fail,skipSse = true,historyState} = {}) {
   const nodes = new Map();
   for (const [tagMarkup, tag, id] of html.matchAll(/<(\w+)\b[^>]*\bid="([^"]+)"[^>]*>/g)) {
     const node = element(tag);
@@ -70,7 +70,7 @@ async function panel({state = snapshot(),storage = new Map(),id = bid,loopback =
   const timer = (fn,ms) => { timers.push({fn,ms}); return timers.length; };
   const ctx = {window,document,location,URL,URLSearchParams,crypto:{randomUUID},AbortController,TextDecoder,Blob,
     setInterval:timer,clearInterval(){},setTimeout:timer,clearTimeout(id){ if (timers[id-1]) timers[id-1].cleared = true; },sessionStorage:storageAPI,localStorage:storageAPI,
-    history:{replaceState(a,b,url) { location.href = url.href; }},
+    history:{state:historyState,replaceState(state,b,url) { this.state = state; location.href = url.href; }},
     IntersectionObserver:class { constructor(fn) { observe = fn; } observe(n) { observed.add(n); } disconnect() { observed.clear(); } },
     async fetch(path,opts) {
       const url = new URL(path,location), route = url.pathname, body = opts.body && JSON.parse(opts.body);
@@ -483,7 +483,7 @@ test('单例聚焦、两种休眠原因、回收、侧边栏链接与独立的�
   assert.equal(p.owner.kind,'binders'); assert.equal(p.owner.scope,'p'); assert.equal(p.owner.initialCommand.binderId,bid);
   p.get('nav-card').click(); p.get('nav-decks').click();
   assert.deepEqual(p.peers.map(a=>a[0]),['card','decks']);
-  p.sendEvent('binder_focus',{binder_id:'all'}); await wait(); assert.equal(p.get('binder-select').value,'all');
+  p.sendEvent('binder_focus',{binder_id:'all',seq:1}); await wait(); assert.equal(p.get('binder-select').value,'all');
   p.state.entries[0].qty = 7; p.state.state_revision = 'b'.repeat(64);
   const poll = p.timers.find(t=>t.ms===60000).fn;
   const before = p.requests.length; p.ctx.document.hidden = true; await poll(); assert.equal(p.requests.length,before);
@@ -683,6 +683,60 @@ test('单卡弹窗内切换下一张前发生跨页聚焦刷新，点编辑仍�
   assert.match(allNodes(p.get('save-conflicts')).map(n=>n.textContent).join(' '),/qty：1 → 5/);
 });
 
+test('牌册页首条快照保留直链选择，后续增量和重连快照应用较新焦点', async () => {
+  const p = await panel({ id: bid, skipSse: false });
+  const select = p.get('binder-select');
+  assert.equal(select.value, bid);
+
+  p.sendEvent('snapshot', { binder_focus: { binder_id: 'all', seq: 2 } });
+  await wait();
+  assert.equal(select.value, bid);
+  p.sendEvent('binder_focus', { binder_id: 'all', seq: 2 });
+  await wait();
+  assert.equal(select.value, bid);
+  p.sendEvent('binder_focus', { binder_id: 'all', seq: 3 });
+  await wait();
+  assert.equal(select.value, 'all');
+
+  p.owner.onSuspend();
+  p.owner.onResume();
+  p.sendEvent('snapshot', { binder_focus: { binder_id: 'decks', seq: 4 } });
+  await wait();
+  assert.equal(select.value, 'decks');
+});
+
+test('牌册页重连刷新后忽略已应用的焦点，并应用更新的快照与增量', async () => {
+  const health = () => reply({ ok: true, project_id: 'p' });
+  const p = await panel({ id: '', skipSse: false, health });
+  p.sendEvent('snapshot', { binder_focus: { binder_id: 'all', seq: 1 } });
+  await wait();
+  assert.equal(p.get('binder-select').value, 'all');
+  p.change('binder-select', 'decks');
+
+  let reopened;
+  p.ctx.window.__MTG_HOST__.reload = () => {
+    reopened = panel({ skipSse: false, health,
+      id: p.ctx.location.searchParams.get('binder'), historyState: p.ctx.history.state });
+  };
+  p.disconnect();
+  await wait();
+  p.timers.at(-1).fn();
+  await wait();
+  const reloaded = await reopened;
+  reloaded.sendEvent('snapshot', { binder_focus: { binder_id: 'all', seq: 1 } });
+  await wait();
+  assert.equal(reloaded.get('binder-select').value, 'decks');
+
+  reloaded.sendEvent('binder_focus', { binder_id: 'pool', seq: 2 });
+  await wait();
+  assert.equal(reloaded.get('binder-select').value, 'pool');
+  reloaded.owner.onSuspend();
+  reloaded.owner.onResume();
+  reloaded.sendEvent('snapshot', { binder_focus: { binder_id: 'all', seq: 3 } });
+  await wait();
+  assert.equal(reloaded.get('binder-select').value, 'all');
+});
+
 for (const mode of ['clean', 'draft', 'dialog', '409', 'project_id']) test('牌册页断连恢复 · ' + mode, async () => {
   let reloads = 0, probes = 0;
   const p = await panel({skipSse:false, health:query => {
@@ -710,7 +764,7 @@ for (const mode of ['clean', 'draft', 'dialog', '409', 'project_id']) test('牌�
   if (['409', 'project_id'].includes(mode)) {
     assert.equal(p.get('conflict').hidden, false);
     const count = p.requests.length;
-    await p.ctx.poll(); await p.ctx.subscribe(); p.ctx.safeReloadPage();
+    await p.ctx.poll(); await runInNewContext('subscribe()', p.ctx); p.ctx.safeReloadPage();
     assert.equal(p.requests.length, count);
     assert.equal(reloads, 0);
   } else if (mode === 'clean') assert.equal(reloads, 1);

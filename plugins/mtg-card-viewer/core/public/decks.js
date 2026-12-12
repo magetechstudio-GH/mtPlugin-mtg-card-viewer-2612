@@ -35,17 +35,18 @@ function formatBinderLocations(entries = [], slotQty = 1) {
 }
 const host = window.__MTG_HOST__ || {};
 const params = key => new URLSearchParams(location.search).get(key) || new URLSearchParams(host.search).get(key);
+const initialDeck = params('deck');
 const meta = name => document.querySelector('meta[name="' + name + '"]')?.content || '';
 const project = params('project') || meta('viewer-project');
 const connection = window.createViewerConnection({
   project, host, meta, inactive: () => hiddenPage || singleton?.isDormant(),
-  interruptStream: () => eventController?.abort(),
-  stop() { clearTimeout(timer); clearTimeout(reconnect); eventController?.abort(); },
+  stop() { clearTimeout(timer); },
+  onEvent: receiveEvent,
   recover() {
     void loadDecks($('deck-select').value || params('deck'));
   },
 });
-const { request } = connection;
+const { request, subscribe } = connection;
 async function api(path, query = {}, body) {
   const response = await request('/api/' + path, query, body);
   const data = await connection.readJson(response);
@@ -59,7 +60,8 @@ const bucket = c => c.cmc >= 7 ? '7+' : String(Math.floor(c.cmc));
 const modal = $('card-modal');
 let decks = [], data, visible = [], modeView = 'visual', gcOnly = false, manaFilter = '';
 const selectedStatuses = new Set();
-let deckSeq = 0, listSeq = 0, timer, eventController, reconnect, hiddenPage = false, pendingBinderRefresh = false;
+let deckSeq = 0, listSeq = 0, lastFocusSeq = 0, timer, hiddenPage = false, pendingBinderRefresh = false;
+let hasSnapshot = false;
 let selected = '', card, vault, face = 0, artLang = 'en', mode = 'zh', modalSeq = 0;
 try { modeView = localStorage.getItem('deck-viewer-mode') === 'text' ? 'text' : 'visual'; } catch {}
 const pressed = (b, value) => b.setAttribute('aria-pressed', String(value));
@@ -1114,40 +1116,17 @@ document.addEventListener('keydown', e => {
     if (key && !$(key).disabled && !$(key).hidden && (key !== 'flip' || card)) { e.preventDefault(); $(key).click(); }
   } else if (e.key === '/') { e.preventDefault(); $('search').focus(); }
 });
-async function subscribe() {
-  if (host.skipSse || connection.conflict || hiddenPage || singleton?.isDormant()) return;
-  const controller = eventController = new AbortController();
-  try {
-    const response = await request('/api/events', {}, null, controller.signal);
-    if (!response.ok) throw Error('HTTP ' + response.status);
-    if (!await connection.connected(controller.signal)) return;
-    const reader = response.body.getReader(), decoder = new TextDecoder();
-    let buffer = '';
-    while (!controller.signal.aborted) {
-      const { done, value } = await connection.read(reader, controller.signal);
-      if (done || controller.signal.aborted) break;
-      buffer += decoder.decode(value, { stream:true });
-      let end;
-      while ((end = buffer.indexOf('\n\n')) >= 0) {
-        const lines = buffer.slice(0,end).split('\n');
-        buffer = buffer.slice(end+2);
-        if (lines.includes('event: binder_updated')) {
-          if (data?.deck?.deck_id) {
-            if (modal.open) pendingBinderRefresh = true;
-            else void selectDeck(data.deck.deck_id);
-          }
-          continue;
-        }
-        if (!lines.includes('event: deck_focus')) continue;
-        const dataLine = lines.find(line => line.startsWith('data:'));
-        const focus = dataLine && JSON.parse(dataLine.slice(5));
-        if (focus?.deck_id) void loadDecks(focus.deck_id);
-      }
-    }
-  } catch { /* The manual deck selector remains available during reconnection. */ }
-  finally {
-    controller.abort();
-    if (!connection.conflict && !hiddenPage && controller === eventController) reconnect = setTimeout(subscribe, 1500);
+function receiveEvent(event, payload) {
+  if (event === 'binder_updated' && data?.deck?.deck_id) {
+    if (modal.open) pendingBinderRefresh = true;
+    else void selectDeck(data.deck.deck_id);
+  }
+  const focus = event === 'snapshot' ? payload.deck_focus : event === 'deck_focus' ? payload : null;
+  const keepSelection = event === 'snapshot' && !hasSnapshot && initialDeck;
+  if (event === 'snapshot') hasSnapshot = true;
+  if (focus?.deck_id && focus.seq > lastFocusSeq) {
+    lastFocusSeq = focus.seq;
+    if (!keepSelection) void loadDecks(focus.deck_id);
   }
 }
 let copyFeedbackTimer;
@@ -1187,8 +1166,6 @@ $('copy-wide').onclick = async () => {
 
 function start() {
   if (connection.conflict) return;
-  clearTimeout(reconnect);
-  eventController?.abort();
   syncWideLink(params('deck'));
   hiddenPage = false;
   void subscribe();
@@ -1197,7 +1174,7 @@ function start() {
 function onSuspend() {
   hiddenPage = true; pendingBinderRefresh = false; ++deckSeq; ++listSeq; ++modalSeq;
   clearRefreshes();
-  clearTimeout(timer); clearTimeout(reconnect); eventController?.abort(); clearImages();
+  clearTimeout(timer); connection.stopStream(); clearImages();
   if (modal.open) modal.close();
   if ($('lightbox').open) $('lightbox').close();
   void displayArt(null);
@@ -1226,4 +1203,5 @@ if (!singleton) {
   window.addEventListener('pagehide', onSuspend);
   window.addEventListener('pageshow', () => { if (hiddenPage) start(); });
 }
+document.addEventListener('visibilitychange', connection.updateStreamVisibility);
 start();

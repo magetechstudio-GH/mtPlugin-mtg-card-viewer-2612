@@ -104,7 +104,7 @@ export function createApi({ store, vault, scryfall, session, translator, project
   const hasChinesePrefetch = typeof scryfall?.prefetchChinese === 'function' && typeof scryfall.needsChinese === 'function';
   const needsChinese = record => hasChinesePrefetch && scryfall.needsChinese(record, { requireOracleId: true });
   const rateLimited = () => Number.isFinite(scryfall.scryfallCooldownUntil) && Date.now() < scryfall.scryfallCooldownUntil;
-  function prefetch(names, { maxEnglish = 150, maxChinese = 128, maxFallback = 16 } = {}) {
+  function prefetch(names, { maxEnglish = 150, maxChinese = 128, maxFallback = 16, onComplete } = {}) {
     const now = Date.now(), active = () => names.some(name => inFlight.has(name.toLowerCase()));
     for (const map of [cooldownUntil, zhCooldownUntil]) {
       for (const [key, until] of map) if (until <= now) map.delete(key);
@@ -156,9 +156,10 @@ export function createApi({ store, vault, scryfall, session, translator, project
           }
         }
       };
-      Promise.resolve().then(warm).catch(() => {}).finally(() => {
+      Promise.resolve().then(warm).finally(() => {
         for (const key of tracked) inFlight.delete(key);
-      });
+        onComplete?.();
+      }).catch(() => {});
     }
     return active();
   }
@@ -211,7 +212,7 @@ export function createApi({ store, vault, scryfall, session, translator, project
       prefetching, ...await deckTactics(data.deck, guideCards) };
   });
 
-  const binderFocus = new Set(), binderUpdated = new Set();
+  const binderUpdated = new Set();
   function subscribe(listeners, fn) {
     listeners.add(fn);
     return () => listeners.delete(fn);
@@ -282,7 +283,13 @@ export function createApi({ store, vault, scryfall, session, translator, project
     const token = [session.id, session.state.version, seq, dictionaryKey, sort].join(':');
     const cards = session.listMentions().map(row => ({ ...row, ...dict.names.get(row.en_name.toLowerCase()) }));
     setImmediate(() => {
-      try { prefetch(cards.map(row => row.en_name)); } catch { /* Conversation warming is best effort. */ }
+      const previousDictionaryKey = dictionaryKey;
+      try {
+        prefetch(cards.map(row => row.en_name), { onComplete() {
+          dictionary();
+          if (dictionaryKey !== previousDictionaryKey) session.notifyMentions();
+        } });
+      } catch { /* Conversation warming is best effort. */ }
     });
     if (etag === token) return { conversationId, etag: token, focus, unchanged: true };
     if (sort !== 'order') cards.sort((a,b) => b.last_step - a.last_step || b.last_order - a.last_order);
@@ -298,7 +305,7 @@ export function createApi({ store, vault, scryfall, session, translator, project
     return { cards };
   });
 
-  get('/api/card', async ({ name, refresh }) => {
+  async function cardDetail({ name, refresh }) {
     if (!name?.trim()) return fail(400, '缺少牌名');
     name = dictionary().names.get(name.trim().toLowerCase())?.en_name || name.trim();
     const opts = { refresh: refresh === '1' };
@@ -309,11 +316,12 @@ export function createApi({ store, vault, scryfall, session, translator, project
     if (remote.card) remote.card = { ...remote.card, color_identity: local.color_identity || remote.card.color_identity,
       zh_name: preferredZh(remote.card.zh_name, local.zh_name) };
     return { ...remote, vault: local };
-  });
+  }
+  get('/api/card', cardDetail);
 
   get('/api/stock', ({ name }) => name?.trim() ? vault.lookupCard(name, { refresh: true }) : fail(400, '缺少牌名'));
 
-  get('/api/rulings', async ({ id, name = '', zhName = '', refresh }) => {
+  async function rulings({ id, name = '', zhName = '', refresh }) {
     if (!validId(id)) return fail(400, '无效的牌张 ID');
     try {
       const rulings = await scryfall.getCardRulings(id, { refresh: refresh === '1' });
@@ -328,7 +336,8 @@ export function createApi({ store, vault, scryfall, session, translator, project
     } catch (error) {
       return { id, rulings: [], error: error.message };
     }
-  });
+  }
+  get('/api/rulings', rulings);
 
   get('/api/search', async ({ q = '' }) => {
     if (!q.trim()) return { results: [] };
@@ -390,8 +399,15 @@ export function createApi({ store, vault, scryfall, session, translator, project
   }
   return { setBinderFocus(id) {
     if (!validBinderScope(id)) throw new Error('无效的牌册 ID');
-    for (const fn of binderFocus) fn({ binder_id: id });
-  }, onBinderFocusChange: fn => subscribe(binderFocus, fn), onBinderUpdate: fn => subscribe(binderUpdated, fn),
+    session.setBinderFocus(id);
+  }, onBinderFocusChange: fn => session.onBinderFocusChange(fn), onBinderUpdate: fn => subscribe(binderUpdated, fn),
     setDeckFocus: id => session.setDeckFocus(id), onDeckFocusChange: cb => session.onDeckFocusChange(cb),
-    routes, prefetch, vaultStatus, record, dictionary, ensureReady, onFocusChange: listener => session.onFocusChange(listener) };
+    eventSnapshot() {
+      const { card, seq } = session.getFocus();
+      return { focus: { card, seq }, deck_focus: session.getDeckFocus(), binder_focus: session.getBinderFocus(),
+        mentions_version: session.state.version };
+    },
+    onFocusChange: listener => session.onFocusChange(listener),
+    onMentionsChange: listener => session.onMentionsChange(listener),
+    routes, cardDetail, rulings, prefetch, vaultStatus, record, dictionary, ensureReady };
 }

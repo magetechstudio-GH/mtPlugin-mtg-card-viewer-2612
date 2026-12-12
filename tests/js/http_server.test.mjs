@@ -8,6 +8,11 @@ import { startHttp, preferredPort } from '../../plugins/mtg-card-viewer/server/h
 import { SessionMentions } from '../../plugins/mtg-card-viewer/server/session_mentions.mjs';
 import { createApi } from '../../plugins/mtg-card-viewer/core/api_handlers.mjs';
 import { CardMatcher } from '../../plugins/mtg-card-viewer/core/card_matcher.mjs';
+import { CacheStore } from '../../plugins/mtg-card-viewer/core/cache_store.mjs';
+
+const emptySnapshot = { focus: { card: null, seq: 0 }, deck_focus: { deck_id: '', seq: 0 },
+  binder_focus: { binder_id: '', seq: 0 }, mentions_version: 0 };
+const eventFrame = (event, data) => 'event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n';
 
 test('项目端口冲突回退、HTML 注入、跨项目及跨站校验和连续刷新', async t => {
   const projectId = 'a5cd01234567';
@@ -117,15 +122,142 @@ test('提及持久化、按项目与进程实例隔离、中文提取及清空',
   a.clearMentions(); assert.deepEqual(a.listMentions(),[]);
 });
 
+test('D7 同会话实例合并提及增量、保留清空结果且三类焦点独立递增', t => {
+  const cache = mkdtempSync(join(tmpdir(), 'wb-shared-session-'));
+  t.after(() => rmSync(cache, { recursive: true, force: true }));
+  const open = () => new SessionMentions(cache, 'aaaa', 'shared');
+  const a = open(), b = open();
+  a.recordMentions(['X'], 'tool');
+  b.recordMentions(['X'], 'tool');
+  const [x] = open().listMentions();
+  assert.deepEqual(x, { en_name: 'X', source: 'tool', mentions: 2, first_step: 1, last_step: 2, last_order: 0 });
+  a.clearMentions();
+  assert.equal(b.listMentions()[0].mentions, 2);
+  b.recordMentions(['Y'], 'tool');
+  assert.deepEqual(open().listMentions(), [
+    { en_name: 'Y', source: 'tool', mentions: 1, first_step: 4, last_step: 4, last_order: 0 },
+  ]);
+  assert.equal(open().state.cleared, 1);
+
+  for (const [set, get, key] of [
+    ['setFocus', 'getFocus', 'card'],
+    ['setDeckFocus', 'getDeckFocus', 'deck_id'],
+    ['setBinderFocus', 'getBinderFocus', 'binder_id'],
+  ]) {
+    for (const [i, instance] of [a, b, a, b].entries()) {
+      const id = key + '-' + i;
+      instance[set](id);
+      const saved = open()[get]();
+      assert.equal(saved[key], id);
+      assert.equal(saved.seq, i + 1);
+      assert.deepEqual(instance[get](), saved);
+    }
+  }
+  assert.equal(open().listMentions()[0].en_name, 'Y');
+});
+
+test('D5 SSE 首帧回放会话中已有的三类焦点', { timeout: 5000 }, async t => {
+  const cache = mkdtempSync(join(tmpdir(), 'wb-event-snapshot-'));
+  t.after(() => rmSync(cache, { recursive: true, force: true }));
+  const session = new SessionMentions(cache, 'aaaa');
+  const api = createApi({ session });
+  api.setDeckFocus('01');
+  api.setBinderFocus('pool');
+  session.setFocus('Sol Ring');
+  const http = await startHttp({ projectId: 'aaaa', api, token: 'test' });
+  t.after(() => http.server.close());
+  const res = await fetch(http.baseUrl + '/api/events', { headers: { 'X-Viewer-Token': 'test' } });
+  http.server.close();
+  assert.equal(await res.text(), eventFrame('snapshot', {
+    focus: { card: 'Sol Ring', seq: 1 }, deck_focus: { deck_id: '01', seq: 1 },
+    binder_focus: { binder_id: 'pool', seq: 1 }, mentions_version: 3,
+  }));
+});
+
+for (const [index, mode] of ['字典键变化', '预取失败但字典键变化', '字典键不变'].entries()) {
+  test('对话牌表预取完成后按字典键推送 mentions_changed · ' + mode, { timeout: 5000 }, async t => {
+    const cache = mkdtempSync(join(tmpdir(), 'wb-conversation-prefetch-'));
+    t.after(() => rmSync(cache, { recursive: true, force: true }));
+    const session = new SessionMentions(cache, 'aaaa');
+    const store = new CacheStore(join(cache, 'shared'));
+    const card = { id: '00000000-1234-5678-abcd-000000000001', en_name: 'Vampiric Tutor' };
+    const meta = { zh_name: '吸血鬼导师', color_identity: 'B', is_game_changer: true };
+    const changed = mode !== '字典键不变';
+    const batches = [];
+    let releaseWarm;
+    const warm = new Promise(resolve => { releaseWarm = resolve; });
+    const scryfall = {
+      catalog: { names: [card.en_name] },
+      fresh: Boolean,
+      needsChinese: record => Boolean(record && !record.card.zh_name),
+      async prefetchCollection(names) {
+        batches.push(names);
+        await warm;
+        if (changed) store.writeCard({ card });
+      },
+      async prefetchChinese() {
+        store.writeCard({ card: { ...card, ...meta } });
+        if (mode === '预取失败但字典键变化') throw Error('预取末尾失败');
+      },
+    };
+    session.recordMentions([card.en_name], 'tool');
+    const api = createApi({ session, store, scryfall, vault: { dictionary: [] } });
+    // Separate ports keep Node 20 fetch from reusing a socket that the previous case closed.
+    const http = await startHttp({ projectId: 'b1a' + index, api, token: 'test' });
+    t.after(() => http.server.close());
+    const headers = { 'X-Viewer-Token': 'test' };
+    const events = await fetch(http.baseUrl + '/api/events', { headers });
+    const readList = async etag => {
+      const url = new URL('/api/conversation-cards', http.baseUrl);
+      if (etag) url.searchParams.set('etag', etag);
+      const response = await fetch(url, { headers });
+      assert.equal(response.status, 200);
+      return response.json();
+    };
+    const before = await readList();
+    assert.equal(before.cards[0].zh_name, '');
+    api.setDeckFocus('01');
+    const during = await readList();
+    releaseWarm();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.deepEqual(batches, [[card.en_name]]);
+    assert.equal(session.state.version, 2);
+
+    const after = await readList(during.etag);
+    if (changed) {
+      assert.notEqual(after.etag, during.etag);
+      for (const [key, value] of Object.entries(meta)) assert.equal(after.cards[0][key], value);
+      assert.equal((await readList(after.etag)).unchanged, true);
+    } else {
+      assert.equal(after.unchanged, true);
+    }
+
+    http.server.close();
+    assert.equal(await events.text(), eventFrame('snapshot', { ...emptySnapshot, mentions_version: 1 })
+      + eventFrame('deck_focus', { deck_id: '01', seq: 1 })
+      + (changed ? eventFrame('mentions_changed', { version: 2 }) : ''));
+  });
+}
+
+test('SSE 在无焦点登记和清空提及时推送 mentions_changed', { timeout: 5000 }, async t => {
+  const cache = mkdtempSync(join(tmpdir(), 'wb-event-mentions-'));
+  t.after(() => rmSync(cache, { recursive: true, force: true }));
+  const session = new SessionMentions(cache, 'aaaa');
+  const http = await startHttp({ projectId: 'aaaa', api: createApi({ session }), token: 'test' });
+  t.after(() => http.server.close());
+  const res = await fetch(http.baseUrl + '/api/events', { headers: { 'X-Viewer-Token': 'test' } });
+  session.recordMentions(['Sol Ring'], 'tool');
+  session.clearMentions();
+  http.server.close();
+  assert.equal(await res.text(), eventFrame('snapshot', emptySnapshot)
+    + eventFrame('mentions_changed', { version: 1 }) + eventFrame('mentions_changed', { version: 2 }));
+});
 
 test('焦点事件校验项目、Host 和令牌，广播成功后可关闭活跃流', { timeout: 5000 }, async t => {
   const cache = mkdtempSync(join(tmpdir(), 'wb-events-'));
   t.after(() => rmSync(cache, { recursive: true, force: true }));
   const session = new SessionMentions(cache, 'aaaa');
-  const http = await startHttp({ projectId: 'aaaa', api: {
-    onDeckFocusChange: cb => session.onDeckFocusChange(cb),
-    onFocusChange: listener => session.onFocusChange(listener),
-  } });
+  const http = await startHttp({ projectId: 'aaaa', api: createApi({ session }) });
   t.after(() => http.server.close());
   const page = await (await fetch(http.baseUrl)).text();
   const headers = { 'X-Viewer-Token': page.match(/name="viewer-token" content="([^"]+)"/)[1] };
@@ -153,7 +285,8 @@ test('焦点事件校验项目、Host 和令牌，广播成功后可关闭活跃
       if (done) break;
       text += Buffer.from(value).toString();
     }
-    assert.equal(text, 'event: deck_focus\ndata: {"deck_id":"01","seq":1}\n\nevent: focus\ndata: {"card":"Sol Ring","seq":1}\n\n');
+    assert.equal(text, eventFrame('snapshot', emptySnapshot) + eventFrame('deck_focus', { deck_id: '01', seq: 1 })
+      + eventFrame('focus', { card: 'Sol Ring', seq: 1 }) + eventFrame('mentions_changed', { version: 2 }));
   }
   assert.ok(session.getFocus().updatedAt > 0);
   assert.deepEqual(new SessionMentions(cache, 'aaaa', session.id).getFocus(), session.getFocus());
@@ -186,7 +319,9 @@ test('版本图使用既有本地鉴权、编号解码与实际回退语言头',
 test('牌册页面、严格写鉴权、流式限制与仅含版本号的更新事件', { timeout: 10000 }, async t => {
   const projectId = 'abcd', token = '12345', revision = 'a'.repeat(64);
   const seen = [];
-  const api = createApi({ writeToken: token, session: { onFocusChange: () => () => {}, onDeckFocusChange: () => () => {} },
+  const cache = mkdtempSync(join(tmpdir(), 'wb-binder-events-'));
+  t.after(() => rmSync(cache, { recursive: true, force: true }));
+  const api = createApi({ writeToken: token, session: new SessionMentions(cache, projectId),
     vault: { async applyBinderChanges(batch) { seen.push(batch); return { state_revision: revision, private: 'hidden' }; } } });
   const http = await startHttp({ projectId, api, token, allowedOrigins: 'https://preview.example' });
   t.after(() => http.server.close());
@@ -231,8 +366,9 @@ test('牌册页面、严格写鉴权、流式限制与仅含版本号的更新�
     api.setBinderFocus('pool');
     assert.equal((await post({ ...auth, 'Sec-Fetch-Site': 'same-origin', Origin: http.baseUrl })).status, 200);
     let events = '';
-    while (events.split('\n\n').length < 3) events += (await reader.read()).value;
-    assert.equal(events, 'event: binder_focus\ndata: {"binder_id":"pool"}\n\nevent: binder_updated\ndata: ' + JSON.stringify({ revision }) + '\n\n');
+    while (events.split('\n\n').length < 4) events += (await reader.read()).value;
+    assert.equal(events, eventFrame('snapshot', emptySnapshot) + eventFrame('binder_focus', { binder_id: 'pool', seq: 1 })
+      + eventFrame('binder_updated', { revision }));
   } finally { await reader.cancel(); }
 });
 
@@ -337,6 +473,7 @@ test('SSE 订阅注册抛错时清理已注册句柄、移出活跃流并经 onE
   const calls = [];
   const errors = [];
   const api = {
+    eventSnapshot: () => emptySnapshot,
     onFocusChange: () => { calls.push('focus'); return () => calls.push('focus:off'); },
     onDeckFocusChange: () => { calls.push('deck'); throw new Error('订阅注册失败'); },
   };
@@ -357,7 +494,8 @@ test('SSE 首个订阅注册抛错时不留句柄与活跃流', { timeout: 5000 
   const projectId = 'aaag';
   const calls = [];
   const errors = [];
-  const api = { onFocusChange: () => { calls.push('focus'); throw new Error('首个订阅失败'); } };
+  const api = { eventSnapshot: () => emptySnapshot,
+    onFocusChange: () => { calls.push('focus'); throw new Error('首个订阅失败'); } };
   const http = await startHttp({ projectId, api, onError: error => errors.push(error) });
   t.after(() => http.server.close());
   const page = await (await fetch(http.baseUrl)).text();
