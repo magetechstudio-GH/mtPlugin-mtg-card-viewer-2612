@@ -878,3 +878,18 @@ test('存在状态支持多选组合、与仅 GC 自由叠加，牌友套牌隐�
   assert.equal(ui.get('status-filters').hidden, true);
   assert.equal(ui.get('shown').textContent, '1 张');
 });
+
+test('嵌入帧内未开 inPlaceNav 时弹窗单卡链接走 _self，帧内无法开弹窗', async () => {
+  const opened = [];
+  const singleton = () => ({ isDormant: () => false, isTopLevel: () => false, windowTarget: k => 'test:' + k,
+    openPeer(...args) { opened.push(structuredClone(args)); return false; } });
+  const cards = [slot('A & B', '神器', 3, { image_url_en: '/api/image?id=A' })];
+  const detail = { deck, cards, stats: deckStats(cards), tactics: [] };
+  const { context, get } = await startPanel(detail, { singleton });
+  void context.openCard('A & B');
+  const link = get('open-single');
+  assert.equal(link.href, '/?card=A+%26+B&project=p');
+  assert.equal(link.target, '_self');
+  assert.equal(link.onclick, null);
+  assert.equal(opened.length, 0);
+});

@@ -1091,3 +1091,17 @@ test('host.inPlaceNav=true 时单卡页顶栏与套牌链接原地切换，大�
   assert.equal(ui.byId('open-wide').href, 'http://127.0.0.1:48001/?project=p&card=' + encodeURIComponent(balaGed.en_name).replace(/%20/g, '+'));
   assert.equal(ui.byId('open-wide').target, '_blank');
 });
+
+test('嵌入帧内未开 inPlaceNav 时顶栏与套牌链接仍走 _self，帧内无法开弹窗', async () => {
+  const vault = { found: true, owned: true,
+    own_deck_cards: [{ deck_id: '01', deck_title: '测试套', physical_status: 'genuine', qty: 1, printings: [] }],
+    friend_deck_cards: [], binder_items: [], idle_proxies: [], in_transit_items: [], precon_maybe_items: [] };
+  const singleton = () => ({ isTopLevel: () => false, isDormant: () => false });
+  const ui = await viewer(balaGed, vault, { singleton, search: '?project=project-a' });
+  await nextRender();
+  assert.equal(ui.byId('nav-decks').target, '_self');
+  assert.equal(ui.byId('nav-binders').target, '_self');
+  const deckA = ui.byId('assets').children[0].children[1].children.find(n => n.tag === 'a');
+  assert.equal(deckA.href, '/decks?deck=01&project=project-a');
+  assert.equal(deckA.target, '_self');
+});

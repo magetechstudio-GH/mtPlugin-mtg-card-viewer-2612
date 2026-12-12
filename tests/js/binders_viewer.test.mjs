@@ -42,7 +42,7 @@ function element(tag) {
   };
 }
 const reply = (data,status = 200) => ({ok:status < 400,status,json:async () => structuredClone(data)});
-async function panel({state = snapshot(),storage = new Map(),id = bid,loopback = '',response,binderServer,readDetail,cardDetail,health = assert.fail,skipSse = true} = {}) {
+async function panel({state = snapshot(),storage = new Map(),id = bid,loopback = '',response,binderServer,readDetail,cardDetail,cardVault = {found:false},health = assert.fail,skipSse = true,framed = false} = {}) {
   const nodes = new Map();
   for (const [tagMarkup, tag, id] of html.matchAll(/<(\w+)\b[^>]*\bid="([^"]+)"[^>]*>/g)) {
     const node = element(tag);
@@ -57,7 +57,7 @@ async function panel({state = snapshot(),storage = new Map(),id = bid,loopback =
   const docNodes = new Map(['main','header.toolbar','.info-pane'].map(k => [k,element('div')]));
   const timers = [], listeners = new Map(), peers = [], requests = [], observed = new Set(), imageSignals = [];
   let owner, observe, eventController;
-  const controller = {isTopLevel:()=>true,isDormant:()=>false,windowTarget:kind=>'test-'+kind,
+  const controller = {isTopLevel:()=>!framed,isDormant:()=>false,windowTarget:kind=>'test-'+kind,
     openPeer(...args) { peers.push(args); return true; },reclaim() { owner.onDormantChange(false); owner.onResume(); }};
   const window = {__MTG_HOST__:{skipSse,browserUrl:loopback},confirm:()=>true,
     addEventListener(k,fn) { listeners.set(k,fn); }, removeEventListener(k,fn) { if (listeners.get(k) === fn) listeners.delete(k); },
@@ -95,7 +95,7 @@ async function panel({state = snapshot(),storage = new Map(),id = bid,loopback =
         return new Promise((_,reject) => opts.signal.addEventListener('abort',()=>reject(Error('aborted'))));
       }
       if (route === '/api/card') return reply({card:cardDetail || {id:'id',en_name:'Sol Ring',faces:[{name:'Sol Ring',oracle_text:'Add mana.'}],scryfall_uri:'https://scryfall.com/card/cmm/410'},
-        vault:{found:false}});
+        vault:cardVault});
       assert.fail('Unhandled '+route);
     }};
   for (const [k,v] of Object.entries({group:'location','color-mode':'include','spread-mode':'single'})) get(k).value = v;
@@ -714,4 +714,32 @@ test('牌册编辑弹窗中带前导零编号自动匹配无前导零印刷下�
   assert.equal(p.get('lang').disabled,false);
   assert.equal(p.get('lang').value,'zhs');
   assert.equal(p.get('finish').value,'foil');
+});
+
+test('嵌入帧内未开 inPlaceNav 时套牌链接与弹窗单卡链接走 _self，帧内无法开弹窗', async () => {
+  const cardVault = { found: true, owned: true,
+    own_deck_cards: [{ deck_id: '01', deck_title: '测试套', physical_status: 'genuine', qty: 1, printings: [] }],
+    friend_deck_cards: [], binder_items: [], idle_proxies: [], in_transit_items: [], precon_maybe_items: [] };
+  const p = await panel({ framed: true, cardVault });
+  await p.find('阳光戒指 · Sol Ring').click();
+  assert.equal(p.get('card-modal').open, true);
+  const single = p.get('open-single');
+  assert.match(single.href, /card=Sol\+Ring/);
+  assert.equal(single.target, '_self');
+  assert.equal(single.onclick, null);
+  const deckA = allNodes(p.get('assets')).find(n => n.tag === 'a' && n.textContent.includes('测试套'));
+  assert.ok(deckA, '套牌链接存在');
+  assert.equal(deckA.href, '/decks?deck=01&project=p');
+  assert.equal(deckA.target, '_self');
+});
+
+test('顶层页未开 inPlaceNav 时套牌链接仍走单例窗口目标', async () => {
+  const cardVault = { found: true, owned: true,
+    own_deck_cards: [{ deck_id: '01', deck_title: '测试套', physical_status: 'genuine', qty: 1, printings: [] }],
+    friend_deck_cards: [], binder_items: [], idle_proxies: [], in_transit_items: [], precon_maybe_items: [] };
+  const p = await panel({ cardVault });
+  await p.find('阳光戒指 · Sol Ring').click();
+  const deckA = allNodes(p.get('assets')).find(n => n.tag === 'a' && n.textContent.includes('测试套'));
+  assert.ok(deckA, '套牌链接存在');
+  assert.equal(deckA.target, 'test-decks');
 });

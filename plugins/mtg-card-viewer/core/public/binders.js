@@ -128,9 +128,18 @@ function deckLink(id, label) {
   }
   const urls = window.MTGViewerSingleton.parseLoopbackBrowserUrls(host.browserUrl || meta('viewer-browser-url'));
   link.href = urls ? urls.decksUrl(String(id)) : sameOrigin;
-  link.target = urls || !singleton?.isTopLevel() ? '_blank' : singleton.windowTarget('decks');
+  if (urls) {
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    return link;
+  }
+  if (singleton && !singleton.isTopLevel()) {
+    link.target = '_self';
+    return link;
+  }
+  link.target = singleton ? singleton.windowTarget('decks') : '_blank';
   link.rel = 'noopener noreferrer';
-  if (!urls) link.onclick = e => {
+  link.onclick = e => {
     if (!e.defaultPrevented && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0 &&
         singleton?.openPeer('decks', link.href, {action:'focus_deck', deckId:String(id)})) e.preventDefault();
   };
@@ -434,6 +443,12 @@ function syncSingleLink(cardName) {
     return;
   }
   if (host.inPlaceNav) {
+    link.target = '_self';
+    link.removeAttribute('rel');
+    link.title = '在单卡页打开';
+    return;
+  }
+  if (singleton && !singleton.isTopLevel()) {
     link.target = '_self';
     link.removeAttribute('rel');
     link.title = '在单卡页打开';
