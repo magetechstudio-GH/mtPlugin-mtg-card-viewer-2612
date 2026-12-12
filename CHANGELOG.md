@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.1] - 2026-12-12
+
+- Load card names and deck summaries in one read. Reuse stock results and deck lists while the local vault is unchanged, and refresh them when the database, its journals or project configuration changes (#40).
+- Keep learned Chinese aliases searchable while refreshing expired English card data, including when more than one card shares an alias (#39).
+
 ## [1.6.0] - 2026-12-12
 
 - Add a live, read-only **套牌池 (`decks`)** scope to `/binders`, `binder show --decks`, `mtg_open_binder_viewer`, and the viewer singleton protocol, and include it in **全部馆藏 (`all`)**: shows owner-deck `genuine`, `proxy`, and `in_transit` cards with printing expansion (capping over-allocated printings to slot quantity), deterministic `de_*` IDs, clickable deck links, commander/status badges, multi-select deck-status chips (`正版` / `代牌` / `在途`), deck name/ID/status search, deterministic `all` group ordering (`physical binders → 未入册牌仓 → 套牌池`), auto-exit from binder simulation when focusing `decks`, Schema v4 read-only browsing, and an independent `deck_pool_revision` that refreshes deck entries without colliding with binder drafts (#36).

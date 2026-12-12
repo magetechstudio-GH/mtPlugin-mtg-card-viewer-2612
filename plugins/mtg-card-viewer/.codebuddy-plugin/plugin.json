@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "mtg-card-viewer",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "description": "万智牌查牌、官方裁定 AI 简体中文翻译与项目内牌册管理。",
   "author": {
     "name": "MageTech Studio",
