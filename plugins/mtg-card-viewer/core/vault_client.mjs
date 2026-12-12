@@ -396,19 +396,20 @@ export class VaultClient {
   }
 
   async lookupCard(name, { refresh = false } = {}) {
+    const query = name.trim();
     if (!this.checkInitialized()) return { ...empty(), vault_initialized: false };
-    if (this.dataToken() || refresh || !this.version) await this.refresh();
+    if (this.dataToken() || refresh || !this.version || (!this.ok && !this.error)) await this.refresh();
     else await this.refreshing;
     if (!this.ok) return { ...empty(), error: this.error, ...(this.errorCode ? { error_code: this.errorCode } : {}) };
-    const key = name.trim().toLowerCase();
+    const key = query.toLowerCase();
     const cached = this.lookups.get(key);
     if (cached && (this.token || (!refresh && Date.now() - cached.time < 10000))) return cached.value;
     const generation = this.version;
     const value = empty();
     try {
-      const data = await this.command(['card', 'lookup', name]);
+      const data = await this.command(['card', 'lookup', query]);
       const actual = data?.card?.en_name?.toLowerCase();
-      if (!data?.ambiguous && actual && (data.card.zh_name?.replace(/\*+$/, '') === name || actual === key || actual.split(' // ')[0] === key || key.split(' // ')[0] === actual)) {
+      if (!data?.ambiguous && actual && (data.card.zh_name?.replace(/\*+$/, '') === query || actual === key || actual.split(' // ')[0] === key || key.split(' // ')[0] === actual)) {
         const card = data.card;
         Object.assign(value, { found: true, zh_name: (card.zh_name || '').replace(/\*+$/, ''), mana_cost: card.mana_cost,
           is_game_changer: card.is_game_changer === 1, color_identity: card.color_identity || '',
