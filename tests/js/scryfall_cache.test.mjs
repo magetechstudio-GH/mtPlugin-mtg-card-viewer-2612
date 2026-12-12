@@ -451,8 +451,27 @@ test('两实例各自写入的别名都能搜索，运行中的词典能发现�
   assert.deepEqual({ ...cold.aliases }, { '甲': 'First', '乙': 'Front // Back' });
   assert.ok(!readdirSync(dir).includes('zh-aliases.json'));
   other.writeCard({ ...b, aliases: ['丙'] });
-  assert.equal(resolve('乙'), undefined);
+  assert.equal(resolve('乙'), 'Front // Back');
   assert.equal(resolve('丙'), 'Front // Back');
+});
+
+test('共用别名的当前归属方重新注册时移除别名，热词典回退到另一张牌', t => {
+  const { dir, store, client } = setup(t, assert.fail);
+  const [first, second] = seedEnglish(store, ['First', 'Second']);
+  const alias = '共用副名';
+  store.writeCard({ ...first, aliases: [alias] });
+  const vault = { dictionary: [] };
+  const api = createApi({ store, vault, scryfall: client });
+  const match = source => source.dictionary().search(alias).map(card => card.en_name);
+  assert.deepEqual(match(api), ['First']);
+
+  store.register({ ...second, aliases: [alias] });
+  assert.deepEqual(match(api), ['Second']);
+  store.register(second);
+
+  const cold = createApi({ store: new CacheStore(dir), vault });
+  assert.deepEqual(match(cold), ['First']);
+  assert.deepEqual(match(api), match(cold));
 });
 
 test('另一实例更新简中印刷后，旧实例返回的图和语言一致', async t => {
@@ -672,6 +691,59 @@ const mtgchItem = {
   zhs_card: { name: '阳光指环', type_line: '旧类别', printed_text: '旧文本' }, former_names: ['绰号'],
   zhs_image: { image_uris: mtgchUris(sourceImage), source: 'community' },
 };
+
+test('英文预热改写过期卡面后，热词典、冷词典和磁盘都保留已学别名', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { dir, store, client } = setup(t, url => {
+    if (url.pathname === '/cards/named') return base;
+    if (url.pathname === '/api/v2/result') return { items: [mtgchItem] };
+    if (url.pathname === '/cards/collection') return { data: [base] };
+    return null;
+  });
+  const vault = { dictionary: [] };
+  const api = createApi({ store, vault, scryfall: client });
+  const resolve = source => source.dictionary().names.get('阳光指环')?.en_name;
+
+  assert.equal((await client.getCardDetails(base.name)).zh_source, 'mtgch');
+  assert.equal(resolve(api), base.name);
+  now += 30 * DAY + 1;
+  await client.prefetchCollection([base.name]);
+
+  const cardsDir = join(dir, 'cards');
+  const [file] = readdirSync(cardsDir);
+  const saved = JSON.parse(readFileSync(join(cardsDir, file), 'utf8'));
+  assert.equal(saved.savedAt, now);
+  assert.equal(saved.zh.checkedAt, null);
+  assert.equal(saved.card.zh_name, '');
+  assert.deepEqual(saved.aliases, ['阳光戒', '阳光指环']);
+  assert.equal(resolve(api), base.name);
+  assert.equal(resolve(createApi({ store: new CacheStore(dir), vault })), base.name);
+});
+
+test('中文刷新得到不同别名时，新旧别名都能匹配', async t => {
+  let refresh = false;
+  const newAlias = '太阳指环';
+  const { store, client } = setup(t, url => {
+    if (url.pathname === '/cards/named') return base;
+    if (url.pathname === '/api/v2/result') return { items: [mtgchItem] };
+    if (refresh && url.pathname === '/cards/search') return { data: [{ ...translated, printed_name: newAlias }] };
+    return null;
+  });
+  const api = createApi({ store, vault: { dictionary: [] }, scryfall: client });
+  const resolve = alias => api.dictionary().names.get(alias)?.en_name;
+  assert.equal((await client.getCardDetails(base.name)).zh_source, 'mtgch');
+  assert.equal(resolve('阳光指环'), base.name);
+  assert.equal(resolve(newAlias), undefined);
+
+  refresh = true;
+  const card = await client.getCardDetails(base.name, { refresh: true });
+  assert.equal(card.zh_source, 'scryfall');
+  assert.equal(card.zh_name, newAlias);
+  assert.equal(resolve(newAlias), base.name);
+  assert.equal(resolve('阳光指环'), base.name);
+  assert.deepEqual(store.readCard(base.name).aliases, ['阳光戒', '阳光指环', newAlias]);
+});
 
 const untrusted = 'https://example.test/card.webp';
 for (const [shape, image_uris] of [
@@ -1872,7 +1944,7 @@ function seedEnglish(store, names) {
   return names.map((en_name, i) => {
     const oid = '00000000-abcd-1234-5678-' + String(i + 1).padStart(12, '0');
     const savedAt = Date.now();
-    const record = { savedAt, zh: { status: 'unavailable', source: '', checkedAt: null },
+    const record = { savedAt, zh: { status: 'unavailable', source: '', checkedAt: null }, aliases: [],
       images: { en: [], zh: [] },
       card: { id: oid, oracle_id: oid, en_name, faces: [{ name: en_name }] } };
     store.writeCard(record);
