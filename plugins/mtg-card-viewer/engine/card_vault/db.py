@@ -13,6 +13,7 @@ from pathlib import Path, PureWindowsPath
 
 from .config import VaultError, assert_not_redirected, guard_location
 
+BUSY_TIMEOUT_MS = 5000
 STATE_TABLE = "sync_state"
 LEGACY_NOTE_COL = "obsi" + "dian_note_name"
 
@@ -381,7 +382,7 @@ def connect(database):
     conn = sqlite3.connect(database, uri=True, isolation_level=None)
     conn.create_function("casefold", 1, str.casefold, deterministic=True)
     conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA busy_timeout=5000")
+    conn.execute(f"PRAGMA busy_timeout={int(BUSY_TIMEOUT_MS)}")
     conn.execute("PRAGMA foreign_keys=ON")
     return conn
 
