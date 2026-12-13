@@ -409,9 +409,13 @@ test('写入超时先返回，队列等子进程退出，再执行下一笔；SQ
   ].join('\n'));
   const vault = new VaultClient(dir, { cliCommand: { cmd: process.execPath, prefixArgs: [script, log] } });
   const write = (cmd, timeout) => vault.command([cmd], { write: true, input: '{"qty":2}', timeout });
-  const first = write('slow', 40), second = write('next', 2000);
+  const first = write('slow', 40);
+  const drained = vault.whenWritesDrained();
+  const second = write('next', 2000);
   await assert.rejects(first, { code: 'VAULT_WRITE_TIMEOUT', message: '写入耗时超时，请刷新核对最终状态' });
-  assert.deepEqual(await second, { qty: 2 });
+  await drained;
   assert.equal(readFileSync(log, 'utf8'), 'slow:start\nslow:end\nnext:start\nnext:end\n');
+  assert.deepEqual(await second, { qty: 2 });
   await assert.rejects(write('lock', 2000), { code: 'VAULT_LOCKED' });
+  await vault.whenWritesDrained();
 });

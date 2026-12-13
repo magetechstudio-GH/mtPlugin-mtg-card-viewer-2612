@@ -1,8 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { request } from 'node:http';
-import { mkdtempSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { request, Server } from 'node:http';
+import { connect } from 'node:net';
+import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
+import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { startHttp, preferredPort } from '../../plugins/mtg-card-viewer/server/http_server.mjs';
 import { SessionMentions } from '../../plugins/mtg-card-viewer/server/session_mentions.mjs';
@@ -154,6 +159,251 @@ test('D7 同会话实例合并提及增量、保留清空结果且三类焦点�
     }
   }
   assert.equal(open().listMentions()[0].en_name, 'Y');
+});
+
+test('多进程同时登记不丢提及，改焦点不回退清空计数或恢复旧牌', { timeout: 15000 }, async t => {
+  const cache = mkdtempSync(join(tmpdir(), 'wb-concurrent-session-'));
+  t.after(() => rmSync(cache, { recursive: true, force: true }));
+  const moduleUrl = new URL('../../plugins/mtg-card-viewer/server/session_mentions.mjs', import.meta.url);
+  const rounds = 20;
+  const script = `
+    import { SessionMentions } from ${JSON.stringify(moduleUrl.href)};
+    const [cache, action, id, rounds] = process.argv.slice(1);
+    const session = new SessionMentions(cache, 'aaaa', 'shared');
+    // Widen the read/write gap so both processes contend even on fast disks.
+    const read = session.readState.bind(session);
+    const pause = new Int32Array(new SharedArrayBuffer(4));
+    session.readState = () => {
+      const state = read();
+      Atomics.wait(pause, 0, 0, 2);
+      return state;
+    };
+    process.once('message', () => {
+      for (let i = 0; i < rounds; i++) {
+        if (action === 'record') session.recordMentions(['X', id + '-' + i], 'tool');
+        if (action === 'focus') session.setDeckFocus(String(i));
+        if (action === 'clear') session.clearMentions();
+      }
+      process.disconnect();
+    });
+    process.send('ready');
+  `;
+  async function race(...actions) {
+    const children = actions.map((action, i) => spawn(process.execPath,
+      ['--input-type=module', '-e', script, cache, action, String(i), String(rounds)],
+      { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] }));
+    const exits = children.map(child => once(child, 'exit'));
+    try {
+      await Promise.all(children.map((child, i) => Promise.race([
+        once(child, 'message'), exits[i].then(() => { throw new Error('子进程提前退出'); }),
+      ])));
+      for (const child of children) child.send('start');
+      for (const result of await Promise.all(exits)) assert.deepEqual(result, [0, null]);
+    } finally {
+      for (const child of children) if (child.exitCode === null) child.kill();
+    }
+  }
+  const session = new SessionMentions(cache, 'aaaa', 'shared');
+  await race('record', 'record');
+  const { cards, version } = session.readState();
+  assert.equal(version, 2 * rounds);
+  assert.equal(cards.length, 2 * rounds + 1);
+  assert.equal(cards.find(c => c.en_name === 'X').mentions, 2 * rounds);
+  await race('clear', 'focus');
+  const state = session.readState();
+  assert.deepEqual(state.cards, []);
+  assert.equal(state.cleared, rounds);
+  assert.equal(state.deck_focus.seq, rounds);
+  assert.equal(state.version, 4 * rounds);
+  assert.equal(existsSync(session.lockPath), false);
+});
+
+test('会话锁回收退出进程和过期残锁，活锁超时拒写且只释放自己的锁', t => {
+  const cache = mkdtempSync(join(tmpdir(), 'wb-session-lock-'));
+  t.after(() => rmSync(cache, { recursive: true, force: true }));
+  const session = new SessionMentions(cache, 'aaaa', 'shared', { lockTimeoutMs: 30, staleLockMs: 1000 });
+  mkdirSync(session.dir, { recursive: true });
+  const lock = session.lockPath;
+  const exited = spawnSync(process.execPath, ['-e', '']);
+  assert.equal(exited.status, 0);
+  writeFileSync(lock, JSON.stringify({ pid: exited.pid, owner: 'gone' }));
+  session.recordMentions(['X'], 'tool');
+  assert.equal(existsSync(lock), false);
+  writeFileSync(lock, '');
+  utimesSync(lock, 0, 0);
+  session.onBinderFocusChange(() => assert.equal(existsSync(lock), false));
+  session.setBinderFocus('pool');
+  assert.equal(existsSync(lock), false);
+  const other = JSON.stringify({ pid: process.pid, owner: 'other' });
+  session.withLock(() => writeFileSync(lock, other));
+  assert.equal(readFileSync(lock, 'utf8'), other);
+  assert.throws(() => session.clearMentions(), /会话锁.*超时/);
+  assert.equal(readFileSync(lock, 'utf8'), other);
+  assert.deepEqual(session.readState().cards.map(row => row.en_name), ['X']);
+
+  // 存活进程即使持锁超过 staleLockMs（含 EPERM 场景），也绝不会被误删。
+  const aged = new SessionMentions(cache, 'aaaa', 'shared', { lockTimeoutMs: 30, staleLockMs: 1 });
+  const sleeper = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 10000)']);
+  t.after(() => { if (sleeper.exitCode === null) sleeper.kill(); });
+  const liveLock = JSON.stringify({ pid: sleeper.pid, owner: 'live-holder' });
+  writeFileSync(lock, liveLock);
+  utimesSync(lock, 0, 0);
+  assert.throws(() => aged.recordMentions(['Y'], 'tool'), /会话锁.*超时/);
+  assert.equal(readFileSync(lock, 'utf8'), liveLock);
+
+  const realKill = process.kill;
+  const epermLock = JSON.stringify({ pid: sleeper.pid, owner: 'eperm-holder' });
+  writeFileSync(lock, epermLock);
+  utimesSync(lock, 0, 0);
+  process.kill = (pid, sig) => {
+    if (pid === sleeper.pid && sig === 0) throw Object.assign(new Error('denied'), { code: 'EPERM' });
+    return realKill.call(process, pid, sig);
+  };
+  try {
+    assert.throws(() => aged.recordMentions(['Y'], 'tool'), /会话锁.*超时/);
+    assert.equal(readFileSync(lock, 'utf8'), epermLock);
+  } finally {
+    process.kill = realKill;
+    rmSync(lock, { force: true });
+  }
+});
+
+test('双进程同时回收陈旧残锁不会互删新锁，两次写入全部保留', { timeout: 15000 }, async t => {
+  const cache = mkdtempSync(join(tmpdir(), 'wb-stale-reap-race-'));
+  t.after(() => rmSync(cache, { recursive: true, force: true }));
+  const moduleUrl = new URL('../../plugins/mtg-card-viewer/server/session_mentions.mjs', import.meta.url);
+  const exited = spawnSync(process.execPath, ['-e', '']);
+  assert.equal(exited.status, 0);
+  const session = new SessionMentions(cache, 'aaaa', 'shared');
+  mkdirSync(session.dir, { recursive: true });
+  writeFileSync(session.lockPath, JSON.stringify({ pid: exited.pid, owner: 'dead-holder' }));
+
+  const script = `
+    import { SessionMentions } from ${JSON.stringify(moduleUrl.href)};
+    const [cache, cardName] = process.argv.slice(1);
+    const s = new SessionMentions(cache, 'aaaa', 'shared', { lockTimeoutMs: 5000, staleLockMs: 50 });
+    const read = s.readState.bind(s);
+    const pause = new Int32Array(new SharedArrayBuffer(4));
+    s.readState = () => {
+      const state = read();
+      Atomics.wait(pause, 0, 0, 25);
+      return state;
+    };
+    process.once('message', () => {
+      s.recordMentions([cardName], 'tool');
+      process.disconnect();
+    });
+    process.send('ready');
+  `;
+  const children = ['Alpha', 'Beta'].map(name => spawn(process.execPath,
+    ['--input-type=module', '-e', script, cache, name],
+    { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] }));
+  const exits = children.map(child => once(child, 'exit'));
+  try {
+    await Promise.all(children.map((child, i) => Promise.race([
+      once(child, 'message'), exits[i].then(() => { throw new Error('子进程提前退出'); }),
+    ])));
+    for (const child of children) child.send('start');
+    for (const result of await Promise.all(exits)) assert.deepEqual(result, [0, null]);
+  } finally {
+    for (const child of children) if (child.exitCode === null) child.kill();
+  }
+  const final = session.readState();
+  assert.equal(final.version, 2);
+  assert.deepEqual(final.cards.map(c => c.en_name).sort(), ['Alpha', 'Beta']);
+  assert.equal(existsSync(session.lockPath), false);
+  assert.equal(readdirSync(session.dir).some(f => f.includes('.reap.')), false);
+});
+
+test('主锁与首代回收锁同时陈旧时，双进程走单调回收链且不丢写；存活回收者持锁时按期超时', { timeout: 15000 }, async t => {
+  const cache = mkdtempSync(join(tmpdir(), 'wb-reap-chain-race-'));
+  t.after(() => rmSync(cache, { recursive: true, force: true }));
+  const moduleUrl = new URL('../../plugins/mtg-card-viewer/server/session_mentions.mjs', import.meta.url);
+  const exitedA = spawnSync(process.execPath, ['-e', '']);
+  const exitedB = spawnSync(process.execPath, ['-e', '']);
+  assert.equal(exitedA.status, 0);
+  assert.equal(exitedB.status, 0);
+  const session = new SessionMentions(cache, 'aaaa', 'shared');
+  mkdirSync(session.dir, { recursive: true });
+  const deadLock = JSON.stringify({ pid: exitedA.pid, owner: 'dead-main' });
+  writeFileSync(session.lockPath, deadLock);
+  const { ino, size } = statSync(session.lockPath);
+  const digest = createHash('sha1').update(`${ino}:${size}:${deadLock}`).digest('hex').slice(0, 16);
+  const slot0 = session.reapPath(digest, 0);
+
+  // 1) 主锁陈旧但 slot 0 回收锁由存活进程持有：等待者必须在 lockTimeoutMs 内退出，不能无限忙等。
+  const liveReaper = JSON.stringify({ pid: process.pid, owner: 'live-reaper' });
+  writeFileSync(slot0, liveReaper);
+  const impatient = new SessionMentions(cache, 'aaaa', 'shared', { lockTimeoutMs: 40, staleLockMs: 20 });
+  const started = Date.now();
+  assert.throws(() => impatient.recordMentions(['Blocked'], 'tool'), /会话锁.*超时/);
+  assert.ok(Date.now() - started < 500);
+  assert.equal(readFileSync(slot0, 'utf8'), liveReaper);
+  assert.equal(readFileSync(session.lockPath, 'utf8'), deadLock);
+
+  // 2) 将 slot 0 改为已退出进程陈旧回收锁，两个子进程并发竞争 slot 1 接管并各自写入，两条均保留。
+  writeFileSync(slot0, JSON.stringify({ pid: exitedB.pid, owner: 'dead-reaper' }));
+  const script = `
+    import { SessionMentions } from ${JSON.stringify(moduleUrl.href)};
+    const [cache, cardName] = process.argv.slice(1);
+    const s = new SessionMentions(cache, 'aaaa', 'shared', { lockTimeoutMs: 5000, staleLockMs: 50 });
+    const read = s.readState.bind(s);
+    const pause = new Int32Array(new SharedArrayBuffer(4));
+    s.readState = () => {
+      const state = read();
+      Atomics.wait(pause, 0, 0, 25);
+      return state;
+    };
+    process.once('message', () => {
+      s.recordMentions([cardName], 'tool');
+      process.disconnect();
+    });
+    process.send('ready');
+  `;
+  const children = ['Alpha', 'Beta'].map(name => spawn(process.execPath,
+    ['--input-type=module', '-e', script, cache, name],
+    { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] }));
+  const exits = children.map(child => once(child, 'exit'));
+  try {
+    await Promise.all(children.map((child, i) => Promise.race([
+      once(child, 'message'), exits[i].then(() => { throw new Error('子进程提前退出'); }),
+    ])));
+    for (const child of children) child.send('start');
+    for (const result of await Promise.all(exits)) assert.deepEqual(result, [0, null]);
+  } finally {
+    for (const child of children) if (child.exitCode === null) child.kill();
+  }
+  const final = session.readState();
+  assert.equal(final.version, 2);
+  assert.deepEqual(final.cards.map(c => c.en_name).sort(), ['Alpha', 'Beta']);
+  assert.equal(existsSync(session.lockPath), false);
+  assert.equal(readdirSync(session.dir).some(f => f.includes('.reap.')), false);
+});
+
+test('246 字节会话 ID 下的锁文件与回收链文件名不超限，大小写变体共用同一把锁', t => {
+  const cache = mkdtempSync(join(tmpdir(), 'wb-long-session-id-'));
+  t.after(() => rmSync(cache, { recursive: true, force: true }));
+  const longId = 's'.repeat(246);
+  const session = new SessionMentions(cache, 'aaaa', longId, { lockTimeoutMs: 2000, staleLockMs: 50 });
+  const upper = new SessionMentions(cache, 'aaaa', longId.toUpperCase(), { lockTimeoutMs: 2000, staleLockMs: 50 });
+  assert.equal(upper.lockPath, session.lockPath);
+  assert.ok(basename(session.lockPath).length <= 128);
+  assert.ok(basename(session.reapPath('0123456789abcdef', 63)).length <= 128);
+  session.recordMentions(['Sol Ring'], 'tool', { focusCard: 'Sol Ring' });
+  assert.deepEqual(session.readState().cards.map(c => c.en_name), ['Sol Ring']);
+  const exitedA = spawnSync(process.execPath, ['-e', '']);
+  const exitedB = spawnSync(process.execPath, ['-e', '']);
+  assert.equal(exitedA.status, 0);
+  assert.equal(exitedB.status, 0);
+  const deadLock = JSON.stringify({ pid: exitedA.pid, owner: 'dead-main' });
+  writeFileSync(session.lockPath, deadLock);
+  const { ino, size } = statSync(session.lockPath);
+  const digest = createHash('sha1').update(`${ino}:${size}:${deadLock}`).digest('hex').slice(0, 16);
+  writeFileSync(session.reapPath(digest, 0), JSON.stringify({ pid: exitedB.pid, owner: 'dead-reaper' }));
+  session.setDeckFocus('01');
+  assert.equal(session.readState().deck_focus.deck_id, '01');
+  assert.equal(existsSync(session.lockPath), false);
+  assert.equal(readdirSync(session.dir).some(f => f.includes('.reap.')), false);
 });
 
 test('D5 SSE 首帧回放会话中已有的三类焦点', { timeout: 5000 }, async t => {
@@ -639,6 +889,244 @@ test('符号代理校验参数、项目和 SVG，刷新独立于牌库，三页�
       assert.ok((await asset.text()).includes('window.' + exported));
     }
   }
+});
+
+test('首选端口在 80 ms 后释放，短退避后仍使用原链接', async t => {
+  const options = { projectId: 'af44', api: {} };
+  const first = await startHttp(options);
+  t.after(() => first.server.close());
+  assert.equal(first.portFallback, false);
+  const release = delay(80).then(() => first.server.close());
+  const next = await startHttp(options);
+  t.after(() => next.server.close());
+  await release;
+  assert.equal(next.baseUrl, first.baseUrl);
+  assert.equal(next.portFallback, false);
+});
+
+test('监听前或退避中取消时不尝试随机端口，监听成功同时取消也释放端口', async t => {
+  const options = { projectId: 'bf44', api: {}, portRetryDelaysMs: [2000] };
+  const blocker = await startHttp(options);
+  t.after(() => blocker.server.close());
+  const listen = t.mock.method(Server.prototype, 'listen');
+  await assert.rejects(startHttp({ ...options, signal: AbortSignal.abort() }), { name: 'AbortError' });
+  assert.equal(listen.mock.callCount(), 0);
+  const controller = new AbortController();
+  const pending = startHttp({ ...options, signal: controller.signal });
+  await delay(30);
+  const start = performance.now();
+  controller.abort();
+  await assert.rejects(pending, { name: 'AbortError' });
+  assert.ok(performance.now() - start < 250);
+  assert.deepEqual(listen.mock.calls.map(call => call.arguments[0]), [blocker.port]);
+  blocker.server.close();
+  const race = new AbortController();
+  const binding = startHttp({ ...options, signal: race.signal });
+  const server = listen.mock.calls.at(-1).this;
+  server.once('listening', () => race.abort());
+  await assert.rejects(binding, { name: 'AbortError' });
+  assert.equal(server.listening, false);
+});
+
+test('关闭监听同步退订 SSE、正常结束数据流并释放空闲 keep-alive', { timeout: 3000 }, async t => {
+  let subscriptions = 0;
+  const subscribe = () => { subscriptions++; return () => subscriptions--; };
+  const api = { eventSnapshot: () => emptySnapshot, onFocusChange: subscribe, onDeckFocusChange: subscribe,
+    onBinderFocusChange: subscribe, onBinderUpdate: subscribe, onMentionsChange: subscribe };
+  const { server, baseUrl } = await startHttp({ projectId: 'cf44', api, token: 'test' });
+  t.after(() => server.close());
+  const events = await fetch(baseUrl + '/api/events', { headers: { 'X-Viewer-Token': 'test' } });
+  const idle = await fetch(baseUrl);
+  assert.equal(idle.headers.get('connection'), 'keep-alive');
+  await idle.text();
+  assert.equal(subscriptions, 5);
+  const closed = once(server, 'close');
+  const start = performance.now();
+  server.close();
+  assert.equal(server.streams.size, 0);
+  assert.equal(subscriptions, 0);
+  assert.equal(await events.text(), eventFrame('snapshot', emptySnapshot));
+  await closed;
+  assert.equal(server.forceTimer, null);
+  assert.ok(performance.now() - start < 300);
+});
+
+test('SSE 的 25 秒心跳不阻止进程退出', { timeout: 3000 }, async t => {
+  const api = { eventSnapshot: () => emptySnapshot, onFocusChange() {} };
+  const { server, baseUrl } = await startHttp({ projectId: 'ca44', api, token: 'test' });
+  t.after(() => server.close());
+  const interval = t.mock.method(globalThis, 'setInterval');
+  const events = await fetch(baseUrl + '/api/events', { headers: { 'X-Viewer-Token': 'test' } });
+  assert.equal(events.status, 200);
+  const heartbeats = interval.mock.calls.filter(call => call.arguments[1] === 25000);
+  assert.equal(heartbeats.length, 1);
+  assert.equal(heartbeats[0].result.hasRef(), false);
+});
+
+test('未完成请求体不算已接纳写入，宽限期后释放连接', { timeout: 3000 }, async t => {
+  const api = { routes: new Map([['POST /api/binders/apply', () => assert.fail('未收到完整请求体')]]) };
+  const { server, port } = await startHttp({ projectId: 'de44', token: 'test', api, closeGraceMs: 40 });
+  const socket = connect(port, '127.0.0.1');
+  t.after(() => { socket.destroy(); server.close(); });
+  const incoming = once(server, 'request');
+  socket.write(['POST /api/binders/apply HTTP/1.1', 'Host: 127.0.0.1:' + port,
+    'Content-Type: application/json', 'X-Viewer-Token: test', 'Content-Length: 2', '', '{'].join('\r\n'));
+  await incoming;
+  const closed = once(server, 'close');
+  const force = t.mock.method(server, 'closeAllConnections');
+  server.close();
+  assert.equal(server.activeWrites, 0);
+  await Promise.resolve();
+  assert.equal(server.forceTimer.hasRef(), false);
+  await closed;
+  assert.equal(force.mock.callCount(), 1);
+  assert.equal(server.forceTimer, null);
+});
+
+for (const partial of [false, true]) test('关停时保留首笔写入，同连接拒绝' +
+  (partial ? '尚未读完请求体的第二笔' : '关停后才发来的第二笔'), { timeout: 4000 }, async t => {
+  let finish, started, calls = 0;
+  const gate = new Promise(resolve => { finish = resolve; });
+  const entered = new Promise(resolve => { started = resolve; });
+  const api = { routes: new Map([['POST /api/binders/apply', async () => {
+    calls++;
+    started();
+    await gate;
+    return { saved: true };
+  }]]) };
+  const { server, port } = await startHttp({ projectId: 'df44', token: 'test', api, closeGraceMs: 30 });
+  const socket = connect(port, '127.0.0.1');
+  t.after(() => { finish(); socket.destroy(); server.close(); });
+  let response = '';
+  socket.setEncoding('utf8').on('data', chunk => { response += chunk; });
+  const ended = once(socket, 'end');
+  const headers = ['POST /api/binders/apply HTTP/1.1', 'Host: 127.0.0.1:' + port,
+    'Connection: keep-alive', 'Content-Type: application/json', 'X-Viewer-Token: test', 'Content-Length: 2', '', ''].join('\r\n');
+  socket.write(headers + '{}');
+  await entered;
+  assert.equal(server.activeWrites, 1);
+  const second = once(server, 'request');
+  if (partial) {
+    socket.write(headers + '{');
+    await second;
+  }
+  server.close();
+  assert.equal(server.address(), null);
+  assert.equal(server.forceTimer, null);
+  socket.write(partial ? '}' : headers + '{}');
+  const [, rejected] = await second;
+  await delay(60);
+  assert.equal(rejected.statusCode, 503);
+  assert.equal(rejected.getHeader('connection'), 'close');
+  assert.equal(calls, 1);
+  assert.equal(server.activeWrites, 1);
+  finish();
+  await ended;
+  assert.deepEqual(response.match(/HTTP\/1\.1 \d+/g), ['HTTP/1.1 200', 'HTTP/1.1 503'], response);
+  assert.match(response, /"saved":true/);
+  assert.match(response, /"error_code":"SERVER_CLOSING"/);
+  assert.equal(server.activeWrites, 0);
+});
+
+test('首笔写入 504 后底层队列未排空，关停仍向同连接第二笔返回 503', { timeout: 3000 }, async t => {
+  let drain;
+  const queue = new Promise(resolve => { drain = resolve; });
+  const write = t.mock.fn(() => {
+    throw Object.assign(new Error('写入超时'), { status: 504, code: 'VAULT_WRITE_TIMEOUT' });
+  });
+  const api = { routes: new Map([['POST /api/binders/apply', write]]) };
+  const closeGraceMs = 40;
+  const { server, port } = await startHttp({ projectId: 'da44', token: 'test', api, closeGraceMs,
+    onDrainWrites: () => queue });
+  const socket = connect(port, '127.0.0.1');
+  // 留一个未读完的请求，验证写队列排空后才强制回收残留连接。
+  const pending = connect(port, '127.0.0.1');
+  t.after(() => { drain(); socket.destroy(); pending.destroy(); server.close(); });
+  const headers = ['POST /api/binders/apply HTTP/1.1', 'Host: 127.0.0.1:' + port,
+    'Connection: keep-alive', 'Content-Type: application/json', 'X-Viewer-Token: test', 'Content-Length: 2', '', ''].join('\r\n');
+  let response = '';
+  socket.setEncoding('utf8').on('data', chunk => { response += chunk; });
+  socket.write(headers + '{}');
+  while (!response.includes('"error_code":"VAULT_WRITE_TIMEOUT"')) await once(socket, 'data');
+  assert.match(response, /^HTTP\/1\.1 504 /);
+  assert.equal(server.activeWrites, 0);
+  for (const client of [socket, pending]) {
+    const incoming = once(server, 'request');
+    client.write(headers + '{');
+    await incoming;
+  }
+  const closed = once(server, 'close');
+  const force = t.mock.method(server, 'closeAllConnections');
+  server.close();
+  await delay(closeGraceMs * 2);
+  assert.equal(force.mock.callCount(), 0);
+  assert.equal(server.forceTimer, null);
+  assert.equal(socket.destroyed, false);
+  const ended = once(socket, 'end');
+  socket.write('}');
+  await ended;
+  assert.deepEqual(response.match(/HTTP\/1\.1 \d+/g), ['HTTP/1.1 504', 'HTTP/1.1 503']);
+  assert.match(response.split('HTTP/1.1 503')[1], /\r\nConnection: close\r\n/i);
+  assert.match(response, /"error_code":"SERVER_CLOSING"/);
+  assert.equal(write.mock.callCount(), 1);
+  drain();
+  await closed;
+  assert.equal(force.mock.callCount(), 1);
+  assert.equal(server.forceTimer, null);
+});
+
+test('关停前开始读体、关停后补齐无效 JSON 的牌册写入返回 503', { timeout: 3000 }, async t => {
+  const write = t.mock.fn();
+  const api = { routes: new Map([['POST /api/binders/apply', write]]) };
+  const { server, baseUrl } = await startHttp({ projectId: 'db44', token: 'test', api });
+  const incoming = once(server, 'request');
+  const req = request(baseUrl + '/api/binders/apply', { method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Viewer-Token': 'test', 'Content-Length': 2 } });
+  t.after(() => { req.destroy(); server.close(); });
+  req.write('{');
+  await incoming;
+  server.close();
+  req.end('!');
+  const [res] = await once(req, 'response');
+  assert.equal(res.statusCode, 503);
+  assert.equal(res.headers.connection, 'close');
+  let body = '';
+  for await (const chunk of res) body += chunk;
+  assert.equal(JSON.parse(body).error_code, 'SERVER_CLOSING');
+  assert.equal(write.mock.callCount(), 0);
+});
+
+test('客户端提前断开后，关停先等处理器，再等它提交的写队列', { timeout: 3000 }, async t => {
+  let finish, drain, started;
+  const gate = new Promise(resolve => { finish = resolve; });
+  const queue = new Promise(resolve => { drain = resolve; });
+  const entered = new Promise(resolve => { started = resolve; });
+  const api = { routes: new Map([['POST /api/binders/apply', async () => { started(); await gate; return {}; }]]) };
+  let checking = false, done = false;
+  const { server, baseUrl } = await startHttp({ projectId: 'ef44', api, token: 'test',
+    onDrainWrites() { checking = true; return queue; } });
+  t.after(() => { finish(); drain(); server.close(); });
+  const accepted = once(server, 'request');
+  const req = request(baseUrl + '/api/binders/apply', { method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Viewer-Token': 'test' } });
+  req.on('error', error => assert.equal(error.code, 'ECONNRESET'));
+  req.end('{}');
+  await entered;
+  const [, res] = await accepted;
+  const disconnected = once(res, 'close');
+  req.destroy();
+  await disconnected;
+  server.close();
+  const drained = server.whenWritesDrained().then(() => { done = true; });
+  assert.equal(server.activeWrites, 1);
+  assert.equal(checking, false);
+  finish();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(checking, true);
+  assert.equal(done, false);
+  drain();
+  await drained;
+  assert.equal(server.activeWrites, 0);
 });
 
 async function pageArbitration(t, projectId) {

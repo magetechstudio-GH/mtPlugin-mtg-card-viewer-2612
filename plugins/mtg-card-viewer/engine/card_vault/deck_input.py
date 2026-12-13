@@ -14,7 +14,7 @@ from . import binders, colors, db
 from .colors import normalize_color_identity
 from .config import BASICS, GC
 from .catalog import catalog
-from .formats import infer_bucket, normalize_slot_note
+from .formats import infer_bucket, normalize_dfc_slash, normalize_slot_note
 from .queries import exact_cards
 
 
@@ -47,7 +47,7 @@ def _parse_lines(text):
         commander_tag = "*CMDR*" in card_text or any(tag.casefold().startswith("commander") for tag in tags)
         card_text = card_text.replace(" *CMDR*", "")
         suffix = PRINTING_SUFFIX.search(card_text)
-        name = PRINTING_SUFFIX.sub("", card_text)
+        name = PRINTING_SUFFIX.sub("", card_text).strip()
         hint = None
         if suffix and suffix["set_code"]:
             hint = {"set_code": suffix["set_code"], "collector_number": suffix["collector_number"],
@@ -103,14 +103,43 @@ def _valid_search_page(url):
     return colors.is_scryfall_url(url) and urlsplit(url).path.startswith("/cards/search")
 
 
-def fetch_metadata(names):
+def _record_flavor_names(record):
+    def clean(value):
+        return value.strip() if isinstance(value, str) else ""
+
+    names = [clean(record.get("flavor_name"))]
+    extra = record.get("flavor_names")
+    if isinstance(extra, list):
+        names.extend(clean(n) for n in extra)
+    faces = record.get("card_faces")
+    if isinstance(faces, list) and faces:
+        flavors = [clean(f.get("flavor_name")) if isinstance(f, dict) else "" for f in faces]
+        if all(flavors):
+            names.append(" // ".join(flavors))
+        names.append(flavors[0])
+    return list(dict.fromkeys(n for n in names if n))
+
+
+def _record_matches_raw_name(record, raw_name):
+    raw_cf = raw_name.strip().casefold()
+    norm_cf = normalize_dfc_slash(raw_name).casefold()
+    canon = (record.get("name") or record.get("en_name") or "").strip()
+    if canon.casefold() in (raw_cf, norm_cf):
+        return True
+    if " // " in canon and canon.partition(" // ")[0].casefold() in (raw_cf, norm_cf):
+        return True
+    return any(fn.casefold() in (raw_cf, norm_cf) or normalize_dfc_slash(fn).casefold() == norm_cf
+               for fn in _record_flavor_names(record))
+
+
+def fetch_metadata(names, hints=None):
     def request(url, data=None):
         return colors.scryfall_json_request(url, data=data, urlopen=urllib.request.urlopen,
                                             sleep=time.sleep, monotonic=time.monotonic)
 
-    def search(url):
+    def search(url, data=None):
         try:
-            return request(url)
+            return request(url, data)
         except urllib.error.HTTPError as exc:
             if exc.code != 404:
                 raise
@@ -118,15 +147,62 @@ def fetch_metadata(names):
             return {"data": []}
 
     cards = {}
+    mismatched_printings = []
 
-    def collect(batch_names):
-        for i in range(0, len(batch_names), 75):
-            body = {"identifiers": [{"name": n} for n in batch_names[i:i+75]]}
-            for card in request("https://api.scryfall.com/cards/collection", json.dumps(body).encode())["data"]:
-                cards[card["name"]] = card
-    collect(names)
-    matches = {n.casefold() for n in cards}
-    collect([n.partition(" // ")[0] for n in names if " // " in n and n.casefold() not in matches])
+    def _store_card(card):
+        name = card["name"]
+        if name not in cards:
+            cards[name] = dict(card)
+        else:
+            existing = cards[name]
+            flavors = _record_flavor_names(existing) + _record_flavor_names(card)
+            if flavors:
+                existing["flavor_names"] = list(dict.fromkeys(flavors))
+
+    def _is_matched(raw_name):
+        return any(_record_matches_raw_name(c, raw_name) for c in cards.values())
+
+    def collect(identifiers, *, fetch=request):
+        for i in range(0, len(identifiers), 75):
+            body = {"identifiers": identifiers[i:i+75]}
+            yield from fetch("https://api.scryfall.com/cards/collection", json.dumps(body).encode())["data"]
+
+    normalized = {n: normalize_dfc_slash(n) for n in names}
+    for card in collect([{"name": n} for n in normalized.values()]):
+        _store_card(card)
+    fronts = [n.partition(" // ")[0] for raw, n in normalized.items() if " // " in n and not _is_matched(raw)]
+    for card in collect([{"name": n} for n in fronts]):
+        _store_card(card)
+
+    # Check only name misses, freezing all pending lines before accepting a printing.
+    # A missing printing batch still leaves the exact-name fallback available.
+    pending = {}
+    for raw, choices in (hints or {}).items():
+        if raw in normalized and not _is_matched(raw):
+            for code, cn in choices:
+                pending[raw, code.lower(), cn] = None
+    pairs = dict.fromkeys((code, cn) for _, code, cn in pending)
+    printings = {}
+    for card in collect([{"set": code, "collector_number": cn} for code, cn in pairs], fetch=search):
+        code = card.get("set", "").lower()
+        cn = str(card.get("collector_number", "")).strip()
+        printings[code, cn] = card
+        printings.setdefault((code, cn.casefold()), card)
+    for raw, code, cn in pending:
+        card = printings.get((code, cn)) or printings.get((code, cn.casefold()))
+        if not card:
+            continue
+        if _record_matches_raw_name(card, raw):
+            _store_card(card)
+        else:
+            mismatched_printings.append(dict(raw_name=raw, set_code=code, collector_number=cn,
+                                              actual_name=card.get("name", "")))
+
+    for raw in normalized:
+        if not _is_matched(raw):
+            card = search("https://api.scryfall.com/cards/named?" + urlencode({"exact": raw}))
+            if card.get("name") and _record_matches_raw_name(card, raw):
+                _store_card(card)
 
     by_name = {name: _oracle_id(card) for name, card in cards.items()}
     zh_by_oracle = {}
@@ -135,7 +211,7 @@ def fetch_metadata(names):
         url = _search_url(_oracle_query(batch))
         for _ in range(20):
             page = search(url)
-            for record in page["data"]:
+            for record in page.get("data", []):
                 oid = _oracle_id(record)
                 if record.get("lang") == "zhs" and oid in batch and (zh := _printed_zh_name(record)):
                     zh_by_oracle.setdefault(oid, zh)
@@ -149,11 +225,14 @@ def fetch_metadata(names):
         zh_name = zh_by_oracle.get(oid, "")
         if oid is None or oid in truncated_ids:
             escaped = name.replace("\\", "\\\\").replace('"', '\\"')
-            prints = search(_search_url(f'lang:zhs !"{escaped}"'))["data"]
+            prints = search(_search_url(f'lang:zhs !"{escaped}"')).get("data", [])
             zh_name = next((zh for r in prints if r.get("lang") == "zhs" and r.get("name") == name
                             and (zh := _printed_zh_name(r))), "")
         cards[name]["zh_name"] = zh_name
-    return {"data": list(cards.values())}
+    result = {"data": list(cards.values())}
+    if mismatched_printings:
+        result["mismatched_printings"] = mismatched_printings
+    return result
 
 
 def snapshot_cards(payload):
@@ -172,6 +251,11 @@ def unique_json_object(label):
             raise ValueError(f"{label} 中牌名重复")
         return obj
     return check
+
+
+def mismatch_keys(raw_name, set_code, collector_number):
+    code, cn = set_code.strip().lower(), collector_number.strip()
+    return ((raw_name.strip().casefold(), code, cn), (normalize_dfc_slash(raw_name).casefold(), code, cn))
 
 
 def prepare_import_input(a):
@@ -195,13 +279,10 @@ def prepare_import_input(a):
     if a.default_lang and not re.fullmatch(r"[a-z]{2,3}", a.default_lang):
         raise ValueError("--default-lang 需要两到三位语言代码")
     text = Path(a.file).read_text(encoding="utf-8-sig")
-    if a.import_printings:
-        parsed = parse_list_with_printings(text)
-        a.list_entries = [(name, qty, head) for name, qty, head, _ in parsed]
-        a.printing_hints = [hint for _, _, _, hint in parsed]
-    else:
-        a.list_entries = parse_list(text)
-        a.printing_hints = []
+    parsed = parse_list_with_printings(text)
+    a._parsed_entries = parsed
+    a.list_entries = [(name, qty, head) for name, qty, head, _ in parsed]
+    a.printing_hints = [hint for _, _, _, hint in parsed] if a.import_printings else []
     a.sources = (json.loads(a.source_json.read_text(encoding="utf-8"),
                             object_pairs_hook=unique_json_object("source-json")) if a.source_json else {})
     if not isinstance(a.sources, dict):
@@ -232,10 +313,30 @@ def import_fetch_names(a, paths):
 def prepare_import(a, paths):
     if a.fetch_scryfall and not a.metadata_json:
         needed = import_fetch_names(a, paths)
-        payload = fetch_metadata(needed)
+        hints_by_name = {}
+        needed_names = set(needed)
+        for name, _, _, hint in a._parsed_entries:
+            if name in needed_names and hint and hint["set_code"] and hint["collector_number"]:
+                pair = (hint["set_code"], hint["collector_number"])
+                pairs = hints_by_name.setdefault(name, [])
+                if pair not in pairs:
+                    pairs.append(pair)
+        payload = fetch_metadata(needed, hints=hints_by_name) if hints_by_name else fetch_metadata(needed)
     else:
         prepare_import_input(a)
         payload = json.loads(a.metadata_json.read_text(encoding="utf-8")) if a.metadata_json else []
+    a.mismatched_printings = {}
+    a.mismatched_printings_norm = {}
+    mismatches = payload.get("mismatched_printings") if isinstance(payload, dict) else None
+    if isinstance(mismatches, list):
+        for item in mismatches:
+            if not isinstance(item, dict) or not all(isinstance(item.get(k), str) and item[k].strip()
+                                                     for k in ("raw_name", "set_code", "collector_number")):
+                continue
+            key, norm_key = mismatch_keys(item["raw_name"], item["set_code"], item["collector_number"])
+            actual = item.get("actual_name")
+            a.mismatched_printings[key] = actual.strip() if isinstance(actual, str) else ""
+            a.mismatched_printings_norm[norm_key] = a.mismatched_printings[key]
     a.metadata = snapshot_cards(payload)
     if a.fetch_scryfall or a.metadata_json:
         a.metadata_snapshot = payload
@@ -267,7 +368,7 @@ def metadata_classification(record):
     return types, category
 
 
-def apply_metadata(conn, records, names, *, preserve_existing_decks=False):
+def apply_metadata(conn, records, names, *, preserve_existing_decks=False, mapped_flavors=None):
     active = {n for n, in conn.execute("SELECT DISTINCT en_name FROM deck_cards")}
     aliases = {n.casefold(): n for n in active} if preserve_existing_decks else {}
     active_fronts = defaultdict(set)
@@ -276,12 +377,45 @@ def apply_metadata(conn, records, names, *, preserve_existing_decks=False):
             active_fronts[n.partition(" // ")[0].casefold()].add(n)
     translations = defaultdict(set)
     renamed = {}
-    requested = {n.casefold() for n in names}
+    requested = set()
+    for n in names:
+        raw = n.strip().casefold()
+        requested.add(raw)
+        norm = normalize_dfc_slash(n).casefold()
+        if norm != raw and not exact_cards(conn, n, normalize_slash=False):
+            requested.add(norm)
+    canonical_names = {(r.get("name") or r["en_name"]).casefold() for r in records}
+
+    def blocked(fkey):
+        return fkey in aliases or fkey in canonical_names or bool(exact_cards(conn, fkey, normalize_slash=False))
+
+    # Decide eligibility against the original catalog, before any rename or upsert.
+    flavor_owners = defaultdict(set)
+    flavor_keys = {}
+    for r in records:
+        key = (r.get("name") or r["en_name"]).casefold()
+        for flavor in _record_flavor_names(r):
+            fkey = flavor.casefold()
+            norm_f = normalize_dfc_slash(fkey)
+            if blocked(fkey) or (norm_f != fkey and blocked(norm_f) and fkey not in requested):
+                continue
+            flavor_keys[fkey] = norm_f
+            flavor_owners[norm_f].add(key)
+
+    for fkey, norm_f in flavor_keys.items():
+        if norm_f in requested and len(flavor_owners[norm_f]) > 1:
+            aliases[fkey] = aliases[norm_f] = None
+
+    flavor_candidates = defaultdict(list)
     for r in records:
         name = r.get("name") or r["en_name"]
         front, separator, _ = name.partition(" // ")
         key = name.casefold()
-        if requested.isdisjoint((key, front.casefold())):
+        usable_flavors = [f for f in _record_flavor_names(r)
+                          if f.casefold() in flavor_keys and f.casefold() not in aliases]
+        candidate_keys = {key, front.casefold()} | {f.casefold() for f in usable_flavors}
+        candidate_keys.update(flavor_keys[f.casefold()] for f in usable_flavors)
+        if requested.isdisjoint(candidate_keys):
             continue
         existing = [n for n, in conn.execute(
             "SELECT en_name FROM cards WHERE casefold(en_name) IN (?,?) ORDER BY en_name", (front.casefold(), key))]
@@ -300,6 +434,12 @@ def apply_metadata(conn, records, names, *, preserve_existing_decks=False):
             active_fronts[front.casefold()].add(name)
         else:
             name = target or name
+        for flavor in usable_flavors:
+            fkey = flavor.casefold()
+            flavor_candidates[fkey].append((flavor, name))
+            norm_f = flavor_keys[fkey]
+            if norm_f != fkey:
+                flavor_candidates[norm_f].append((flavor, name))
         if zh.strip() and zh != "—":
             translations[zh.strip().casefold()].add(name)
         if protected:
@@ -317,6 +457,19 @@ def apply_metadata(conn, records, names, *, preserve_existing_decks=False):
                                ("is_saga", "Saga" in types), ("is_enchantment", "Enchantment" in types)):
             if present or r.get(field):
                 conn.execute(f"UPDATE cards SET {field}=1 WHERE en_name=? AND {field}=0", (name,))
+    for fkey, candidates in flavor_candidates.items():
+        if blocked(fkey):
+            continue
+        # Both spellings must see conflicts in the shared normalized alias.
+        variants = flavor_candidates[normalize_dfc_slash(fkey)]
+        targets = {renamed.get(n, n) for _, n in variants}
+        if len(targets) == 1:
+            target = aliases[fkey] = next(iter(targets))
+            if mapped_flavors is not None:
+                mapped_flavors.append((candidates[0][0], target))
+        else:
+            aliases[fkey] = None
+
     # Resolve translations after all English names and aliases are known.
     for key, names_seen in translations.items():
         if key in aliases or key in requested or conn.execute(

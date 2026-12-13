@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
+import { createServer } from 'node:net';
+import { once } from 'node:events';
 import { existsSync,statSync,mkdirSync,mkdtempSync,writeFileSync,readFileSync,realpathSync,rmSync,symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -537,11 +539,21 @@ for (const [trigger, code, event] of [
     process.stdin.pause();`});
   await client.init();
   const listening = await logged(env, 'http_listening');
-  const token = await tokenFrom('http://127.0.0.1:' + listening.port);
+  const base = 'http://127.0.0.1:' + listening.port;
+  const token = await tokenFrom(base);
+  const events = trigger === 'stdin' ? await fetch(base + '/api/events', { headers: { 'X-Viewer-Token': token } }) : null;
+  if (events) {
+    const idle = await fetch(base);
+    assert.equal(idle.headers.get('connection'), 'keep-alive');
+    await idle.text();
+  }
+  const start = performance.now();
   if (trigger === 'stdin') client.proc.stdin.end();
   else if (event === 'signal') client.proc.kill(trigger);
   else client.send({method:'fixture-fault'});
   assert.deepEqual(await client.exit, [code, null]);
+  if (events || event === 'signal') assert.ok(performance.now() - start < 250);
+  if (events) assert.match(await events.text(), /^event: snapshot/);
   for (const path of [file, file + '.1']) {
     assert.equal(statSync(path).mode & 0o777, 0o600);
     assert.ok(statSync(path).size <= 256 * 1024);
@@ -554,10 +566,233 @@ for (const [trigger, code, event] of [
     assert.ok(!Object.hasOwn(rows.at(-2), 'error_name'));
     assert.ok(!Object.hasOwn(rows.at(-2), 'error_code'));
   }
-  const keys = new Set(['ts','pid','event','project_id','port','preferred_port','port_fallback','source','reason','signal','code','error_name','error_code']);
+  const keys = new Set(['ts','pid','event','project_id','port','preferred_port','port_fallback','source','reason','detail','signal','code','error_name','error_code']);
   for (const row of rows) assert.ok(Object.keys(row).every(k => keys.has(k)));
   const raw = readFileSync(file, 'utf8');
   for (const secret of [token, tmp, repo, 'private', 'token', 'abcdef01'.repeat(8), 'ABCDEF01'.repeat(8)]) {
     assert.equal(raw.includes(secret), false);
   }
+});
+
+test('stdio 主动重复关闭只取消一次在途调用并结算所有反向请求', { timeout: 4000 }, async t => {
+  const { tmp, env } = fixture(t);
+  const entry = join(tmp, 'transport.mjs');
+  const module = new URL('../../plugins/mtg-card-viewer/server/mcp_transport.mjs', import.meta.url);
+  writeFileSync(entry, `
+    import assert from 'node:assert/strict';
+    import { connectStdio } from '${module.href}';
+    const transport = connectStdio(async (method, params, { signal }) => {
+      const pending = [transport.request('roots/list', {}), transport.request('roots/list', {})];
+      let aborted = 0;
+      signal.addEventListener('abort', () => aborted++);
+      transport.close();
+      transport.close();
+      assert.equal(aborted, 1);
+      for (const request of pending) await assert.rejects(request, { message: '服务正在关闭' });
+      process.exitCode = 0;
+    }, () => assert.fail('主动关闭不应触发 stdin_close'));
+    process.exitCode = 1;
+  `);
+  let requests = 0;
+  const client = openClient(t, { cwd: tmp, env, entry: pathToFileURL(entry), roots() { requests++; } });
+  client.send({ id: 1, method: 'test' });
+  assert.deepEqual(await once(client.proc, 'close'), [0, null]);
+  assert.equal(requests, 2);
+});
+
+const rootsChanged = { method: 'notifications/roots/list_changed' };
+for (const detail of ['no_roots_or_env', 'roots_empty', 'roots_failed']) {
+  test('工作区变化后自动预热且不切换已绑定项目 · ' + detail, async t => {
+    const { tmp, repo, env, project } = fixture(t);
+    let requests = 0, changed = false;
+    const client = openClient(t, { cwd: repo, env: { ...env, WORKBUDDY_WORKSPACE_DIR: join(tmp, 'invalid') },
+      roots(id) {
+        requests++;
+        if (changed) return [{ uri: pathToFileURL(requests > 2 ? tmp : repo).href }];
+        if (detail === 'roots_empty') return [];
+        client.send({ id, error: { code: -32603, message: 'private ' + repo } });
+      } });
+    if (detail === 'no_roots_or_env') {
+      await client.rpc('initialize', { protocolVersion: '2025-03-26', capabilities: {} });
+      client.send({ method: 'notifications/initialized' });
+    } else await client.init();
+    const skipped = await logged(env, 'warm_bind_skipped');
+    assert.equal(skipped.reason, 'no_workspace');
+    assert.equal(skipped.detail, detail);
+    assert.equal(requests, detail === 'no_roots_or_env' ? 0 : 1);
+    assert.equal(lifecycle(env).some(row => row.event === 'http_listening'), false);
+    changed = true;
+    client.send(rootsChanged);
+    const listening = await logged(env, 'http_listening');
+    assert.equal(listening.source, 'roots');
+    assert.equal(listening.project_id, project);
+    const count = requests;
+    client.send(rootsChanged);
+    assert.equal((await client.call('mtg_open_viewer')).project_id, project);
+    assert.equal(requests, count);
+    const rows = lifecycle(env);
+    assert.equal(rows.filter(row => row.event === 'http_listening').length, 1);
+    assert.ok(!JSON.stringify(rows).includes(tmp));
+    assert.ok(!JSON.stringify(rows).includes('private'));
+  });
+}
+
+for (const during of ['预热', '工具调用']) {
+  test(during + '等待 roots 时合并变更通知，失败后自动补预热', { timeout: 5000 }, async t => {
+    const { tmp, repo, env, project } = fixture(t);
+    let count = 0;
+    const client = openClient(t, { cwd: tmp, env, roots() {
+      count++;
+      if (during === '工具调用' && count === 1) return [];
+      if (count === (during === '预热' ? 1 : 2)) {
+        client.send(rootsChanged);
+        client.send(rootsChanged);
+        return [];
+      }
+      return [{ uri: pathToFileURL(repo).href }];
+    } });
+    await client.init();
+    if (during === '工具调用') {
+      await logged(env, 'warm_bind_skipped');
+      const response = await client.rpc('tools/call', { name: 'mtg_vault_status', arguments: {} });
+      assert.equal(response.error.code, -32602);
+    }
+    assert.equal((await logged(env, 'http_listening')).project_id, project);
+    assert.equal(count, during === '预热' ? 2 : 3);
+  });
+}
+
+test('roots/list 尚未回复，SIGTERM 不等请求超时或 stdin 关闭', { timeout: 4000 }, async t => {
+  const { tmp, env } = fixture(t);
+  let requested;
+  const pending = new Promise(resolve => { requested = resolve; });
+  const client = openClient(t, { cwd: tmp, env, expectedExit: 143, roots(id) { requested(id); } });
+  await client.init();
+  await pending;
+  const start = performance.now();
+  client.proc.kill('SIGTERM');
+  assert.deepEqual(await client.exit, [143, null]);
+  assert.ok(performance.now() - start < 250);
+  assert.deepEqual(lifecycle(env).map(row => row.event), ['start', 'initialize', 'signal', 'exit']);
+});
+
+async function waitForFile(file) {
+  for (let i = 0; i < 300; i++) {
+    if (existsSync(file)) return;
+    await delay(10);
+  }
+  assert.fail('未收到测试标记 ' + file);
+}
+
+test('端口退避中关闭 stdin，取消监听且不误报预热或 HTTP 故障', async t => {
+  const { tmp, repo, env, project } = fixture(t);
+  const blocker = await startHttp({ projectId: project, api: {} });
+  t.after(() => blocker.server.close());
+  const trace = join(tmp, 'attempts');
+  const client = openClient(t, { cwd: tmp, env: { ...env, WORKBUDDY_WORKSPACE_DIR: repo }, preload:`
+    import { Server } from 'node:http';
+    import { appendFileSync } from 'node:fs';
+    const listen = Server.prototype.listen;
+    Server.prototype.listen = function(port, ...args) {
+      this.once('error', () => appendFileSync(${JSON.stringify(trace)}, port + ' '));
+      return listen.call(this, port, ...args);
+    };` });
+  await client.init();
+  await waitForFile(trace);
+  const start = performance.now();
+  client.proc.stdin.end();
+  assert.deepEqual(await client.exit, [0, null]);
+  assert.ok(performance.now() - start < 250);
+  assert.ok(readFileSync(trace, 'utf8').trim().split(' ').every(port => Number(port) === blocker.port));
+  assert.deepEqual(lifecycle(env).map(row => row.event), ['start', 'initialize', 'stdin_close', 'exit']);
+});
+
+for (const [trigger, mode] of [
+  ['stdin', '慢写入'], ['SIGTERM', '慢写入'], ['stdin', '504'], ['SIGTERM', '504'], ['stdin', '客户端提前断开'],
+]) test(trigger + ' 立即释放端口并等待牌册写入落盘 · ' + mode, { timeout: 12000 }, async t => {
+  const { tmp, repo, env } = fixture(t);
+  const code = trigger === 'stdin' ? 0 : 143;
+  const timeout = mode === '504';
+  const started = join(tmp, 'started'), release = join(tmp, 'release'), finished = join(tmp, 'finished');
+  // 正常请求停在入队之前。超时用例则让真实 Python 子进程在引擎执行前等待。
+  const vaultModule = new URL('../../plugins/mtg-card-viewer/core/vault_client.mjs', import.meta.url);
+  const stopped = join(tmp, 'stopped');
+  // SSE 先于监听句柄关闭，不能把收到 EOF 当成可重新绑定的同步点。
+  const observeClose = `
+    import { Server } from 'node:http';
+    import { existsSync, writeFileSync } from 'node:fs';
+    const close = Server.prototype.close;
+    Server.prototype.close = function(...args) {
+      const result = close.apply(this, args);
+      if (!this.listening) writeFileSync(${JSON.stringify(stopped)}, '');
+      return result;
+    };`;
+  const preload = timeout ? observeClose : observeClose + `
+    import { VaultClient } from '${vaultModule.href}';
+    import { setTimeout as delay } from 'node:timers/promises';
+    const apply = VaultClient.prototype.applyBinderChanges;
+    VaultClient.prototype.applyBinderChanges = async function(...args) {
+      writeFileSync(${JSON.stringify(started)}, '');
+      for (let i = 0; i < 500 && !existsSync(${JSON.stringify(release)}); i++) await delay(10);
+      return apply.apply(this, args);
+    };`;
+  if (timeout) writeFileSync(join(tmp, 'sitecustomize.py'), `
+import atexit, pathlib, sys, time
+if 'binder' in sys.argv and 'apply' in sys.argv:
+    base = pathlib.Path(__file__).parent
+    (base / 'started').touch()
+    atexit.register((base / 'finished').touch)
+    for _ in range(500):
+        if (base / 'release').exists():
+            break
+        time.sleep(0.01)
+`);
+  const client = openClient(t, { cwd: tmp, expectedExit: code, preload, env: { ...env, WORKBUDDY_WORKSPACE_DIR: repo,
+    PYTHONPATH: tmp, MTG_VAULT_WRITE_TIMEOUT_MS: timeout ? '60' : '60000' } });
+  await client.init();
+  const status = await client.call('mtg_vault_status');
+  const [cmd, ...prefix] = status.write_command_prefix;
+  const engine = (...args) => JSON.parse(execFileSync(cmd, [...prefix, ...args, '--json'], { encoding: 'utf8' }));
+  assert.equal(engine('init', '--agent', 'test', '--reason', '关停测试').ok, true);
+  const { state_revision } = await client.call('mtg_list_binders');
+  const headers = { 'X-Viewer-Token': await tokenFrom(status.binders_url) };
+  const events = await fetch(status.base_url + '/api/events', { headers });
+  const controller = new AbortController();
+  const response = fetch(status.base_url + '/api/binders/apply', {
+    method: 'POST', signal: controller.signal, headers: { ...headers, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ expected_revision: state_revision,
+      operations: [{ op: 'create_binder', tmp_id: 'tmp_bd_test', name: '关停测试册' }] }),
+  });
+  await waitForFile(started);
+  if (timeout) {
+    const receipt = await response;
+    assert.equal(receipt.status, 504);
+    assert.equal((await receipt.json()).error_code, 'VAULT_WRITE_TIMEOUT');
+    assert.equal(existsSync(finished), false);
+  } else if (mode === '客户端提前断开') {
+    controller.abort();
+    await assert.rejects(response, { name: 'AbortError' });
+  }
+  const start = performance.now();
+  if (trigger === 'stdin') client.proc.stdin.end();
+  else client.proc.kill(trigger);
+  assert.match(await events.text(), /^event: snapshot/);
+  await waitForFile(stopped);
+  const replacement = createServer();
+  t.after(() => replacement.close());
+  replacement.listen(Number(new URL(status.base_url).port), '127.0.0.1');
+  await once(replacement, 'listening');
+  assert.ok(performance.now() - start < 300);
+  await delay(trigger === 'stdin' ? 600 : 1100);
+  assert.equal(client.proc.exitCode, null);
+  writeFileSync(release, '');
+  if (mode === '慢写入') {
+    const receipt = await response;
+    assert.equal(receipt.status, 200);
+    assert.ok((await receipt.json()).binder_id_map.tmp_bd_test);
+  }
+  assert.deepEqual(await client.exit, [code, null]);
+  if (timeout) assert.ok(existsSync(finished));
+  assert.deepEqual(engine('binder', 'list').data.binders.map(row => row.name), ['关停测试册']);
+  assert.equal(lifecycle(env).filter(row => row.event === 'stdin_close').length, trigger === 'stdin' ? 1 : 0);
 });

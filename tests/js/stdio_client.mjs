@@ -17,7 +17,11 @@ export function openClient(t, {env = {}, cwd, entry = new URL('../../plugins/mtg
     let msg;
     try { msg = JSON.parse(line); } catch { noise.push(line); return; }
     if (msg.jsonrpc !== '2.0') { noise.push(line); return; }
-    if (msg.method === 'roots/list') return send({id:msg.id,result:{roots: typeof roots === 'function' ? roots() : roots || []}});
+    if (msg.method === 'roots/list') {
+      const list = typeof roots === 'function' ? roots(msg.id) : roots || [];
+      if (list === undefined) return; // 测试自行控制响应时机
+      return send({id:msg.id,result:{roots:list}});
+    }
     const cb = pending.get(msg.id);
     if (cb) { pending.delete(msg.id); cb(msg); } else noise.push(line);
   });

@@ -76,6 +76,7 @@ function logLifecycle(event, fields = {}, error) {
     for (const key of ['port', 'preferred_port', 'code']) if (Number.isInteger(fields[key])) row[key] = fields[key];
     if (typeof fields.port_fallback === 'boolean') row.port_fallback = fields.port_fallback;
     if (fields.reason === 'no_workspace') row.reason = fields.reason;
+    if (['no_roots_or_env', 'roots_empty', 'roots_failed'].includes(fields.detail)) row.detail = fields.detail;
     if (['roots', 'env', 'explicit'].includes(fields.source)) row.source = fields.source;
     if (['SIGINT', 'SIGTERM'].includes(fields.signal)) row.signal = fields.signal;
     const errorName = error?.name, errorCode = error?.code;
@@ -94,14 +95,28 @@ function logLifecycle(event, fields = {}, error) {
 }
 
 let supportsRoots = false, initialized = false, sessionJob = null, boundSession, running, closed = false;
+let pendingRootsWarm = false;
+const shutdownController = new AbortController();
+
+function beginShutdown({ fromSignal = false, exitCode } = {}) {
+  if (closed) return;
+  closed = true;
+  if (exitCode !== undefined) process.exitCode = exitCode;
+  shutdownController.abort();
+  if (fromSignal) transport.close();
+  running?.close();
+  const armExit = () => setTimeout(() => process.exit(process.exitCode ?? 0), fromSignal ? 1000 : 500).unref();
+  // 不能根据 HTTP 响应判断写队列是否空闲。空队列只需等待微任务完成。
+  if (running?.activeWrites || boundSession?.vault) {
+    Promise.allSettled([running?.whenWritesDrained(), boundSession?.vault?.whenWritesDrained()]).then(armExit);
+  } else armExit();
+}
+
 logLifecycle('start');
 process.on('exit', code => logLifecycle('exit', { code }));
 for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => {
   logLifecycle('signal', { signal: sig });
-  closed = true;
-  process.exitCode = sig === 'SIGTERM' ? 143 : 130;
-  running?.close();
-  setTimeout(() => process.exit(process.exitCode), 1000).unref();
+  beginShutdown({ fromSignal: true, exitCode: sig === 'SIGTERM' ? 143 : 130 });
 });
 for (const [name, event] of [['uncaughtException', 'uncaught_exception'], ['unhandledRejection', 'unhandled_rejection']]) {
   process.on(name, error => {
@@ -122,7 +137,8 @@ async function bindHttp(session, { rebind = false } = {}) {
   if (rebind) logLifecycle('rebind_start', fields);
   const onError = error => logLifecycle('http_error', fields, error);
   session.http = null;
-  const job = startHttp({ projectId: session.projectId, api: session.api, token: session.token, onError })
+  const job = startHttp({ projectId: session.projectId, api: session.api, token: session.token, onError,
+    signal: shutdownController.signal, onDrainWrites: () => session.vault.whenWritesDrained() })
     .then(http => {
       if (closed) { http.server.close(); return null; }
       session.http = http;
@@ -136,7 +152,11 @@ async function bindHttp(session, { rebind = false } = {}) {
         if (running === http.server) running = null;
       });
       return http;
-    }, error => { onError(error); throw error; })
+    }, error => {
+      if (closed && error?.name === 'AbortError') return null;
+      onError(error);
+      throw error;
+    })
     .finally(() => { if (session.httpJob === job) session.httpJob = null; });
   session.httpJob = job;
   return job;
@@ -147,16 +167,18 @@ async function bindSession(explicit, request, { warm = false } = {}) {
     await bindHttp(boundSession, { rebind: true });
     return boundSession;
   }
-  let repoDir, source = 'roots';
+  let repoDir, rootsStatus, source = 'roots';
   if (supportsRoots) {
     try {
       const { roots } = await request('roots/list', {});
+      rootsStatus = 'roots_empty';
       for (const root of roots || []) {
         if (!root.uri?.startsWith('file:')) continue;
         try { repoDir = directory(fileURLToPath(root.uri)); } catch { continue; }
         if (repoDir) break;
       }
-    } catch { /* Continue with the documented workspace sources. */ }
+    } catch { rootsStatus = 'roots_failed'; }
+    if (closed) return null;
   }
   if (!repoDir) {
     for (const candidate of envWorkspace()) {
@@ -167,7 +189,10 @@ async function bindSession(explicit, request, { warm = false } = {}) {
   }
   if (!repoDir) { repoDir = directory(explicit); source = 'explicit'; }
   if (!repoDir) {
-    if (warm) { logLifecycle('warm_bind_skipped', { reason: 'no_workspace' }); return null; }
+    if (warm) {
+      logLifecycle('warm_bind_skipped', { reason: 'no_workspace', detail: rootsStatus || 'no_roots_or_env' });
+      return null;
+    }
     throw new RpcError(-32602, '必须先设定一个工作区/项目目录并与用户确认；请在首次调用传入存在的项目绝对目录 repo_dir');
   }
   const projectId = createHash('sha256').update(repoDir).digest('hex').slice(0,12);
@@ -194,19 +219,40 @@ async function bindSession(explicit, request, { warm = false } = {}) {
   return session;
 }
 
+function finishSessionJob(job, session) {
+  if (sessionJob !== job) return;
+  sessionJob = null;
+  if (!session && !boundSession && !closed && pendingRootsWarm) {
+    pendingRootsWarm = false;
+    scheduleWarmBind();
+  }
+}
+
+function scheduleWarmBind() {
+  if (!initialized || closed || boundSession || sessionJob) return;
+  const warmJob = new Promise(resolve => setImmediate(resolve))
+    .then(() => closed ? null : bindSession(undefined, transport.request, { warm: true }))
+    .catch(error => { logLifecycle('warm_bind_failed', {}, error); return null; })
+    .then(session => {
+      finishSessionJob(warmJob, session);
+      return session;
+    });
+  sessionJob = warmJob;
+}
+
 async function call(name, args, ctx) {
   validate(name, args);
   let session;
   while (!session) {
+    ctx.signal.throwIfAborted();
     const observed = sessionJob;
     if (observed) session = await observed;
     if (!session && (sessionJob === observed || !sessionJob)) {
-      const job = bindSession(args.repo_dir, ctx.request).catch(error => {
-        if (sessionJob === job) sessionJob = null;
-        throw error;
-      });
+      ctx.signal.throwIfAborted();
+      const job = bindSession(args.repo_dir, ctx.request);
       sessionJob = job;
-      session = await job;
+      try { session = await job; }
+      finally { finishSessionJob(job, session); }
     }
   }
   const { api, vault, projectId, scryfall } = session;
@@ -306,19 +352,16 @@ async function call(name, args, ctx) {
   }
 }
 
-connectStdio(async (method, params, ctx) => {
+const transport = connectStdio(async (method, params, ctx) => {
   if (ctx.notification) {
-    if (method === 'notifications/initialized' && initialized && !closed && !sessionJob) {
-      if (supportsRoots || envWorkspace().some(Boolean)) {
-        const warmJob = new Promise(resolve => setImmediate(resolve))
-          .then(() => closed ? null : bindSession(undefined, ctx.request, { warm: true }))
-          .catch(error => { logLifecycle('warm_bind_failed', {}, error); return null; })
-          .then(session => {
-            if (!session && sessionJob === warmJob) sessionJob = null;
-            return session;
-          });
-        sessionJob = warmJob;
-      } else logLifecycle('warm_bind_skipped', { reason: 'no_workspace' });
+    if (!initialized || closed || boundSession) return;
+    if (method === 'notifications/initialized') {
+      if (supportsRoots || envWorkspace().some(directory)) scheduleWarmBind();
+      else logLifecycle('warm_bind_skipped', { reason: 'no_workspace', detail: 'no_roots_or_env' });
+    } else if (method === 'notifications/roots/list_changed') {
+      supportsRoots = true;
+      if (sessionJob) pendingRootsWarm = true;
+      else scheduleWarmBind();
     }
     return;
   }
@@ -343,6 +386,5 @@ connectStdio(async (method, params, ctx) => {
   }
 }, () => {
   logLifecycle('stdin_close');
-  closed = true;
-  running?.close();
+  beginShutdown();
 });

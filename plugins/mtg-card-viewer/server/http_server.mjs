@@ -1,6 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { Server } from 'node:http';
 import { readFileSync, statSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 
 import { binderBodyLimit, tokenMatches } from '../core/binder_payload.mjs';
 
@@ -43,24 +44,88 @@ async function readBody(req, limit = 256 * 1024) {
   catch { throw Object.assign(new Error('无效的 JSON'), { status: 400, code: 'INVALID_INPUT' }); }
 }
 
+const abortError = () => Object.assign(new Error('服务正在关闭'), { name: 'AbortError' });
+
 class ViewerServer extends Server {
   streams = new Set();
+  streamReleases = new Map();
+  closing = false;
+  closed = false;
+  activeWrites = 0;
+  writeDrainWaiters = new Set();
+  drainPending = false;
+  forceTimer = null;
+
+  constructor(listener, closeGraceMs, onDrainWrites) {
+    super(listener);
+    this.closeGraceMs = closeGraceMs;
+    this.onDrainWrites = onDrainWrites;
+    this.once('close', () => {
+      this.closed = true;
+      clearTimeout(this.forceTimer);
+      this.forceTimer = null;
+    });
+  }
+
+  beginWrite() { this.activeWrites++; }
+
+  endWrite() {
+    this.activeWrites = Math.max(0, this.activeWrites - 1);
+    if (this.activeWrites) return;
+    for (const resolve of this.writeDrainWaiters) resolve();
+    this.writeDrainWaiters.clear();
+    if (this.closing) this.scheduleForceClose();
+  }
+
+  async whenWritesDrained() {
+    do {
+      while (this.activeWrites) await new Promise(resolve => this.writeDrainWaiters.add(resolve));
+      // HTTP 超时后，写入子进程可能仍在提交。
+      if (this.onDrainWrites) await this.onDrainWrites();
+    } while (this.activeWrites);
+  }
+
+  scheduleForceClose() {
+    if (!this.closing || this.closed || this.forceTimer || this.drainPending) return;
+    this.drainPending = true;
+    this.whenWritesDrained().finally(() => {
+      this.drainPending = false;
+      if (!this.closing || this.closed || this.activeWrites || this.forceTimer) return;
+      // res.end() 后同一连接上排队的 503 还没发出，等本轮响应刷出再回收空闲连接。
+      setImmediate(() => this.closeIdleConnections?.()).unref();
+      this.forceTimer = setTimeout(() => {
+        this.forceTimer = null;
+        this.closeAllConnections?.();
+      }, this.closeGraceMs);
+      this.forceTimer.unref();
+    });
+  }
 
   close(callback) {
-    for (const stream of this.streams) stream.end();
-    return super.close(callback);
+    this.closing = true;
+    for (const stream of [...this.streams]) {
+      this.streamReleases.get(stream)?.();
+      stream.end();
+    }
+    this.closeIdleConnections?.();
+    const result = super.close(callback);
+    if (!this.activeWrites) this.scheduleForceClose();
+    return result;
   }
 }
 
-export async function startHttp({ projectId, api, token = randomBytes(32).toString('hex'), allowedOrigins = process.env.WORKBUDDY_ALLOWED_ORIGINS || '', onError }) {
+export async function startHttp({ projectId, api, token = randomBytes(32).toString('hex'),
+  allowedOrigins = process.env.WORKBUDDY_ALLOWED_ORIGINS || '', onError,
+  portRetryDelaysMs = [50, 100, 200, 350], closeGraceMs = 150, signal, onDrainWrites }) {
   const origins = new Set(allowedOrigins.split(',').map(s => s.trim()).filter(s => s && s !== 'null' && s !== '*'));
+  let boundPort = 0;
   const active = new Map();
-  function verifyWriteRequest(req) {
+  function verifyWriteRequest(req, port) {
     if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
       return { status: 415, error: '需要 application/json', error_code: 'UNSUPPORTED_MEDIA_TYPE' };
     }
     const site = req.headers['sec-fetch-site'], origin = req.headers.origin;
-    const local = ['127.0.0.1', 'localhost', '[::1]'].some(host => origin === 'http://' + host + ':' + server.address().port);
+    const local = ['127.0.0.1', 'localhost', '[::1]'].some(host => origin === 'http://' + host + ':' + port);
     if ((site !== undefined && site !== 'same-origin') || (origin !== undefined && !local && !origins.has(origin))) {
       return { status: 403, error: '无权保存牌册', error_code: 'FORBIDDEN_ORIGIN' };
     }
@@ -76,7 +141,7 @@ export async function startHttp({ projectId, api, token = randomBytes(32).toStri
     }
     const json = (status, value) => send(status, 'application/json; charset=utf-8', JSON.stringify(value));
     res.setHeader('Cache-Control', 'no-store');
-    const port = server.address().port;
+    const port = boundPort || server.address()?.port;
     if (req.headersDistinct.host?.length !== 1 || !['127.0.0.1', 'localhost', '[::1]'].some(host => req.headers.host === host + ':' + port)) {
       return json(403, { error: '非法 Host' });
     }
@@ -110,9 +175,14 @@ export async function startHttp({ projectId, api, token = randomBytes(32).toStri
     }
     const binderWrite = req.method === 'POST' && path.startsWith('/api/binders/');
     const viewerWrite = req.method === 'POST' && path === '/api/viewer-page';
+    function rejectWrite() {
+      res.setHeader('Connection', 'close');
+      return json(503, { error: '本地查牌服务正在关闭', error_code: 'SERVER_CLOSING' });
+    }
     if (binderWrite || viewerWrite) {
-      const invalid = verifyWriteRequest(req);
+      const invalid = verifyWriteRequest(req, port);
       if (invalid) return json(invalid.status, { error: binderWrite ? invalid.error : retryPage, error_code: invalid.error_code });
+      if (binderWrite && server.closing) return rejectWrite();
     } else if (!(allowed || req.headers['x-viewer-token'] === token || ['none', 'same-origin'].includes(req.headers['sec-fetch-site']))) {
       return json(403, { error: '请从本项目查牌面板访问' });
     }
@@ -164,15 +234,17 @@ export async function startHttp({ projectId, api, token = randomBytes(32).toStri
         }
         active.set(kind, { pageId, busy: busy === '1', res });
       }
-      server.streams.add(res);
       const unsubscribes = [];
       let heartbeat;
       const release = () => {
         clearInterval(heartbeat);
         for (const unsubscribe of unsubscribes.splice(0)) unsubscribe?.();
         server.streams.delete(res);
+        server.streamReleases.delete(res);
         if (active.get(kind)?.res === res) active.delete(kind);
       };
+      server.streams.add(res);
+      server.streamReleases.set(res, release);
       res.once('close', release);
       try {
         const emit = (event, data) => sendEvent(res, event, data);
@@ -183,6 +255,7 @@ export async function startHttp({ projectId, api, token = randomBytes(32).toStri
         unsubscribes.push(api.onBinderUpdate?.(({ revision }) => emit('binder_updated', { revision })));
         unsubscribes.push(api.onMentionsChange?.(change => emit('mentions_changed', change)));
         heartbeat = setInterval(() => res.write(': ping\n\n'), 25000);
+        heartbeat.unref?.();
       } catch (error) {
         release();
         throw error;
@@ -208,12 +281,26 @@ export async function startHttp({ projectId, api, token = randomBytes(32).toStri
       mediaTimeout = setTimeout(() => { mediaTimedOut = true; mediaRequest.abort(); }, 12000);
       res.once('close', () => { clearTimeout(mediaTimeout); clientClosed = true; mediaRequest.abort(); });
     }
-    let result;
+    let input = query;
+    if (binderWrite) {
+      try { input = await readBody(req, binderBodyLimit); }
+      catch (error) {
+        if (server.closing && error.status !== 413) return rejectWrite();
+        throw error;
+      }
+      if (server.closing) return rejectWrite();
+      server.beginWrite();
+    } else if (req.method === 'POST') input = await readBody(req);
     try {
-      result = await handler(req.method === 'POST' ? await readBody(req, binderWrite ? binderBodyLimit : undefined) : query,
-        binderWrite ? { token: req.headers['x-viewer-token'] } : mediaRequest?.signal, readiness);
+      const result = await handler(input, binderWrite ? { token: req.headers['x-viewer-token'] } : mediaRequest?.signal, readiness);
+      clearTimeout(mediaTimeout);
+      if (res.destroyed) return;
+      if (!(result instanceof Response)) return json(200, result);
+      for (const [name, value] of result.headers) res.setHeader(name, value);
+      return send(result.status, result.headers.get('content-type'), Buffer.from(await result.arrayBuffer()));
     } catch (error) {
       clearTimeout(mediaTimeout);
+      if (binderWrite) return sendError(res, error);
       if (!mediaRequest) throw error;
       if (clientClosed || res.destroyed) return;
       // 媒体下载内部另有 12 秒 AbortSignal.timeout，与这里的定时器存在竞态，两侧的超时都要认。
@@ -224,34 +311,48 @@ export async function startHttp({ projectId, api, token = randomBytes(32).toStri
         throw Object.assign(new Error('卡图下载超时，请稍后重试'), { status: 504, code: 'IMAGE_TIMEOUT' });
       }
       throw error;
+    } finally {
+      if (binderWrite) server.endWrite();
     }
-    clearTimeout(mediaTimeout);
-    if (res.destroyed) return;
-    if (!(result instanceof Response)) return json(200, result);
-    for (const [name, value] of result.headers) res.setHeader(name, value);
-    return send(result.status, result.headers.get('content-type'), Buffer.from(await result.arrayBuffer()));
   }
-  const server = new ViewerServer((req,res) => {
-    handle(req,res).catch(error => {
-      if (res.destroyed || res.writableEnded || res.headersSent) {
-        if (!res.destroyed && !res.writableEnded) res.destroy();
-        return onError?.(error);
-      }
-      if (error.status === 413) res.setHeader('Connection', 'close');
-      res.writeHead(error.status || 500, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ error: error.status ? error.message : '本地查牌服务读取失败',
-        ...(error.status && error.code && { error_code: error.code }) }));
-    });
-  });
+  function sendError(res, error) {
+    if (res.destroyed || res.writableEnded || res.headersSent) {
+      if (!res.destroyed && !res.writableEnded) res.destroy();
+      return onError?.(error);
+    }
+    if (error.status === 413) res.setHeader('Connection', 'close');
+    res.writeHead(error.status || 500, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ error: error.status ? error.message : '本地查牌服务读取失败',
+      ...(error.status && error.code && { error_code: error.code }) }));
+  }
+  const server = new ViewerServer((req, res) => {
+    handle(req, res).catch(error => sendError(res, error));
+  }, closeGraceMs, onDrainWrites);
   const preferred = preferredPort(projectId);
   let portFallback = false;
-  try { await listen(server, preferred); }
-  catch (error) {
-    if (error.code !== 'EADDRINUSE') throw error;
-    portFallback = true;
-    await listen(server, 0);
+  async function bind(port) {
+    if (signal?.aborted) throw abortError();
+    await listen(server, port);
+    if (signal?.aborted) {
+      server.close();
+      throw abortError();
+    }
+    boundPort = server.address().port;
+  }
+  for (let attempt = 0; ; attempt++) {
+    try { await bind(preferred); break; }
+    catch (error) {
+      if (error.code !== 'EADDRINUSE') throw error;
+      if (signal?.aborted) throw abortError();
+      if (attempt === portRetryDelaysMs.length) {
+        portFallback = true;
+        await bind(0);
+        break;
+      }
+      await delay(portRetryDelaysMs[attempt], undefined, { signal });
+    }
   }
   server.on('error', err => onError?.(err));
-  const port = server.address().port;
+  const port = boundPort;
   return { server, baseUrl: 'http://127.0.0.1:' + port, port, preferredPort: preferred, portFallback };
 }

@@ -6,15 +6,26 @@ from . import db, printings
 from .colors import normalize_color_identity
 from .config import VaultError
 from .db import one, rows
-from .formats import txt_entries
+from .formats import normalize_dfc_slash, txt_entries
 
 
-def exact_cards(conn, value):
+def exact_cards(conn, value, *, normalize_slash=True):
     # A full English name wins even when a translation or front face has the same name.
     key = value.strip().casefold()
-    criteria = (("en_name", key), ("zh_name", key), ("rtrim(zh_name, '*')", key.rstrip("*")),
-                ("substr(en_name, 1, instr(en_name, ' // ')-1)", key))
-    for expression, expected in criteria:
+    front = "substr(en_name, 1, instr(en_name, ' // ')-1)"
+
+    def criteria():
+        yield "en_name", key
+        yield "zh_name", key
+        yield "rtrim(zh_name, '*')", key.rstrip("*")
+        yield front, key
+        if normalize_slash:
+            norm = normalize_dfc_slash(value).casefold()
+            if norm != key:
+                yield "en_name", norm
+                yield front, norm
+
+    for expression, expected in criteria():
         if not expected:
             continue
         found = rows(conn, f"SELECT en_name,zh_name FROM cards WHERE casefold({expression})=? ORDER BY en_name",

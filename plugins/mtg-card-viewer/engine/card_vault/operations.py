@@ -2,6 +2,7 @@
 import json
 import re
 import secrets
+from collections import Counter
 from pathlib import Path
 
 from . import binders, printings
@@ -9,8 +10,8 @@ from .colors import normalize_color_identity
 from .config import VaultError, BUCKETS, CATEGORIES, GC, filename, safe_stem, DECK_ID_RE, DECK_PREFIX_RE
 from .db import meta, set_meta, now, one, put, rows
 from .catalog import catalog
-from .formats import infer_bucket, normalize_slot_note, txt_entries
-from .queries import deck, lookup, resolve
+from .formats import infer_bucket, normalize_dfc_slash, normalize_slot_note, txt_entries
+from .queries import deck, exact_cards, lookup, resolve
 
 
 def positive(value):
@@ -448,6 +449,50 @@ def binder_group(conn, d, c, category):
     return next((g for g in groups if g.split("（")[0] == prefix), prefix)
 
 
+def _swap_diagnostics(conn, did, outgoing, incoming):
+    details = []
+    for side, specs in (("换出", outgoing), ("换入", incoming)):
+        labels, counts, totals = {}, Counter(), Counter()
+        multiple = []
+        for spec in specs:
+            raw = spec.get("en_name") or spec.get("card") or spec.get("name") or ""
+            qty = spec["qty"]
+            name = raw.strip() if isinstance(raw, str) else ""
+            if name:
+                found = exact_cards(conn, name)
+                key = (found[0]["en_name"] if len(found) == 1 else normalize_dfc_slash(name)).casefold()
+                labels.setdefault(key, name)
+                counts[key] += 1
+                totals[key] += qty
+            if qty > 1:
+                multiple.append(f"{name or '未指定牌名'}（{qty} 张）")
+        duplicates = [f"{labels[k]}（{count} 条，共 {totals[k]} 张）" for k, count in counts.items() if count >= 2]
+        if duplicates:
+            details.append(side + "重复：" + "、".join(duplicates))
+        if multiple:
+            details.append(side + "多张：" + "、".join(multiple))
+
+    required = Counter()
+    unresolved, absent, excess = [], [], []
+    for spec in outgoing:
+        raw = spec["name"]
+        try:
+            required[resolve(conn, raw)] += spec["qty"]
+        except ValueError:
+            unresolved.append(raw)
+    for name, qty in required.items():
+        current = conn.execute("SELECT coalesce(sum(qty),0) FROM deck_cards WHERE deck_id=? AND en_name=?",
+                               (did, name)).fetchone()[0]
+        if current == 0:
+            absent.append(name)
+        elif qty > current:
+            excess.append(f"{name}（需 {qty}，当前 {current}）")
+    for label, items in (("无法唯一解析", unresolved), ("不在套牌", absent), ("换出超量", excess)):
+        if items:
+            details.append(label + "：" + "、".join(items))
+    return details
+
+
 def swap(conn, args):
     d = deck(conn, args.deck_id)
     specs = []
@@ -459,8 +504,14 @@ def swap(conn, args):
             spec["note"] = normalize_slot_note(spec.get("note", ""))
     incoming = [parse_card_spec(x) for x in args.in_cards] + specs
     outgoing = [parse_card_spec(x) for x in args.out]
-    if not outgoing or sum(s["qty"] for s in outgoing) != sum(positive(s.get("qty", 1)) for s in incoming):
-        raise ValueError("换入换出张数须相等，保持 100 张")
+    for spec in incoming:
+        spec["qty"] = positive(spec.get("qty", 1))
+    out_total = sum(s["qty"] for s in outgoing)
+    in_total = sum(s["qty"] for s in incoming)
+    if not outgoing or out_total != in_total:
+        diff = f"，差 {abs(out_total - in_total)} 张" if out_total else ""
+        message = f"换入换出张数须相等，保持 100 张（换出 {out_total} 张，换入 {in_total} 张{diff}）"
+        raise ValueError("；".join([message, *_swap_diagnostics(conn, d["deck_id"], outgoing, incoming)]))
     for spec in outgoing:
         name, q = resolve(conn, spec["name"]), spec["qty"]
         s = slot(conn, d["deck_id"], name)
@@ -478,7 +529,7 @@ def swap(conn, args):
         if spec.get("source", args.source) in ("new", "proxy_new", "in_transit", "unowned") and spec.get("category"):
             requested = register(conn, requested, spec.get("zh_name", ""), spec.get("mana_cost", ""), spec["category"])
         c = card(conn, requested)
-        name, q = c["en_name"], positive(spec.get("qty", 1))
+        name, q = c["en_name"], spec["qty"]
         role = spec.get("role", "main")
         cat = "主将" if role == "commander" else category_for(conn, c, spec.get("category"))
         group = binder_group(conn, d, c, cat)
@@ -739,16 +790,29 @@ def import_list_printings(conn, did, args, entries, commanders):
     Existing attributions inherited from binder / proxy / transit stock are never overwritten;
     only the unallocated remainder of a slot can receive a list printing.
     """
+    from .deck_input import mismatch_keys
     stats = {"imported": 0, "skipped": 0}
     inherited = {}
-    for (name, qty, _), hint in zip(entries, args.printing_hints):
-        if hint is None:
+    mismatched = getattr(args, "mismatched_printings", {})
+    mismatched_norm = getattr(args, "mismatched_printings_norm", {})
+    for (raw_name, _, _), (name, qty, _), hint in zip(args.list_entries, entries, args.printing_hints):
+        if not hint:
             continue
         role = "commander" if name in commanders else "main"
         ref = (did, role)
         label = f"{name} ({hint['set_code']})"
         if not hint["collector_number"]:
             args._warnings.append(f"{label} 只有系列没有收藏编号，跳过印次导入")
+            stats["skipped"] += 1
+            continue
+        key, norm_key = mismatch_keys(raw_name, hint["set_code"], hint["collector_number"])
+        resolved = name.strip().casefold()
+        actual_name = mismatched.get(key)
+        if actual_name is None and key[0] != resolved:
+            actual_name = mismatched_norm.get(norm_key)
+        if actual_name is not None and actual_name.strip().casefold() != resolved:
+            args._warnings.append(f"{label} 实为 {actual_name} 的印次，与 {name} 不符，跳过印次导入" if actual_name
+                                  else f"{label} 印次与牌名 {name} 不符，跳过印次导入")
             stats["skipped"] += 1
             continue
         mark = (hint["mark"] or "").strip().upper()
@@ -839,7 +903,14 @@ def deck_import(conn, args):
 
     def resolve_import(aliases):
         def import_name(name):
-            target = aliases.get(name.strip().casefold(), name)
+            key = name.strip().casefold()
+            if key in aliases:
+                target = aliases[key]
+            elif exact_cards(conn, name):
+                return name
+            else:
+                norm = normalize_dfc_slash(name).casefold()
+                target = aliases.get(norm, name)
             if target is None:
                 raise ValueError(f"需要唯一牌名 {name!r}：元数据别名冲突")
             return target
@@ -847,7 +918,11 @@ def deck_import(conn, args):
         # Active catalog rows stay read-only, including when register would fill missing fields.
         entries = []
         for raw_name, qty, head in args.list_entries:
-            name = resolve(conn, import_name(raw_name), allow_new=True)
+            candidate = import_name(raw_name)
+            if exact_cards(conn, candidate):
+                name = resolve(conn, candidate)
+            else:
+                name = resolve(conn, normalize_dfc_slash(candidate), allow_new=True)
             if name.casefold() not in aliases:
                 catalog(conn, name)
             entries.append((name, qty, head))
@@ -869,21 +944,31 @@ def deck_import(conn, args):
         sources = resolve_sources(conn, raw_sources, names, args.default_source, owner)
         return entries, commanders, slot_notes, sources
 
-    aliases = apply_metadata(conn, args.metadata, list_names, preserve_existing_decks=owner)
+    mapped_flavors = []
+    aliases = apply_metadata(conn, args.metadata, list_names, preserve_existing_decks=owner,
+                             mapped_flavors=mapped_flavors)
     entries, commanders, slot_notes, sources = resolve_import(aliases)
     if owner and not all(v == "unowned" for v in sources.values()):
-        aliases = apply_metadata(conn, args.metadata, list_names, preserve_existing_decks=False)
+        mapped_flavors.clear()
+        aliases = apply_metadata(conn, args.metadata, list_names, preserve_existing_decks=False,
+                                 mapped_flavors=mapped_flavors)
         entries, commanders, slot_notes, sources = resolve_import(aliases)
-    args.commanders = len(commanders)
-    position = next_position(conn)
-    put(conn, "decks", dict(deck_id=did, title=title, short_name=short, note_filename=note,
-        repo_txt_file=file, author=args.author, is_owner_deck=int(owner), num_commanders=args.commanders, colors=args.colors,
-        bracket=args.bracket, group_tag=args.group_tag, binder_section_order=position if owner else None,
-        binder_short_label=short if did.startswith("dk_") else label, notes_markdown=args.notes or "", updated_at=now()))
+    flavors = {}
+    for flavor, target in mapped_flavors:
+        flavors.setdefault((normalize_dfc_slash(flavor).casefold(), target), flavor)
+    for (raw_name, _, _), (resolved_name, _, _) in zip(args.list_entries, entries):
+        raw = raw_name.strip().casefold()
+        if raw == resolved_name.strip().casefold():
+            continue
+        norm = normalize_dfc_slash(raw)
+        if aliases.get(raw, aliases.get(norm)) == resolved_name:
+            flavor = flavors.pop((norm, resolved_name), None)
+            if flavor is not None:
+                args._warnings.append(f"跨界异名已映射为规范名：{flavor} -> {resolved_name}")
+
     quantities = {}
     for name, q, _ in entries:
         quantities[name] = quantities.get(name, 0) + q
-    d = deck(conn, did)
     active_metadata = {}
     for record in args.metadata:
         key = (record.get("name") or record["en_name"]).casefold()
@@ -897,16 +982,43 @@ def deck_import(conn, args):
             if identity:
                 fields.setdefault("color_identity", identity)
     commander_colors = {}
-    for name, q in quantities.items():
-        role = "commander" if name in commanders else "main"
+    categories = {}
+    missing_meta = []
+    category_errors = {}
+    snapshot = hasattr(args, "metadata_snapshot")
+    for name in quantities:
         c = card(conn, name)
         for field, value in active_metadata.get(name, {}).items():
             c[field] = c[field] or value
-        if role == "commander":
+        if snapshot and (not c["primary_category"] or not c["color_identity"]):
+            missing_meta.append(name)
+            continue
+        if name in commanders:
             commander_colors[name] = c["color_identity"]
-        if hasattr(args, "metadata_snapshot") and (not c["primary_category"] or not c["color_identity"]):
-            raise ValueError(f"{name} 尚缺分类或标识色，请检查元数据快照")
-        cat = "主将" if role == "commander" else category_for(conn, c)
+            categories[name] = "主将"
+        else:
+            try:
+                categories[name] = category_for(conn, c)
+            except ValueError as exc:
+                category_errors[name] = exc
+    if missing_meta:
+        raise ValueError(f"以下 {len(missing_meta)} 张牌尚缺分类或标识色，请检查牌名或元数据快照：" + "、".join(missing_meta))
+    if category_errors:
+        if len(category_errors) == 1 or snapshot:
+            raise next(iter(category_errors.values()))
+        raise ValueError(f"以下 {len(category_errors)} 张牌尚缺分类，请明确 category 或 catalog upsert --category：" +
+                         "、".join(category_errors))
+
+    args.commanders = len(commanders)
+    position = next_position(conn)
+    put(conn, "decks", dict(deck_id=did, title=title, short_name=short, note_filename=note,
+        repo_txt_file=file, author=args.author, is_owner_deck=int(owner), num_commanders=args.commanders, colors=args.colors,
+        bracket=args.bracket, group_tag=args.group_tag, binder_section_order=position if owner else None,
+        binder_short_label=short if did.startswith("dk_") else label, notes_markdown=args.notes or "", updated_at=now()))
+    d = deck(conn, did)
+    for name, q in quantities.items():
+        role = "commander" if name in commanders else "main"
+        cat = categories[name]
         status, pending = acquire(conn, d, name, q, sources[name], args._warnings)
         put(conn, "deck_cards", dict(deck_id=did, en_name=name, qty=q, role=role, note_section_label=cat,
             binder_section_label=cat, physical_status=status, note=slot_notes.get(name, "")))

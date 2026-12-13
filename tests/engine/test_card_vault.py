@@ -726,6 +726,72 @@ class VaultTest(unittest.TestCase):
         self.assertEqual(self.lookup("Sink into Stupor")["card"]["en_name"], "Other Alpha")
         self.assertIn("未知牌名", self.call("card", "lookup", "完全不存在", ok=False))
 
+    def test_single_slash_resolution_respects_literal_names_and_translations(self):
+        from card_vault.catalog import catalog
+        from card_vault.queries import exact_cards, resolve
+        with closing(connect(self.db)) as conn:
+            catalog(conn, "Left // Right")
+            self.assertEqual(resolve(conn, " left / RIGHT "), "Left // Right")
+            catalog(conn, "Translated", zh="Left / Right*")
+            self.assertEqual(resolve(conn, "Left / Right"), "Translated")
+            catalog(conn, "Literal", zh="Left / Right")
+            self.assertEqual(resolve(conn, "Left / Right"), "Literal")
+            catalog(conn, "Left / Right")
+            self.assertEqual(resolve(conn, "Left / Right"), "Left / Right")
+            catalog(conn, "A / B // C")
+            catalog(conn, "A // B")
+            self.assertEqual(resolve(conn, "A / B"), "A / B // C")
+            catalog(conn, "Other", zh="X // Y")
+            self.assertEqual(exact_cards(conn, "X / Y"), [])
+
+    def test_swap_mismatch_groups_both_sides_and_checks_resolved_totals_read_only(self):
+        from card_vault.operations import swap
+        from types import SimpleNamespace
+        with closing(connect(self.db)) as conn:
+            conn.execute("BEGIN")
+            rename_card(conn, "Alpha", "Alpha // Omega")
+            conn.execute("PRAGMA query_only=ON")
+            args = SimpleNamespace(deck_id="01", out=["Alpha / Omega", "2 ALPHA // OMEGA", "Alpha",
+                                                      "Beta", "Unknown", "97 Forest"],
+                                   in_cards=["Left / Right", "2 Delta", "delta"],
+                                   in_spec=json.dumps([{"card": "LEFT // Right", "qty": "3"},
+                                                       {"en_name": "Delta"}, {"name": "Delta"}, {}]))
+            with self.assertRaises(ValueError) as caught:
+                swap(conn, args)
+            error = str(caught.exception)
+            for fragment in ("换入换出张数须相等，保持 100 张（换出 103 张，换入 10 张，差 93 张）",
+                             "换出重复：Alpha / Omega（3 条，共 4 张）", "换出多张：ALPHA // OMEGA（2 张）",
+                             "97 张", "换入重复：Left / Right（2 条，共 4 张）", "Delta（4 条，共 5 张）",
+                             "换入多张：Delta（2 张）", "无法唯一解析：Unknown", "不在套牌：Beta",
+                             "换出超量：Alpha // Omega（需 4，当前 1）", "Forest（需 97，当前 96）"):
+                self.assertIn(fragment, error)
+            self.assertNotIn("无法唯一解析：Left", error)
+
+    def test_swap_mismatch_keeps_distinct_exact_slash_names(self):
+        from card_vault.catalog import catalog
+        from card_vault.operations import swap
+        from types import SimpleNamespace
+        with closing(connect(self.db)) as conn:
+            for name in ("A / B", "A // B"):
+                catalog(conn, name)
+            args = SimpleNamespace(deck_id="01", out=["A / B", "A // B"], in_cards=["Beta"], in_spec=None)
+            with self.assertRaisesRegex(ValueError, "换出 2 张，换入 1 张，差 1 张") as caught:
+                swap(conn, args)
+            self.assertNotIn("换出重复", str(caught.exception))
+
+    def test_swap_zero_outgoing_validates_incoming_and_handles_unnamed_specs(self):
+        from card_vault.operations import swap
+        from types import SimpleNamespace
+        with closing(connect(self.db)) as conn:
+            args = SimpleNamespace(deck_id="01", out=[], in_cards=[], in_spec='[{"qty":0}]')
+            with self.assertRaisesRegex(ValueError, "需要正整数"):
+                swap(conn, args)
+            args.in_spec = '[{}, {"name":" "}, {"en_name":42}]'
+            with self.assertRaisesRegex(ValueError, "^换入换出张数须相等，保持 100 张（换出 0 张，换入 3 张）$"):
+                swap(conn, args)
+        error = self.call("deck", "swap", "01", "--out", "Alpha", "--in", "Beta", "beta", ok=False)
+        self.assertIn("换出 1 张，换入 2 张，差 1 张）；换入重复：Beta（2 条，共 2 张）", error)
+
     def test_deck_references_on_reads_and_writes(self):
         self.call("deck", "meta", "1", "--short-name", "OwNeR")
         d = self.call("deck", "show", "01")["deck"]
@@ -930,6 +996,98 @@ class VaultTest(unittest.TestCase):
         write(overrides, json.dumps(sources or {}))
         return self.call("deck", "import", did, str(deckfile), "--owner", "--default-source", "unowned",
                          "--metadata-json", str(metadata), "--source-json", str(overrides), ok=ok)
+
+    def test_import_prefers_literal_single_slash_commander(self):
+        from card_vault.catalog import catalog
+        raw, full = "A / B", "A // B"
+        with closing(connect(self.db)) as conn:
+            catalog(conn, raw, category="生物", color_identity="U")
+            catalog(conn, full, category="生物", color_identity="R")
+        deckfile = self.root/"plan.txt"
+        metadata = self.root/"cards.json"
+        write(metadata, json.dumps([dict(name=full, type_line="Creature", color_identity=["R"]),
+                                    dict(name="Forest", type_line="Basic Land", color_identity=["G"])]))
+        # Make the normalized spelling an active alias before importing the literal name.
+        write(deckfile, "99 Forest\n1 A // B\n")
+        self.call("deck", "import", "25", str(deckfile), "--owner", "--default-source", "unowned")
+        for did, options in (("26", ()), ("27", ("--commander", raw)),
+                             ("28", ("--commander", raw, "--metadata-json", str(metadata)))):
+            with self.subTest(did=did):
+                write(deckfile, "Commander:\n1 A / B\nDeck:\n99 Forest\n" if not options else "99 Forest\n1 A / B\n")
+                result = self.call("deck", "import", did, str(deckfile), "--owner", "--default-source", "unowned",
+                                   *options)
+                self.assertEqual(result["commander_color_identity"], {raw: "U"})
+                cards = self.call("deck", "show", did)["cards"]
+                self.assertEqual([c["en_name"] for c in cards if c["role"] == "commander"], [raw])
+
+    def test_offline_new_single_slash_commander_uses_double_slash(self):
+        deckfile = self.root/"plan.txt"
+        write(deckfile, "99 Forest\n1 A / B\n")
+        self.call("deck", "import", "26", str(deckfile), "--owner", "--commander", "A / B")
+        cards = self.call("deck", "show", "26")["cards"]
+        self.assertEqual([c["en_name"] for c in cards if c["role"] == "commander"], ["A // B"])
+
+    def test_planned_single_slash_commander_sources_notes_and_duplicate_keys(self):
+        self.seed_active_printings()
+        raw, full = "Alpha / Omega", "Alpha // Omega"
+        deckfile, metadata, notes, sources = (self.root/f for f in ("plan.txt", "meta.json", "notes.json", "src.json"))
+        write(deckfile, f"99 Forest\n1 {raw}\n")
+        write(metadata, json.dumps([dict(name=full, type_line="Creature", color_identity=["U"]),
+                                    dict(name="Forest", type_line="Basic Land", color_identity=["G"])]))
+        args = ("deck", "import", "26", str(deckfile), "--owner", "--default-source", "unowned",
+                "--commander", raw, "--source-json", str(sources), "--metadata-json", str(metadata),
+                "--slot-notes-json", str(notes))
+        with closing(connect(self.db)) as conn:
+            before = snapshot(conn)
+        write(notes, json.dumps({raw: "待购"}))
+        write(sources, json.dumps({raw: "unowned"}))
+        for path, value, label in ((sources, "unowned", "source-json"), (notes, "待购", "slot-notes-json")):
+            write(path, json.dumps({raw: value, full: value}))
+            self.assertIn(label + " 中多个名称对应同一槽位", self.call(*args, ok=False))
+            write(path, json.dumps({raw: value}))
+        self.assertEqual(self.call(*args)["commander_color_identity"], {"Alpha": "U"})
+        slot = next(s for s in self.call("deck", "show", "26")["cards"] if s["role"] == "commander")
+        self.assertEqual((slot["en_name"], slot["note"], slot["physical_status"]), ("Alpha", "待购", "unowned"))
+        with closing(connect(self.db)) as conn:
+            after = snapshot(conn)
+        self.assertEqual(before["cards"], after["cards"])
+        self.assert_active_printings(before, after, "Alpha")
+
+    def test_flavor_cannot_supply_metadata_to_unrelated_active_english_name(self):
+        with closing(connect(self.db)) as conn:
+            conn.execute("UPDATE cards SET primary_category='',color_identity='' WHERE en_name='Alpha'")
+            before = snapshot(conn)["cards"]
+        unrelated = dict(name="Other", flavor_name="Alpha", type_line="Artifact", color_identity=["R"])
+        listing = "99 Forest\n1 Alpha"
+        error = self.import_with_snapshot("26", listing, [unrelated], ok=False)
+        self.assertIn("以下 1 张牌尚缺分类或标识色，请检查牌名或元数据快照：Alpha", error)
+        real = dict(name="Alpha // Omega", flavor_name="Hero", type_line="Creature", color_identity=["U"])
+        for did, records in (("26", [unrelated, real]), ("27", [real, unrelated])):
+            result = self.import_with_snapshot(did, "99 Forest\n1 Hero", records)
+            self.assertEqual(result["commander_color_identity"], {"Alpha": "U"})
+        with closing(connect(self.db)) as conn:
+            self.assertEqual(snapshot(conn)["cards"][("Alpha",)], before[("Alpha",)])
+
+    def test_flavor_conflicts_real_names_and_rename_targets(self):
+        from card_vault.deck_input import apply_metadata
+        a = dict(name="One", flavor_name="Hero / Partner", type_line="Artifact", color_identity=[])
+        b = dict(a, name="Two", flavor_name="Hero // Partner")
+        error = self.import_with_snapshot("26", "99 Forest\n1 Hero / Partner", [a, b], ok=False)
+        self.assertIn("元数据别名冲突", error)
+        with closing(connect(self.db)) as conn:
+            conn.execute("BEGIN")
+            records = [dict(a, flavor_names=["Beta", "Other"]), {"name": "Other"}]
+            aliases = apply_metadata(conn, records, ["One"])
+            self.assertNotIn("other", aliases)
+            self.assertNotIn("beta", aliases)
+            self.assertEqual(aliases["hero / partner"], "One")
+            self.assertEqual(aliases["hero // partner"], "One")
+            records = [dict(a, name=n, flavor_name="Hero") for n in ("Alpha", "Alpha // Omega")]
+            aliases = apply_metadata(conn, records, ["Hero"])
+            self.assertIsNone(aliases["hero"])
+            self.assertTrue(conn.execute("SELECT 1 FROM cards WHERE en_name='Alpha'").fetchone())
+            aliases = apply_metadata(conn, records, ["Alpha"])
+            self.assertEqual(aliases["hero"], "Alpha // Omega")
 
     def test_snapshot_chinese_source_alias_on_protected_card(self):
         with closing(connect(self.db)) as conn:
