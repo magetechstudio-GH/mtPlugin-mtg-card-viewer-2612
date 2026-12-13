@@ -1,0 +1,16 @@
+plugins/mtg-card-viewer/server/session_mentions.mjs
+  h_51b6c5233d39ff 2,26-57,64,74-76,78-87,90-91,94,96,98-101,103-105,108-109,117-164
+tests/js/http_server.test.mjs
+  h_51b6c5233d39ff 242-314
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "5b137312fff6ca3f11bb520e6d0d6fb73b6db6dc",
+  "prompts": {},
+  "humans": {
+    "h_51b6c5233d39ff": {
+      "author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}
