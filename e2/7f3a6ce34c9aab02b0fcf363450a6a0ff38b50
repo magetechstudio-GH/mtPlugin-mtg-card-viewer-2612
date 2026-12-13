@@ -1,0 +1,99 @@
+plugins/mtg-card-viewer/core/public/binders.js
+  s_5268fcf2cf757b::t_0725ff663306d9 28,62-63,132-141,143,263-265,312-314,321,396,402-408,463-468,526-528,531,590-591,932-934,1093-1105,1107-1108,1576-1579
+  s_f5cada200af26e::t_818dce8a19af32 1580
+tests/js/decks_viewer.test.mjs
+  s_5268fcf2cf757b::t_0725ff663306d9 7,99-100,106,111,114,133,158,175,363-364,372-373,377,527,529,535-536,853-854,1024-1115
+plugins/mtg-card-viewer/core/public/binders.html
+  s_5268fcf2cf757b::t_0725ff663306d9 10-12,86,113
+tests/js/http_server.test.mjs
+  s_5268fcf2cf757b::t_0725ff663306d9 511,518,521,524,527,529,531-532,537-540,558-580,582,593-636
+  s_f5cada200af26e::t_e2250923744fe8 637
+plugins/mtg-card-viewer/core/api_handlers.mjs
+  s_5268fcf2cf757b::t_0725ff663306d9 4,357-368,394
+scripts/validate.mjs
+  s_5268fcf2cf757b::t_0725ff663306d9 49
+package.json
+  s_5268fcf2cf757b::t_0725ff663306d9 3
+plugins/mtg-card-viewer/server/http_server.mjs
+  s_5268fcf2cf757b::t_0725ff663306d9 10,138-140,145-150,155,157-158,160-164,169
+plugins/mtg-card-viewer/engine/card_vault/config.py
+  s_5268fcf2cf757b::t_0725ff663306d9 10
+plugins/mtg-card-viewer/core/public/decks.css
+  s_5268fcf2cf757b::t_0725ff663306d9 76,94-97
+plugins/mtg-card-viewer/core/public/styles.css
+  s_5268fcf2cf757b::t_0725ff663306d9 38-41
+tests/js/binders_viewer.test.mjs
+  s_f5cada200af26e::t_50ec78b4a63e5f 46
+  s_5268fcf2cf757b::t_0725ff663306d9 12,35-37,42-43,61,67,105,109,985-1054
+plugins/mtg-card-viewer/core/public/viewer_connection.js
+  s_5268fcf2cf757b::t_0725ff663306d9 5,48-64,159
+  s_f5cada200af26e::t_50ec78b4a63e5f 157
+docs/ARCHITECTURE.md
+  s_5268fcf2cf757b::t_0725ff663306d9 74,182-184
+  s_f5cada200af26e::t_79a984aa7a53ab 185
+tests/js/viewer_singleton.test.mjs
+  s_5268fcf2cf757b::t_0725ff663306d9 523-575
+plugins/mtg-card-viewer/package.json
+  s_5268fcf2cf757b::t_0725ff663306d9 3
+plugins/mtg-card-viewer/core/version.mjs
+  s_5268fcf2cf757b::t_0725ff663306d9 8
+.codebuddy-plugin/marketplace.json
+  s_5268fcf2cf757b::t_0725ff663306d9 3,14
+plugins/mtg-card-viewer/core/cache_store.mjs
+  s_5268fcf2cf757b::t_0725ff663306d9 33,197-215
+  s_f5cada200af26e::t_2258d601f4cb98 216
+tests/js/viewer_dom.mjs
+  s_5268fcf2cf757b::t_0725ff663306d9 1-40
+tests/js/mana_symbols.test.mjs
+  s_5268fcf2cf757b::t_0725ff663306d9 1-18,20-23,25-210
+  s_5268fcf2cf757b::t_529f01afe97cd4 19,24
+plugins/mtg-card-viewer/core/public/index.html
+  s_5268fcf2cf757b::t_0725ff663306d9 47,80,83
+tests/js/build_package.test.mjs
+  s_5268fcf2cf757b::t_0725ff663306d9 34,45
+plugins/mtg-card-viewer/core/public/app.js
+  s_5268fcf2cf757b::t_0725ff663306d9 34,62-65,82-86,199-201,323-325,372-374,381,456,462-468,505,555
+plugins/mtg-card-viewer/.codebuddy-plugin/plugin.json
+  s_5268fcf2cf757b::t_0725ff663306d9 4
+plugins/mtg-card-viewer/core/public/decks.html
+  s_5268fcf2cf757b::t_0725ff663306d9 14,64,91
+plugins/mtg-card-viewer/core/scryfall_client.mjs
+  s_5268fcf2cf757b::t_0725ff663306d9 2,22-109,137,139,149,156-160,371,387-392,445-556
+  s_f5cada200af26e::t_bad70285cb389e 557
+plugins/mtg-card-viewer/core/public/decks.js
+  s_5268fcf2cf757b::t_0725ff663306d9 50,90-91,147-152,170,185,189-195,199,506,753-755,802-804,811,886,892-898,953-958,1015-1017,1020,1086-1087,1111-1114
+plugins/mtg-card-viewer/core/public/mana_symbols.js
+  s_5268fcf2cf757b::t_0725ff663306d9 1-196
+plugins/mtg-card-viewer/core/public/viewer_singleton.js
+  s_5268fcf2cf757b::t_0725ff663306d9 354-366
+tests/js/scryfall_cache.test.mjs
+  s_5268fcf2cf757b::t_0725ff663306d9 6,8-9,29,2623-2876
+tests/js/viewer.test.mjs
+  s_5268fcf2cf757b::t_0725ff663306d9 5,85,87-88,93,109,113,135,147,161,169,173,176,185,190,214-215,237,1404-1435
+CHANGELOG.md
+  s_5268fcf2cf757b::t_0725ff663306d9 8-13
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "e27f3a6ce34c9aab02b0fcf363450a6a0ff38b50",
+  "prompts": {},
+  "sessions": {
+    "s_5268fcf2cf757b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26d74-928f-7d31-81a2-5f8d23ad6ae8",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    },
+    "s_f5cada200af26e": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "01a26d74-928f-7d31-81a2-5f8d23ad6ae8",
+        "model": "unknown"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}
