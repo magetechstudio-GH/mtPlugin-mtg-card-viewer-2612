@@ -87,7 +87,7 @@ async function viewer(card, vault = {}, {
     return Object.assign(domNode(tag), {
       style: {}, attributes: {},
       setAttribute(key, value) { this.attributes[key] = value; },
-      removeAttribute(key) { delete this.attributes[key]; },
+      removeAttribute(key) { delete this.attributes[key]; delete this[key]; },
       focus() {}, blur() {},
       scrollIntoView() { scrolls.push(this); },
     });
@@ -133,10 +133,13 @@ async function viewer(card, vault = {}, {
     },
   };
   runInNewContext(asset('mana_symbols.js'), context);
+  runInNewContext(asset('card_detail.js'), context);
   runInNewContext(asset('viewer_connection.js'), context);
   if (singleton) {
     runInNewContext(asset('viewer_singleton.js'), context);
-    context.window.MTGViewerSingleton.createController = singleton;
+    context.window.MTGViewerSingleton.createController = options => ({
+      eventQuery: () => ({}), receive: () => false, ...singleton(options),
+    });
   }
   runInNewContext(app, context);
   if (!skipSelect) {
@@ -144,7 +147,7 @@ async function viewer(card, vault = {}, {
     assert.equal(byId('status').textContent, '');
   }
   return {
-    copied, extract: context.window.MTGManaSymbols.extractText, byId, requests, modes, scrolls, displayArt:context.displayArt, setSession(id) { conversationId = id; },
+    copied, extract: context.window.MTGManaSymbols.extractText, byId, requests, modes, scrolls, setSession(id) { conversationId = id; },
     select: context.selectCard, poll: context.poll, choose: context.choose,
     dispatch(type, event = {}) { return listeners.get(type)(event); },
     setHidden(hidden) { context.document.hidden = hidden; listeners.get('visibilitychange')(); },
@@ -1044,7 +1047,9 @@ test('嵌入查牌面板传会话参数，图片可使用只提供字节的独�
       queries.push(url);
       assert.ok(!url.searchParams.has('project'));
       assert.ok(!('X-Viewer-Token' in init.headers));
-      if (url.pathname === '/api/card') return Response.json({card:null,vault:{}});
+      if (url.pathname === '/api/card') return Response.json({card:{
+        en_name:'HostCard', faces:[{name:'HostCard',image_url_en:'/api/image?id=test'}],
+      },vault:{}});
       assert.equal(url.pathname, '/api/conversation-cards');
       assert.equal(url.searchParams.get('conversationId'), 'conversation-a');
       return Response.json({cards:[],conversationId:'conversation-a',etag:'abc'});
@@ -1055,12 +1060,53 @@ test('嵌入查牌面板传会话参数，图片可使用只提供字节的独�
     },
   };
   const ui = await viewer(null, {}, {host,skipSelect:true});
+  await nextRender();
   assert.equal(ui.byId('paste').hidden,true);
   assert.ok(queries.some(u=>u.pathname === '/api/card' && u.searchParams.get('name') === 'HostCard'));
-  await ui.displayArt('/api/image?id=test');
   assert.equal(images.length,1);
   assert.match(ui.byId('art').src,/^blob:/);
-  await ui.displayArt(null);
+  ui.dispatch('pagehide');
+  assert.equal(ui.byId('art').src, undefined);
+});
+
+test('单卡重选同名保留详情选择，暂停清卡图且保留已展开裁定', async () => {
+  const card = { ...balaGed, faces: [
+    { ...balaGed.faces[0], image_url_en: '/api/image?id=front' },
+    { ...balaGed.faces[1], oracle_text: 'Back.', image_url_zh: '/api/image?id=back-zh' },
+  ] };
+  const ui = await viewer(card, {}, { getImage: () => new Response('image'), getRulings: () => ({ rulings: [ruling] }) });
+  ui.flip();
+  ui.english();
+  ui.byId('art-zh').onclick();
+  await ui.toggle(true);
+  await ui.select(card.faces[0].name);
+  await nextRender();
+  assert.equal(ui.subtitle(), card.faces[1].name);
+  assert.deepEqual(ui.rules(), ['Back.']);
+  assert.equal(ui.byId('art-zh').attributes['aria-pressed'], 'true');
+  assert.match(ui.byId('art').src, /^blob:/);
+  ui.dispatch('pagehide');
+  assert.equal(ui.byId('art').src, undefined);
+  assert.equal(ui.byId('rulings-box').open, true);
+  assert.equal(ui.byId('rulings-label').textContent, '收起规则 (1)');
+});
+
+test('单卡只显示未收录正文，隐藏并移除不符合要求的 Scryfall 链接', async () => {
+  const issues = ['https://scryfall.com:444/card/a', 'https://user@scryfall.com/card/a', 'https://scryfall.com.example/card/a'];
+  let uri = 'https://scryfall.com/card/a';
+  const card = () => ({ ...balaGed, scryfall_uri: uri });
+  const ui = await viewer(card(), { found: false, error_code: 'MISSING', error: '没有这张牌' }, { getCard: card });
+  const link = ui.byId('external');
+  assert.equal(ui.byId('assets').textContent, '没有这张牌');
+  for (const issue of issues) {
+    uri = 'https://scryfall.com/card/a';
+    await ui.select('Bala Ged Recovery');
+    assert.equal(link.href, uri);
+    uri = issue;
+    await ui.select('Bala Ged Recovery');
+    assert.equal(link.hidden, true);
+    assert.equal(link.href, undefined);
+  }
 });
 
 test('单卡资产按位置显示版本、剩余张数与未绑定在途，默认展示登记版本并可翻面', async () => {
@@ -1108,15 +1154,23 @@ test('资产套牌默认收起，合法链接保留项目，中文规则标记 m
 test('单卡资产复用同源套牌页，保留修饰键和原生回退，休眠中止 SSE', async () => {
   const opened = [];
   let callbacks, allowed = true, dormant = false;
+  let events;
   const singleton = options => {
     callbacks = options;
     return { isTopLevel: () => true, isDormant: () => dormant, windowTarget: k => 'test:' + k,
+      eventQuery: () => ({ kind: options.kind, pageId: 'card-page', busy: '0' }),
+      receive(event, data) {
+        if (event !== 'superseded') return false;
+        dormant = true; options.onSuspend(); options.onDormantChange(true, data);
+        return true;
+      },
       openPeer(...args) { opened.push(structuredClone(args)); return allowed; } };
   };
   const vault = { found: true, own_deck_cards: [{ deck_id: '01', qty: 1, physical_status: 'genuine' }],
     friend_deck_cards: [], binder_items: [{ qty: 2 }],
     binder_entries: [{ binder_name: '主卡本', binder_id: 'bd_12', page: 1, pocket: 3, qty: 2 }], idle_proxies: [], in_transit_items: [], precon_maybe_items: [] };
-  const ui = await viewer(balaGed, vault, { singleton, events: () => new Promise(() => {}) });
+  const ui = await viewer(balaGed, vault, { singleton,
+    events: () => new Response(new ReadableStream({ start: controller => { events = controller; } })) });
   const link = ui.byId('assets').children[0].children[1].children.find(n => n.tag === 'a');
   assert.equal(callbacks.kind, 'card');
   assert.equal(callbacks.scope, 'project-a');
@@ -1133,9 +1187,12 @@ test('单卡资产复用同源套牌页，保留修饰键和原生回退，休�
   assert.equal(location.href, '/binders?project=project-a&binder=bd_12');
   location.onclick({ ...event, defaultPrevented: false });
   assert.deepEqual(opened.at(-1), ['binders', location.href, { action: 'focus_binder', binderId: 'bd_12' }]);
-  const stream = ui.requests.find(r => r.pathname === '/api/events').init.signal;
+  const request = ui.requests.find(r => r.pathname === '/api/events');
+  assert.deepEqual(request.query, { kind: 'card', pageId: 'card-page', busy: '0', project: 'project-a' });
+  const stream = request.init.signal;
   assert.ok(!stream.aborted);
-  dormant = true; callbacks.onSuspend(); callbacks.onDormantChange(true);
+  events.enqueue(new TextEncoder().encode('event: superseded\ndata: {"reason":"replaced"}\n\n'));
+  await nextRender();
   assert.ok(stream.aborted);
   assert.equal(ui.byId('singleton-dormant').hidden, false);
   assert.ok(ui.byId('main').hidden && ui.byId('header').hidden);

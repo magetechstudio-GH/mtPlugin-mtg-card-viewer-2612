@@ -813,6 +813,9 @@ sys.exit(cli.main(['--repo-dir', sys.argv[3], '--agent', 'test', '--reason', 'te
     def leave_uncheckpointed_migration_wal(self, sql):
         pending = self.interrupt_migration_at_commit("before")
         self.assertTrue(pending.is_file())
+        self.leave_uncheckpointed_wal(sql)
+
+    def leave_uncheckpointed_wal(self, sql):
         script = """
 import os, sqlite3, sys
 conn = sqlite3.connect(sys.argv[1], isolation_level=None)
@@ -1427,6 +1430,38 @@ sys.exit(cli.main(sys.argv[1:]))
                 (bad/"manifest.json").write_text(json.dumps(manifest))
             self.assertIn("孤立 pending", str(self.call("binder", "add", "Forest", ok=False)["errors"]))
         self.assertEqual(self.call("card", "lookup", "Forest")["data"]["binder_items"][0]["qty"], 1)
+
+    def test_write_recovers_after_commit_before_pending_removal(self):
+        self.call("init")
+        script = """
+import os, sys
+from pathlib import Path
+from card_vault import cli
+
+unlink = Path.unlink
+def interrupt(path, *args, **kwargs):
+    if path.name == "pending":
+        os._exit(73)
+    return unlink(path, *args, **kwargs)
+
+Path.unlink = interrupt
+sys.exit(cli.main(sys.argv[1:]))
+"""
+        crashed = subprocess.run([sys.executable, "-B", "-c", script, "--repo-dir", str(self.repo),
+                                  "--agent", "test", "--reason", "故障注入", "binder", "add", "Forest"],
+                                 cwd=ROOT, capture_output=True, text=True)
+        self.assertEqual(crashed.returncode, 73, crashed.stdout + crashed.stderr)
+        pending, = self.database.parent.glob("backups/*/pending")
+        tx = json.loads((pending.parent / "manifest.json").read_bytes())["tx_id"]
+        history = self.call("history", "--tx-id", tx)["data"]
+        self.assertTrue(history)
+        self.audit()
+
+        self.call("backup", "create")
+        self.assertFalse(pending.exists())
+        self.assertEqual(self.call("card", "lookup", "Forest")["data"]["binder_items"][0]["qty"], 1)
+        self.assertEqual(self.call("history", "--tx-id", tx)["data"], history)
+        self.audit()
 
     def test_logic_key_boundaries_and_collisions(self):
         self.call("init")
@@ -2387,6 +2422,51 @@ sys.exit(cli.main(sys.argv[1:]))
         self.assertEqual([call.args for call in connect.call_args_list], [(self.database.as_uri() + "?mode=ro",)] * 2)
         self.assertEqual(tree(self.database.parent), before)
 
+    def test_delete_local_writes_open_live_database_once(self):
+        self.call("init")
+        commands = (
+            ("binder", "add", "Island"),
+            ("deck", "import", "--deck-id", "auto", "--file", self.file,
+             "--owner", "--commander", "Front", "--metadata-json", self.metadata),
+        )
+        for command in commands:
+            with self.subTest(command=command[:2]), patch.object(db, "connect", wraps=db.connect) as connect:
+                self.call(*command)
+                self.assertEqual([call.args for call in connect.call_args_list],
+                                 [(self.database,), (":memory:",)])
+
+    def test_delete_scryfall_writes_use_separate_read_and_write_connections(self):
+        self.call("init")
+        readonly = self.database.as_uri() + "?mode=ro"
+        cases = (
+            (deck_input, "fetch_metadata", json.loads(self.metadata.read_bytes()),
+             ("deck", "import", "--deck-id", "auto", "--file", self.file,
+              "--owner", "--commander", "Front", "--fetch-scryfall")),
+            (cli, "fetch_scryfall_colors", {"cards": {"Front // Back": ["G", "U"]}},
+             ("catalog", "sync-colors", "--from-scryfall", "--all")),
+        )
+        for source, fetch, snapshot, command in cases:
+            with self.subTest(command=command[:2]):
+                opened = []
+                real_connect = db.connect
+
+                def track_connect(path):
+                    conn = real_connect(path)
+                    opened.append((path, conn))
+                    return conn
+
+                def fetch_snapshot(names, hints=None):
+                    (path, source_conn), = opened
+                    self.assertEqual(path, readonly)
+                    self.assertTrue(names)
+                    with self.assertRaisesRegex(sqlite3.ProgrammingError, "closed database"):
+                        source_conn.execute("SELECT 1")
+                    return snapshot
+
+                with patch.object(db, "connect", track_connect), patch.object(source, fetch, fetch_snapshot):
+                    self.call(*command)
+                self.assertEqual([path for path, _ in opened], [readonly, self.database, ":memory:"])
+
     def test_delete_lookup_with_shared_lock_uses_one_read_transaction(self):
         self.call("init")
         self.call("binder", "add", "Forest")
@@ -2725,3 +2805,23 @@ os._exit(0)
         self.assertEqual(err["data"]["error_code"], "SCHEMA_COLLISION", err)
         self.assertEqual(err["data"]["extra_tables"], ["card_printings"], err)
         self.audit()
+
+    def test_write_rejection_preserves_database_and_uncheckpointed_wal(self):
+        for code, sql in (
+            ("SCHEMA_COLLISION", "CREATE TABLE extra(id INTEGER PRIMARY KEY)"),
+            ("SCHEMA_MIGRATION_REQUIRED", "INSERT INTO meta VALUES ('wal_marker', 'committed')"),
+        ):
+            with self.subTest(error_code=code):
+                self.repo = self.base / code
+                self.repo.mkdir()
+                self.call("init")
+                if code == "SCHEMA_MIGRATION_REQUIRED":
+                    seed_v3_vault(self.database)
+                self.leave_uncheckpointed_wal(sql)
+                wal = Path(f"{self.database}-wal")
+                before = self.database.read_bytes(), wal.read_bytes()
+                with patch.object(db, "connect", wraps=db.connect) as connect:
+                    error = self.call("binder", "add", "Forest", ok=False)
+                self.assertEqual(error["data"]["error_code"], code)
+                self.assertNotIn(self.database, [call.args[0] for call in connect.call_args_list])
+                self.assertEqual((self.database.read_bytes(), wal.read_bytes()), before)

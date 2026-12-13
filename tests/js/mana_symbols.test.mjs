@@ -19,6 +19,7 @@ function fixture(host = {}) {
   const context = { window, document, Blob, URL: LocalURL, URLSearchParams, TextDecoder, clearTimeout };
   runInNewContext(asset('viewer_connection.js'), context);
   runInNewContext(asset('mana_symbols.js'), context);
+  runInNewContext(asset('card_detail.js'), context);
   const project = 'project-a';
   const connection = window.createViewerConnection({ host, project, meta: key => key === 'viewer-token' ? 'secret' : '',
     inactive: () => false, stop: () => notices.push('conflict') });

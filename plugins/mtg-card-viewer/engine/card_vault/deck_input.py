@@ -258,7 +258,7 @@ def mismatch_keys(raw_name, set_code, collector_number):
     return ((raw_name.strip().casefold(), code, cn), (normalize_dfc_slash(raw_name).casefold(), code, cn))
 
 
-def prepare_import(a, paths):
+def prepare_import_input(a):
     positional = iter(a.inputs)
     a.deck_id = a.deck_id or next(positional, None)
     a.file = a.file or next(positional, None)
@@ -280,6 +280,7 @@ def prepare_import(a, paths):
         raise ValueError("--default-lang 需要两到三位语言代码")
     text = Path(a.file).read_text(encoding="utf-8-sig")
     parsed = parse_list_with_printings(text)
+    a._parsed_entries = parsed
     a.list_entries = [(name, qty, head) for name, qty, head, _ in parsed]
     a.printing_hints = [hint for _, _, _, hint in parsed] if a.import_printings else []
     a.sources = (json.loads(a.source_json.read_text(encoding="utf-8"),
@@ -291,21 +292,30 @@ def prepare_import(a, paths):
     if not isinstance(a.raw_slot_notes, dict):
         raise ValueError("slot-notes-json 需要牌名与备注的对象")
     a.raw_slot_notes = {k: normalize_slot_note(v) for k, v in a.raw_slot_notes.items()}
-    names = list(dict.fromkeys(name for name, _, _ in a.list_entries))
-    with db.lock(paths, write=False), tempfile.TemporaryDirectory() as tmp, closing(db.read_connection(paths, tmp)) as conn:
+
+
+def import_fetch_names(a, paths):
+    with (db.lock(paths, write=False), tempfile.TemporaryDirectory() as tmp,
+          closing(db.read_connection(paths, tmp, allow_memory_upgrade=False)) as conn):
+        db.ensure_schema(conn)
+        prepare_import_input(a)
         db.validate_database(conn, paths)
+        names = dict.fromkeys(name for name, _, _ in a.list_entries)
         needed = []
         for name in names:
             found = exact_cards(conn, name)
             if not found or conn.execute("SELECT primary_category='' OR color_identity='' FROM cards WHERE en_name=?",
                                          (found[0]["en_name"],)).fetchone()[0]:
                 needed.append(name)
-    if a.metadata_json:
-        payload = json.loads(a.metadata_json.read_text(encoding="utf-8"))
-    elif a.fetch_scryfall:
+    return needed
+
+
+def prepare_import(a, paths):
+    if a.fetch_scryfall and not a.metadata_json:
+        needed = import_fetch_names(a, paths)
         hints_by_name = {}
         needed_names = set(needed)
-        for name, _, _, hint in parsed:
+        for name, _, _, hint in a._parsed_entries:
             if name in needed_names and hint and hint["set_code"] and hint["collector_number"]:
                 pair = (hint["set_code"], hint["collector_number"])
                 pairs = hints_by_name.setdefault(name, [])
@@ -313,7 +323,8 @@ def prepare_import(a, paths):
                     pairs.append(pair)
         payload = fetch_metadata(needed, hints=hints_by_name) if hints_by_name else fetch_metadata(needed)
     else:
-        payload = []
+        prepare_import_input(a)
+        payload = json.loads(a.metadata_json.read_text(encoding="utf-8")) if a.metadata_json else []
     a.mismatched_printings = {}
     a.mismatched_printings_norm = {}
     mismatches = payload.get("mismatched_printings") if isinstance(payload, dict) else None
