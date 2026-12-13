@@ -118,7 +118,6 @@ dialog::backdrop { background:#071613bb }
 .asset .badge,.ai-notice button { margin-left:.5rem }
 #lightbox { max-width:96vw; max-height:96vh; padding:8px }
 #lightbox img { display:block; max-width:90vw; max-height:84vh; object-fit:contain }
-.clipboard-fallback { position:fixed; left:-9999px; top:0 }
 @media(max-width:720px) {
   .summary,#detail { grid-template-columns:1fr }
   .toolbar-inner { gap:5px }.deck-picker { flex:1 1 100% }.deck-picker select { max-width:85% }

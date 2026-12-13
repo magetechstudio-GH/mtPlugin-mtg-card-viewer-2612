@@ -43,7 +43,7 @@ function element(tag) {
   });
 }
 const reply = (data,status = 200) => ({ok:status < 400,status,json:async () => structuredClone(data)});
-async function panel({state = snapshot(),storage = new Map(),id = bid,loopback = '',response,binderServer,readDetail,cardDetail,cardResponse,cardVault = {found:false},health = assert.fail,skipSse = true,framed = false,historyState,viewerPageResponse} = {}) {
+async function panel({state = snapshot(),storage = new Map(),id = bid,loopback = '',response,binderServer,readDetail,cardDetail,cardResponse,cardVault = {found:false},rulingsResponse = assert.fail,health = assert.fail,skipSse = true,framed = false,historyState,viewerPageResponse} = {}) {
   const nodes = new Map();
   for (const [tagMarkup, tag, id] of html.matchAll(/<(\w+)\b[^>]*\bid="([^"]+)"[^>]*>/g)) {
     const node = element(tag);
@@ -105,10 +105,12 @@ async function panel({state = snapshot(),storage = new Map(),id = bid,loopback =
       if (route === '/api/card' && cardResponse) return cardResponse(url.searchParams);
       if (route === '/api/card') return reply({card:cardDetail || {id:'id',en_name:'Sol Ring',faces:[{name:'Sol Ring',oracle_text:'Add mana.'}],scryfall_uri:'https://scryfall.com/card/cmm/410'},
         vault:cardVault});
+      if (route === '/api/rulings') return reply(rulingsResponse(url.searchParams));
       assert.fail('Unhandled '+route);
     }};
   for (const [k,v] of Object.entries({group:'location','color-mode':'include','spread-mode':'single'})) get(k).value = v;
   runInNewContext(asset('mana_symbols.js'), ctx);
+  runInNewContext(asset('card_detail.js'), ctx);
   runInNewContext(asset('viewer_connection.js'), ctx);
   runInNewContext(asset('viewer_singleton.js'),ctx);
   const createController = window.MTGViewerSingleton.createController;
@@ -387,6 +389,50 @@ test('列表、卡墙、卡图加载抢占、预览与单页/两种对开翻页'
   change('spread-mode','book'); assert.equal(get('page-select').value,'2'); get('prev-page').click(); assert.equal(pockets().length,4);
   for (const scope of ['pool','all']) { change('binder-select',scope); assert.ok(get('pager').hidden); assert.ok(find('主卡本')); }
   find('主卡本').click(); assert.equal(get('binder-select').value,bid);
+});
+
+test('牌册同名卡槽重置详情，刷新先读卡片再读裁定，位置链接关闭弹窗并翻页', async () => {
+  const state = snapshot();
+  state.entries = [entries[1], { ...entries[1], entry_id:'be_second', page:3, pocket:2 }];
+  const card = { id:'id', en_name:'Sol Ring', separate_images:true, has_zh_print:true,
+    faces:[{name:'Sol Ring', printed_text:'加法术力。', oracle_text:'Add mana.'},
+      {name:'Back', printed_text:'背面文字。', oracle_text:'Back.', image_url_en:'/api/image?id=back'}] };
+  const vault = { found:true, own_deck_cards:[], friend_deck_cards:[], idle_proxies:[], in_transit_items:[],
+    precon_maybe_items:[], binder_items:[{qty:1}],
+    binder_entries:[{binder_id:bid,binder_name:binder.name,page:3,pocket:2,qty:1}] };
+  let resolveCard;
+  const pending = new Promise(resolve => { resolveCard = resolve; });
+  const { get, find, requests, imageSignals, peers } = await panel({
+    state,
+    cardResponse: query => query.get('refresh') === '1' ? pending : reply({ card, vault }),
+    rulingsResponse: () => ({ rulings: [{ comment:'A ruling.', published_at:'2026-01-01' }] }),
+  });
+  await find('阳光戒指 · Sol Ring').click();
+  assert.equal(get('position').textContent, '第 1 / 2 张');
+  get('flip').click();
+  const rulings = get('rulings-box');
+  rulings.open = true;
+  await rulings.ontoggle();
+  const refreshing = get('refresh').click();
+  assert.equal(imageSignals.at(-1).aborted, true);
+  assert.equal(requests.filter(({url}) => url.pathname === '/api/rulings').length, 1);
+  resolveCard(reply({ card, vault }));
+  await refreshing;
+  assert.deepEqual(requests.filter(({url}) => ['/api/card', '/api/rulings'].includes(url.pathname))
+    .map(({url}) => [url.pathname, url.searchParams.get('refresh')]),
+    [['/api/card','0'], ['/api/rulings','0'], ['/api/card','1'], ['/api/rulings','1']]);
+  assert.equal(get('subtitle').textContent, 'Back');
+  await get('next').click();
+  assert.equal(get('position').textContent, '第 2 / 2 张');
+  assert.equal(get('subtitle').textContent, 'Sol Ring');
+  assert.equal(rulings.open, false);
+  const location = get('assets').querySelector('a');
+  assert.equal(location.textContent, '主卡本 P3-#2 ×1');
+  location.click();
+  assert.equal(get('card-modal').open, false);
+  assert.deepEqual(peers, []);
+  get('view-binder').click();
+  assert.equal(get('page-select').value, '3');
 });
 
 async function chooseCard(p,name) {

@@ -627,12 +627,17 @@ test('符号代理校验参数、项目和 SVG，刷新独立于牌库，三页�
   assert.deepEqual(await timeout.json(), { error: '符号图下载超时，请稍后重试', error_code: 'SYMBOL_TIMEOUT' });
   for (const path of ['/', '/decks', '/binders']) {
     const html = await (await fetch(http.baseUrl + path)).text();
-    const src = html.match(/src="(\/mana_symbols\.js\?v=[\d.]+&amp;project=face)"/)[1];
-    assert.ok(html.indexOf(src) < html.search(/src="\/(?:app|decks|binders)\.js/));
-    const asset = await fetch(http.baseUrl + src.replace('&amp;', '&'));
-    assert.equal(asset.status, 200);
-    assert.match(asset.headers.get('content-type'), /application\/javascript/);
-    assert.match(await asset.text(), /window\.MTGManaSymbols/);
+    let previousScript = -1;
+    for (const [name, exported] of [['mana_symbols', 'MTGManaSymbols'], ['card_detail', 'MTGCardDetail']]) {
+      const [, src] = html.match(new RegExp(`src="(/${name}\\.js\\?v=[\\d.]+&amp;project=face)"`));
+      assert.ok(html.indexOf(src) > previousScript);
+      assert.ok(html.indexOf(src) < html.search(/src="\/(?:app|decks|binders)\.js/));
+      previousScript = html.indexOf(src);
+      const asset = await fetch(http.baseUrl + src.replace('&amp;', '&'));
+      assert.equal(asset.status, 200);
+      assert.match(asset.headers.get('content-type'), /application\/javascript/);
+      assert.ok((await asset.text()).includes('window.' + exported));
+    }
   }
 });
 

@@ -89,22 +89,13 @@ test('两种主题真实文字色对比度、CSP 和浮窗边界', () => {
     }
   }
   assert.match(html,/default-src 'self'/);
-  assert.doesNotMatch(script+html,/innerHTML|本对话提及|粘贴提牌/);
+  assert.doesNotMatch(script+html+asset('card_detail.js'),/innerHTML|本对话提及|粘贴提牌/);
   assert.match(html,/<dialog id="card-modal"/); assert.match(html,/<dialog id="lightbox"/);
-  const single = asset('app.js');
-  const between = (s,a,b) => s.slice(s.indexOf(a),s.indexOf(b,s.indexOf(a))).trim();
-  const singleRules = between(single,'function cleanPrintedText','let artRequest');
-  assert.equal(between(script,'function cleanPrintedText','let artRequest'),
-    singleRules.replaceAll(/\brefreshRulings\b/g, '() => loadRulings(true)'));
-  assert.equal(between(asset('binders.js'),'function cleanPrintedText','let artRequest'),
-    between(script,'function cleanPrintedText','let artRequest'));
-  const groups = s => [...s.matchAll(/^\s*group\('([^']+)'/gm)].map(m=>m[1]);
-  assert.equal(groups(script).length,6); assert.deepEqual(groups(script),groups(single));
 });
 
 function element(tag) {
   return Object.assign(domNode(tag), { attrs:{}, style:{}, value:'',
-    setAttribute(k,v) { this.attrs[k] = v; }, removeAttribute(k) { delete this.attrs[k]; },
+    setAttribute(k,v) { this.attrs[k] = v; }, removeAttribute(k) { delete this.attrs[k]; delete this[k]; },
     click() { return this.onclick?.(); }, focus() { this.focused = true; },
     querySelectorAll(selector) {
       const key = selector.slice(6,-1).replace(/-([a-z])/g, (_,letter)=>letter.toUpperCase());
@@ -158,6 +149,7 @@ async function startPanel(detail, { imageResponse, urlClass = URL, deckList = ()
     }};
   get('group').value = 'category';
   runInNewContext(asset('mana_symbols.js'), context);
+  runInNewContext(asset('card_detail.js'), context);
   runInNewContext(asset('viewer_connection.js'), context);
   runInNewContext(asset('viewer_singleton.js'), context);
   if (singleton) window.MTGViewerSingleton.createController = options => ({
@@ -240,11 +232,21 @@ test('实际面板脚本：文本/卡图切换、曲线筛选、增量补图、�
   assert.equal(get('rulings-list').children[1].children[0].textContent,'English ruling.');
   const refresh = get('refresh').onclick();
   assert.equal(get('refresh').disabled, true);
+  assert.equal(calls.filter(u=>u.pathname==='/api/rulings').length, 1);
   pending[2](details('A','https://user@scryfall.com/card/a')); await refresh;
   assert.equal(get('refresh').disabled, false);
   assert.equal(get('external').hidden,true);
+  assert.equal(get('external').href, undefined);
+  assert.equal(get('rule-text').children.at(-1).textContent,'Back.');
   assert.deepEqual(calls.filter(u=>u.pathname==='/api/rulings').map(u=>u.searchParams.get('refresh')), ['0','1']);
   assert.equal(calls.filter(u=>u.pathname==='/api/card').at(-1).searchParams.get('refresh'),'1');
+  const tile = get('groups').children.flatMap(group => group.children[1].children)
+    .find(button => button.querySelector('.card-name').textContent === 'A');
+  const reopening = tile.click();
+  pending[3](details('A','https://scryfall.com:444/card/a')); await reopening;
+  assert.equal(get('external').hidden,true);
+  assert.equal(rulings.open, false);
+  assert.equal(get('rule-text').children.at(-1).textContent,'测试规则。');
   get('dismiss').onclick(); assert.equal(signals.length,8);
   assert.ok(calls.filter(u=>u.pathname==='/api/deck').every(u=>!u.searchParams.has('refresh')));
 });
@@ -479,6 +481,12 @@ test('五个战术页签、同窗预览和补全期间的展开状态', async ()
     hate_strategy:{threats:[{category:'检索限制',severity:'high',cards:['Opposition Agent'],counterplay:'Ponder'}]},
   }},spellbook_combos:[{id:'fixture',uses:['Ponder'],steps:['Cast Ponder.']}]};
   const detail = {deck,cards,stats:deckStats(cards),tactics:[],tactics_guide:buildTacticsGuide(snapshot,deck,cards),prefetching:true};
+  const [combo] = detail.tactics_guide.combos;
+  combo.url = 'https://commanderspellbook.com/combo/1';
+  detail.tactics_guide.combos.push(
+    {...combo, id:'userinfo', url:'https://user@commanderspellbook.com/combo/2'},
+    {...combo, id:'port', url:'https://commanderspellbook.com:444/combo/3'},
+  );
   const {get,timers,pending,context} = await startPanel(detail);
   const tabs = get('tactics-tabs').children, body = get('tactics-body');
   assert.equal(tabs.length,5); assert.equal(tabs[0].attrs['aria-selected'],'true');
@@ -498,6 +506,8 @@ test('五个战术页签、同窗预览和补全期间的展开状态', async ()
   const outside = body.querySelectorAll('[data-card-en]').find(b=>b.className.includes('external'));
   await preview(outside,'Opposition Agent');
   tabs[4].click();
+  const sourceLinks = node => node.children.flatMap(child => child.tag === 'a' ? [child.href] : sourceLinks(child));
+  assert.deepEqual(sourceLinks(body), [combo.url]);
   const fold = body.querySelectorAll('[data-combo-id]')[0], chip = body.querySelector('.card-chip');
   fold.open = true; body.scrollTop = 97;
   detail.cards[0].zh_name = '沉思'; detail.prefetching = false;
@@ -507,7 +517,6 @@ test('五个战术页签、同窗预览和补全期间的展开状态', async ()
   assert.equal(chip.title,'沉思 · Ponder'); assert.equal(body.scrollTop,97); assert.equal(tabs[4].attrs['aria-selected'],'true');
   await context.selectDeck('01');
   assert.ok(body.querySelectorAll('[data-combo-id]')[0].open);
-  assert.equal(context.safeExternalLink('https://user@commanderspellbook.com','commanderspellbook.com'),'');
 });
 
 test('卡墙和列表优先显示版本图，失败回退，补齐英文图时保留成功的版本图', async () => {
@@ -575,10 +584,10 @@ test('资产弹窗导航保留修饰键，区分当前、已加载、刷新后�
   const history = [];
   context.history.replaceState = (_, __, path) => history.push(path);
   const vault = { found: true, own_deck_cards: [{ deck_id: '1', qty: 1 }],
-    friend_deck_cards: [{ deck_id: '2', qty: 1 }, { deck_id: '-invalid', qty: 1 }], binder_items: [], idle_proxies: [],
+    friend_deck_cards: [{ deck_id: '2', qty: 1 }, { deck_id: '-invalid', qty: 1 }, { deck_id: 'a'.repeat(33), qty: 1 }], binder_items: [], idle_proxies: [],
     in_transit_items: [{ qty: 1, target_deck_id: 'new_one' }, { qty: 1, target_deck_id: 'missing' }], precon_maybe_items: [] };
   const open = async () => {
-    const opening = context.openCard('Card');
+    const opening = get('groups').querySelector('button.tile').click();
     pending.at(-1)(reply({ card: { id, en_name: 'Card', zh_source: 'mtgch', zh_print_set_name: '系列', has_zh_print: true,
       faces: [{ name: 'Card', printed_text: '异能' }] }, vault }));
     await opening;
@@ -591,6 +600,7 @@ test('资产弹窗导航保留修饰键，区分当前、已加载、刷新后�
   assert.ok(!get('assets').children[0].open);
   assert.equal(link(2).href, '/decks?deck=2&project=p');
   assert.equal(link(2, 2), undefined);
+  assert.equal(link(2, 3), undefined);
   assert.equal(link(4).className, 'deck-link');
   for (const mod of [{ ctrlKey: true }, { metaKey: true }, { altKey: true }, { shiftKey: true }, { button: 1 }, { defaultPrevented: true }]) {
     const e = event(mod);
@@ -624,10 +634,10 @@ test('资产弹窗导航保留修饰键，区分当前、已加载、刷新后�
   assert.equal(history.length, 2);
   assert.equal(get('deck-select').value, 'new_one');
   assert.ok(!get('card-modal').open);
-  for (const bad of ['-', 'a'.repeat(33)]) assert.equal(context.buildDeckHref(bad), '');
   for (const raw of ['//evil.example', '/\\evil', 'https://evil.example', '/\t/evil.example']) {
     host.deckHref = () => raw;
-    assert.equal(context.buildDeckHref('2'), '/decks?deck=2&project=p');
+    await open();
+    assert.equal(link(2).href, '/decks?deck=2&project=p');
   }
   assert.match(asset('decks.css'), /\.asset a\.deck-link\s*\{[^}]*color:var\(--dv-accent\)/);
 });
@@ -666,8 +676,9 @@ test('弹窗直达单卡页，保留修饰键、拦截回退和外链；休眠�
   link.onclick(event);
   assert.ok(modal.open && !event.defaultPrevented);
   allowed = true;
+  const href = link.href;
   link.onclick(event);
-  assert.deepEqual(opened.at(-1), ['card', link.href, { action: 'focus_card', card: 'A & B' }]);
+  assert.deepEqual(opened.at(-1), ['card', href, { action: 'focus_card', card: 'A & B' }]);
   assert.ok(event.defaultPrevented && !modal.open && link.hidden);
   void context.openCard('A & B');
   get('lightbox').showModal();
