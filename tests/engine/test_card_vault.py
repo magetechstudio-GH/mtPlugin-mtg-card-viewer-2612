@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 if os.name != "nt":
     import fcntl
 from collections import Counter
-from contextlib import closing, redirect_stdout
+from contextlib import closing, redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -35,6 +35,7 @@ from card_vault.invariants import validate_all
 
 ROOT = ENGINE_ROOT
 ENTRY = ROOT/"mtg_cards.py"
+CLI_KEYS = {"ok", "summary", "warnings", "errors", "tx_id", "data"}
 
 
 SLOT_LINE_BREAKS = ("\n", "\r", "\r\n", "\v", "\f", "\x1c", "\x1d", "\x1e", "\x85", "\u2028", "\u2029")
@@ -367,6 +368,8 @@ class ColorIdentityTest(unittest.TestCase):
                     self.assertEqual(error.code, code)
                 self.assertEqual(target_hits, [])
 
+    @patch.object(colors, "_LAST_SCRYFALL_AT", None)
+    @patch.object(colors, "_SCRYFALL_COOLDOWN_UNTIL", 0.0)
     def test_scryfall_custom_transport_checks_final_origin_before_read(self):
         url = "https://api.scryfall.com/cards/search"
         for origin in ("http://api.scryfall.com", "https://example.test", "https://api.scryfall.com:443",
@@ -389,27 +392,99 @@ class FakeClock:
         self.now += seconds
 
 
+class SubprocessContractTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        temp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(temp.cleanup)
+        root = Path(temp.name).resolve()
+        db_path, docs_dir, repo_dir = root/"data/vault.sqlite3", root/"obs", root/"repo"
+        seed_vault(db_path, docs_dir, repo_dir)
+        cls.options = ["--db", str(db_path), "--docs-dir", str(docs_dir),
+                       "--repo-dir", str(repo_dir), "--json"]
+
+    def run_cli(self, *args, ok):
+        proc = subprocess.run([sys.executable, "-B", str(ENTRY), *self.options, *args],
+                              capture_output=True)
+        self.assertEqual(proc.stderr, b"")
+        self.assertEqual(proc.returncode, 0 if ok else 1, proc.stdout)
+        result = json.loads(proc.stdout.decode("utf-8"))
+        self.assertEqual(set(result), CLI_KEYS)
+        self.assertIs(result["ok"], ok)
+        return result
+
+    def test_lookup_success(self):
+        result = self.run_cli("card", "lookup", "Forest", ok=True)
+        self.assertEqual(result["data"]["card"]["en_name"], "Forest")
+
+    def test_lookup_business_error(self):
+        result = self.run_cli("card", "lookup", "NoSuchCard", ok=False)
+        self.assertEqual(result["data"]["error_code"], "CARD_NOT_FOUND")
+        self.assertTrue(result["errors"])
+
+    def test_argparse_error(self):
+        result = self.run_cli("deck", "swap", "01", ok=False)
+        self.assertEqual(result["data"], {})
+        self.assertIn("argument", str(result["errors"]))
+
+
 class VaultTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls._template_dir = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls._template_dir.cleanup)
+        cls._template_root = Path(cls._template_dir.name).resolve()
+        db_path = cls._template_root/"data/vault.sqlite3"
+        docs_dir = cls._template_root/"obs"
+        repo_dir = cls._template_root/"repo"
+        seed_vault(db_path, docs_dir, repo_dir)
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            rc = cli.main(["--db", str(db_path), "--docs-dir", str(docs_dir),
+                           "--repo-dir", str(repo_dir), "--json", "sync", "--force-overwrite"])
+        if rc != 0 or err.getvalue():
+            raise AssertionError((rc, out.getvalue(), err.getvalue()))
+        result = json.loads(out.getvalue())
+        if set(result) != CLI_KEYS or result["ok"] is not True:
+            raise AssertionError(result)
+        for suffix in ("-wal", "-shm", "-journal"):
+            sidecar = Path(str(db_path) + suffix)
+            if sidecar.exists():
+                raise AssertionError(f"Unexpected template file: {sidecar}")
+        if not Path(str(db_path) + ".lock").is_file():
+            raise AssertionError(f"Missing template lock: {db_path}.lock")
+
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name).resolve()
+        shutil.copytree(self._template_root, self.root, dirs_exist_ok=True)
         self.obs = self.root/"obs"
         self.repo = self.root/"repo"
         self.db = self.root/"data/vault.sqlite3"
         self.options = ["--db", str(self.db), "--docs-dir", str(self.obs),
                         "--repo-dir", str(self.repo), "--json"]
-        seed_vault(self.db, self.obs, self.repo)
-        self.call("sync", "--force-overwrite")
+
+    def _parse_cli_output(self, raw_stdout, raw_stderr, rc, args, ok=True):
+        self.assertEqual(raw_stderr, "", (args, raw_stderr))
+        self.assertTrue(raw_stdout, (args, raw_stderr))
+        result = json.loads(raw_stdout)
+        self.assertEqual(set(result), CLI_KEYS)
+        self.assertEqual((rc, result["ok"]), (0 if ok else 1, ok), (args, result))
+        return result["data"] if ok else str(result["errors"])
 
     def call(self, *args, ok=True):
-        proc = subprocess.run([sys.executable, "-B", str(ENTRY), *self.options, *args],
-                              capture_output=True, text=True)
-        self.assertTrue(proc.stdout, proc.stderr)
-        result = json.loads(proc.stdout)
-        self.assertEqual(set(result), {"ok", "summary", "warnings", "errors", "tx_id", "data"})
-        self.assertEqual((proc.returncode, result["ok"]), (0 if ok else 1, ok), (args, result))
-        return result["data"] if ok else str(result["errors"])
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            rc = cli.main([*self.options, *map(str, args)])
+        return self._parse_cli_output(out.getvalue(), err.getvalue(), rc, args, ok=ok)
+
+    def call_subprocess(self, *args, ok=True):
+        proc = subprocess.run([sys.executable, "-B", str(ENTRY), *self.options, *map(str, args)],
+                              capture_output=True)
+        stdout = proc.stdout.decode("utf-8")
+        stderr = proc.stderr.decode("utf-8")
+        return self._parse_cli_output(stdout, stderr, proc.returncode, args, ok=ok)
 
     def lookup(self, name):
         return self.call("card", "lookup", name)
@@ -1483,7 +1558,7 @@ class VaultTest(unittest.TestCase):
 
     @unittest.skipIf(os.name == "nt", "Unix flock")
     def test_flock_multiple_processes(self):
-        args = [sys.executable, str(ENTRY), *self.options, "binder", "add", "Beta", "--no-sync"]
+        args = [sys.executable, "-B", str(ENTRY), *self.options, "binder", "add", "Beta", "--no-sync"]
         with Path(str(self.db)+".lock").open("rb") as handle:
             fcntl.flock(handle, fcntl.LOCK_EX)
             procs = [subprocess.Popen(args, stdout=subprocess.PIPE,
@@ -1670,7 +1745,7 @@ class VaultTest(unittest.TestCase):
                 with Path(str(self.db)+".lock").open("rb") as handle:
                     fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 if race:
-                    self.call("catalog", "upsert", "Alpha", "--color-identity", "R")
+                    self.call_subprocess("catalog", "upsert", "Alpha", "--color-identity", "R")
                 return snapshot
 
             argv = [*self.options, "catalog", "sync-colors", "--from-scryfall",

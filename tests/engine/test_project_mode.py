@@ -1553,22 +1553,23 @@ sys.exit(cli.main(sys.argv[1:]))
             self.assertIn(p.repo/"é.txt", db.load_state(conn, p))
 
     def test_wal_busy_then_checkpoint(self):
-        self.call("init")
-        with closing(db.connect(self.database)) as conn:
-            self.assertEqual(conn.execute("PRAGMA journal_mode=WAL").fetchone()[0], "wal")
-        with closing(sqlite3.connect(self.database)) as reader:
-            reader.execute("BEGIN")
-            reader.execute("SELECT COUNT(*) FROM cards").fetchone()
-            result = self.call("binder", "add", "Forest")
-            self.assertIn("WAL_NOT_CHECKPOINTED", result["warnings"])
-            self.assertGreater(Path(str(self.database)+"-wal").stat().st_size, 0)
-            self.assertIn("WAL_NOT_CHECKPOINTED", str(self.call("checkpoint", ok=False)["errors"]))
-        self.assertTrue(self.call("checkpoint")["data"]["checkpointed"])
-        wal = Path(str(self.database)+"-wal")
-        self.assertFalse(wal.exists() and wal.stat().st_size)
-        with closing(db.connect(self.database)) as conn:
-            self.assertEqual(conn.execute("PRAGMA journal_mode").fetchone()[0], "delete")
-        self.audit()
+        with patch.object(db, "BUSY_TIMEOUT_MS", 50):
+            self.call("init")
+            with closing(db.connect(self.database)) as conn:
+                self.assertEqual(conn.execute("PRAGMA journal_mode=WAL").fetchone()[0], "wal")
+            with closing(sqlite3.connect(self.database)) as reader:
+                reader.execute("BEGIN")
+                reader.execute("SELECT COUNT(*) FROM cards").fetchone()
+                result = self.call("binder", "add", "Forest")
+                self.assertIn("WAL_NOT_CHECKPOINTED", result["warnings"])
+                self.assertGreater(Path(str(self.database)+"-wal").stat().st_size, 0)
+                self.assertIn("WAL_NOT_CHECKPOINTED", str(self.call("checkpoint", ok=False)["errors"]))
+            self.assertTrue(self.call("checkpoint")["data"]["checkpointed"])
+            wal = Path(str(self.database)+"-wal")
+            self.assertFalse(wal.exists() and wal.stat().st_size)
+            with closing(db.connect(self.database)) as conn:
+                self.assertEqual(conn.execute("PRAGMA journal_mode").fetchone()[0], "delete")
+            self.audit()
 
     def test_wal_checkpoint_succeeds_but_open_connection_blocks_mode_switch(self):
         self.call("init")
