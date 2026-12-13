@@ -985,6 +985,36 @@ class VaultTest(unittest.TestCase):
         return self.call("deck", "import", did, str(deckfile), "--owner", "--default-source", "unowned",
                          "--metadata-json", str(metadata), "--source-json", str(overrides), ok=ok)
 
+    def test_import_prefers_literal_single_slash_commander(self):
+        from card_vault.catalog import catalog
+        raw, full = "A / B", "A // B"
+        with closing(connect(self.db)) as conn:
+            catalog(conn, raw, category="生物", color_identity="U")
+            catalog(conn, full, category="生物", color_identity="R")
+        deckfile = self.root/"plan.txt"
+        metadata = self.root/"cards.json"
+        write(metadata, json.dumps([dict(name=full, type_line="Creature", color_identity=["R"]),
+                                    dict(name="Forest", type_line="Basic Land", color_identity=["G"])]))
+        # Make the normalized spelling an active alias before importing the literal name.
+        write(deckfile, "99 Forest\n1 A // B\n")
+        self.call("deck", "import", "25", str(deckfile), "--owner", "--default-source", "unowned")
+        for did, options in (("26", ()), ("27", ("--commander", raw)),
+                             ("28", ("--commander", raw, "--metadata-json", str(metadata)))):
+            with self.subTest(did=did):
+                write(deckfile, "Commander:\n1 A / B\nDeck:\n99 Forest\n" if not options else "99 Forest\n1 A / B\n")
+                result = self.call("deck", "import", did, str(deckfile), "--owner", "--default-source", "unowned",
+                                   *options)
+                self.assertEqual(result["commander_color_identity"], {raw: "U"})
+                cards = self.call("deck", "show", did)["cards"]
+                self.assertEqual([c["en_name"] for c in cards if c["role"] == "commander"], [raw])
+
+    def test_offline_new_single_slash_commander_uses_double_slash(self):
+        deckfile = self.root/"plan.txt"
+        write(deckfile, "99 Forest\n1 A / B\n")
+        self.call("deck", "import", "26", str(deckfile), "--owner", "--commander", "A / B")
+        cards = self.call("deck", "show", "26")["cards"]
+        self.assertEqual([c["en_name"] for c in cards if c["role"] == "commander"], ["A // B"])
+
     def test_planned_single_slash_commander_sources_notes_and_duplicate_keys(self):
         self.seed_active_printings()
         raw, full = "Alpha / Omega", "Alpha // Omega"

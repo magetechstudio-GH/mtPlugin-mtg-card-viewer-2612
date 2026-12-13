@@ -11,7 +11,7 @@ from .config import VaultError, BUCKETS, CATEGORIES, GC, filename, safe_stem, DE
 from .db import meta, set_meta, now, one, put, rows
 from .catalog import catalog
 from .formats import infer_bucket, normalize_dfc_slash, normalize_slot_note, txt_entries
-from .queries import deck, lookup, resolve
+from .queries import deck, exact_cards, lookup, resolve
 
 
 def positive(value):
@@ -789,6 +789,7 @@ def import_list_printings(conn, did, args, entries, commanders):
     Existing attributions inherited from binder / proxy / transit stock are never overwritten;
     only the unallocated remainder of a slot can receive a list printing.
     """
+    from .deck_input import mismatch_keys
     stats = {"imported": 0, "skipped": 0}
     inherited = {}
     mismatched = getattr(args, "mismatched_printings", {})
@@ -802,8 +803,9 @@ def import_list_printings(conn, did, args, entries, commanders):
             args._warnings.append(f"{label} 只有系列没有收藏编号，跳过印次导入")
             stats["skipped"] += 1
             continue
-        key = (raw_name.strip().casefold(), hint["set_code"].strip().lower(), hint["collector_number"].strip())
-        if key in mismatched:
+        keys = mismatch_keys(raw_name, hint["set_code"], hint["collector_number"])
+        key = next((k for k in keys if k in mismatched), None)
+        if key is not None:
             actual_name = mismatched[key]
             args._warnings.append(f"{label} 实为 {actual_name} 的印次，与 {name} 不符，跳过印次导入" if actual_name
                                   else f"{label} 印次与牌名 {name} 不符，跳过印次导入")
@@ -900,9 +902,11 @@ def deck_import(conn, args):
             key = name.strip().casefold()
             if key in aliases:
                 target = aliases[key]
+            elif conn.execute("SELECT 1 FROM cards WHERE casefold(en_name)=?", (key,)).fetchone():
+                return name
             else:
                 norm = normalize_dfc_slash(name).casefold()
-                target = aliases.get(norm, name) if norm != key else name
+                target = aliases.get(norm, name)
             if target is None:
                 raise ValueError(f"需要唯一牌名 {name!r}：元数据别名冲突")
             return target
@@ -910,7 +914,11 @@ def deck_import(conn, args):
         # Active catalog rows stay read-only, including when register would fill missing fields.
         entries = []
         for raw_name, qty, head in args.list_entries:
-            name = resolve(conn, import_name(raw_name), allow_new=True)
+            candidate = import_name(raw_name)
+            if exact_cards(conn, candidate):
+                name = resolve(conn, candidate)
+            else:
+                name = resolve(conn, normalize_dfc_slash(candidate), allow_new=True)
             if name.casefold() not in aliases:
                 catalog(conn, name)
             entries.append((name, qty, head))
@@ -941,10 +949,12 @@ def deck_import(conn, args):
         aliases = apply_metadata(conn, args.metadata, list_names, preserve_existing_decks=False,
                                  mapped_flavors=mapped_flavors)
         entries, commanders, slot_notes, sources = resolve_import(aliases)
-    listed = {n.casefold() for n in list_names}
-    for flavor, target in dict.fromkeys(mapped_flavors):
+    listed = {n.strip().casefold() for n in list_names} | {normalize_dfc_slash(n).casefold() for n in list_names}
+    warned = set()
+    for flavor, target in mapped_flavors:
         key = normalize_dfc_slash(flavor).casefold()
-        if key in listed and aliases.get(key) == target:
+        if key in listed and aliases.get(key) == target and (key, target) not in warned:
+            warned.add((key, target))
             args._warnings.append(f"跨界异名已映射为规范名：{flavor} -> {target}")
 
     quantities = {}

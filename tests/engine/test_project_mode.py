@@ -342,6 +342,37 @@ class ProjectTest(unittest.TestCase):
             self.assertEqual(slots["Sol Ring"], {("abc", "2", "", ""): 1})
         self.audit()
 
+    def test_mismatched_printing_replays_across_slash_spellings(self):
+        self.call("init")
+        raw, full = "Hero / Alter", "Hero // Alter"
+        snapshot = json.loads(self.metadata.read_text())
+        snapshot["data"][0]["flavor_name"] = full
+        for listed, recorded in ((raw, raw), (full, raw), (raw, full)):
+            with self.subTest(listed=listed, recorded=recorded):
+                self.file.write_text(f"99 Forest\n1 {listed} (ABC) 7\n")
+                snapshot["mismatched_printings"] = [
+                    dict(raw_name=recorded, set_code="abc", collector_number="7", actual_name="Wrong")]
+                self.metadata.write_text(json.dumps(snapshot))
+                result = self.call("deck", "import", "auto", self.file, "--owner", "--import-printings",
+                                   "--metadata-json", self.metadata)
+                self.assertEqual(result["data"]["imported_printings"], {"imported": 0, "skipped": 1})
+                self.assertIn("Front // Back (ABC) 实为 Wrong 的印次，与 Front // Back 不符，跳过印次导入",
+                              result["warnings"])
+                self.assertEqual(self.slot_printings(result["data"]["deck_id"])["Front // Back"], {})
+
+    def test_flavor_slash_spellings_warn_once(self):
+        self.call("init")
+        raw, full = "Hero / Alter", "Hero // Alter"
+        snapshot = json.loads(self.metadata.read_text())
+        snapshot["data"][0].update(name="Canon", flavor_name=full, flavor_names=[raw])
+        self.metadata.write_text(json.dumps(snapshot))
+        for listed in (raw, full):
+            with self.subTest(listed=listed):
+                self.file.write_text(f"99 Forest\n1 {listed}\n")
+                result = self.call("deck", "import", "auto", self.file, "--owner", "--metadata-json", self.metadata)
+                warnings = [w for w in result["warnings"] if "跨界异名" in w]
+                self.assertEqual(warnings, ["跨界异名已映射为规范名：Hero // Alter -> Canon"])
+
     def test_flavor_hints_without_import_printings_and_final_rename_warning(self):
         self.call("init")
         self.file.write_text("99 Forest\n1 Front\n")
@@ -352,7 +383,7 @@ class ProjectTest(unittest.TestCase):
         with patch.object(deck_input, "fetch_metadata", return_value={"data": [front, forest]}) as fetch:
             result = self.call("deck", "import", "02", self.file, "--owner", "--fetch-scryfall",
                                "--commander", "Hero / Alter")
-        fetch.assert_called_once_with(["Forest", "Hero // Alter"], hints={"Hero // Alter": [("DEF", "3")]})
+        fetch.assert_called_once_with(["Forest", "Hero / Alter"], hints={"Hero / Alter": [("DEF", "3")]})
         self.assertEqual([w for w in result["warnings"] if "跨界异名" in w],
                          ["跨界异名已映射为规范名：Hero / Alter -> Front // Back"])
         self.assertEqual(self.slot_printings("02"), {"Forest": {}, "Front // Back": {}})
@@ -1672,7 +1703,7 @@ sys.exit(cli.main(sys.argv[1:]))
         for literal in ("A // B", "A /// B", "SP//dr, Piloted by Peni", "1/1", "Wear/Tear", "A /B", "A/ B"):
             self.assertEqual(normalize_dfc_slash(" " + literal + " "), literal)
         self.assertEqual(normalize_dfc_slash("Who / What / When / Where / Why"), "Who // What // When // Where // Why")
-        self.assertEqual(deck_input.parse_list("1 A\t/  B (M21) 7 *F* [Commander]"), [("A // B", 1, True)])
+        self.assertEqual(deck_input.parse_list("1 A\t/  B (M21) 7 *F* [Commander]"), [("A\t/  B", 1, True)])
         record = dict(en_name="First // Last", flavor_name=" Hero ", flavor_names=["Hero", "", 1, "Other"],
                       card_faces=[{"flavor_name": " Front "}, {"flavor_name": "Back"}])
         self.assertEqual(deck_input._record_flavor_names(record), ["Hero", "Other", "Front // Back", "Front"])
@@ -1746,6 +1777,28 @@ sys.exit(cli.main(sys.argv[1:]))
         self.assertEqual(batches[2][0], {"set": "set", "collector_number": "1"})
         self.assertEqual(result["data"][1]["flavor_names"], names[1:])
         self.assertNotIn("mismatched_printings", result)
+
+    def test_fetch_metadata_printing_404_continues_to_exact_name(self):
+        error = urllib.error.HTTPError("https://api.scryfall.com/cards/collection", 404, "", {}, io.BytesIO())
+        calls = []
+        def reply(url, *, data, **kwargs):
+            if data:
+                ids = json.loads(data)["identifiers"]
+                if "name" in ids[0]:
+                    return {"data": []}
+                calls.append(ids)
+                raise error
+            if "/cards/named?" in url:
+                calls.append(parse_qs(urlsplit(url).query))
+                return dict(name="Canon", flavor_name="Hero")
+            self.assertIn("/cards/search?", url)
+            return {"data": []}
+
+        with patch.object(colors, "scryfall_json_request", reply):
+            result = deck_input.fetch_metadata(["Hero"], hints={"Hero": [("ABC", "7")]})
+        self.assertTrue(error.closed)
+        self.assertEqual(calls, [[{"set": "abc", "collector_number": "7"}], {"exact": ["Hero"]}])
+        self.assertEqual([card["name"] for card in result["data"]], ["Canon"])
 
     def test_fetch_metadata_named_429_then_404_uses_shared_cooldown(self):
         clock, starts = FakeClock(), []

@@ -47,7 +47,7 @@ def _parse_lines(text):
         commander_tag = "*CMDR*" in card_text or any(tag.casefold().startswith("commander") for tag in tags)
         card_text = card_text.replace(" *CMDR*", "")
         suffix = PRINTING_SUFFIX.search(card_text)
-        name = normalize_dfc_slash(PRINTING_SUFFIX.sub("", card_text))
+        name = PRINTING_SUFFIX.sub("", card_text).strip()
         hint = None
         if suffix and suffix["set_code"]:
             hint = {"set_code": suffix["set_code"], "collector_number": suffix["collector_number"],
@@ -137,14 +137,14 @@ def fetch_metadata(names, hints=None):
         return colors.scryfall_json_request(url, data=data, urlopen=urllib.request.urlopen,
                                             sleep=time.sleep, monotonic=time.monotonic)
 
-    def search(url):
+    def search(url, data=None):
         try:
-            return request(url)
+            return request(url, data)
         except urllib.error.HTTPError as exc:
             if exc.code != 404:
                 raise
             exc.close()
-            return {}
+            return {"data": []}
 
     cards = {}
     mismatched_printings = []
@@ -162,10 +162,10 @@ def fetch_metadata(names, hints=None):
     def _is_matched(raw_name):
         return any(_record_matches_raw_name(c, raw_name) for c in cards.values())
 
-    def collect(identifiers):
+    def collect(identifiers, *, fetch=request):
         for i in range(0, len(identifiers), 75):
             body = {"identifiers": identifiers[i:i+75]}
-            yield from request("https://api.scryfall.com/cards/collection", json.dumps(body).encode())["data"]
+            yield from fetch("https://api.scryfall.com/cards/collection", json.dumps(body).encode())["data"]
 
     normalized = {n: normalize_dfc_slash(n) for n in names}
     for card in collect([{"name": n} for n in normalized.values()]):
@@ -174,7 +174,8 @@ def fetch_metadata(names, hints=None):
     for card in collect([{"name": n} for n in fronts]):
         _store_card(card)
 
-    # Freeze all pending lines before accepting any printing for the same name.
+    # Check only name misses, freezing all pending lines before accepting a printing.
+    # A missing printing batch still leaves the exact-name fallback available.
     pending = {}
     for raw, choices in (hints or {}).items():
         if raw in normalized and not _is_matched(raw):
@@ -182,7 +183,7 @@ def fetch_metadata(names, hints=None):
                 pending[raw, code.lower(), cn] = None
     pairs = dict.fromkeys((code, cn) for _, code, cn in pending)
     printings = {}
-    for card in collect([{"set": code, "collector_number": cn} for code, cn in pairs]):
+    for card in collect([{"set": code, "collector_number": cn} for code, cn in pairs], fetch=search):
         code = card.get("set", "").lower()
         cn = str(card.get("collector_number", "")).strip()
         printings[code, cn] = card
@@ -252,6 +253,11 @@ def unique_json_object(label):
     return check
 
 
+def mismatch_keys(raw_name, set_code, collector_number):
+    code, cn = set_code.strip().lower(), collector_number.strip()
+    return ((raw_name.strip().casefold(), code, cn), (normalize_dfc_slash(raw_name).casefold(), code, cn))
+
+
 def prepare_import(a, paths):
     positional = iter(a.inputs)
     a.deck_id = a.deck_id or next(positional, None)
@@ -315,9 +321,8 @@ def prepare_import(a, paths):
             if not isinstance(item, dict) or not all(isinstance(item.get(k), str) and item[k].strip()
                                                      for k in ("raw_name", "set_code", "collector_number")):
                 continue
-            key = (item["raw_name"].strip().casefold(), item["set_code"].strip().lower(),
-                   item["collector_number"].strip())
-            a.mismatched_printings[key] = item.get("actual_name", "")
+            for key in mismatch_keys(item["raw_name"], item["set_code"], item["collector_number"]):
+                a.mismatched_printings[key] = item.get("actual_name", "")
     a.metadata = snapshot_cards(payload)
     if a.fetch_scryfall or a.metadata_json:
         a.metadata_snapshot = payload
@@ -414,7 +419,9 @@ def apply_metadata(conn, records, names, *, preserve_existing_decks=False, mappe
         if fkey in aliases or fkey in canonical_names or conn.execute(
                 "SELECT 1 FROM cards WHERE casefold(en_name)=?", (fkey,)).fetchone():
             continue
-        targets = {renamed.get(n, n) for _, n in candidates}
+        # Both spellings must see conflicts in the shared normalized alias.
+        variants = flavor_candidates[normalize_dfc_slash(fkey)]
+        targets = {renamed.get(n, n) for _, n in variants}
         if len(targets) == 1:
             target = aliases[fkey] = next(iter(targets))
             if mapped_flavors is not None:
