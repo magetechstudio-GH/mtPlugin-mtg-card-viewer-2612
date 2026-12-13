@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { closeSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
@@ -23,13 +23,22 @@ function processExited(pid) {
   }
 }
 
-function isStaleLock(lockPath, staleLockMs) {
+function lockSnapshot(lockPath) {
   const contents = readFileSync(lockPath, 'utf8');
-  const { mtimeMs } = statSync(lockPath);
-  const info = lockInfo(contents);
+  const { ino, size, mtimeMs } = statSync(lockPath);
+  const digest = createHash('sha1').update(`${ino}:${size}:${contents}`).digest('hex').slice(0, 16);
+  return { contents, mtimeMs, info: lockInfo(contents), digest };
+}
+
+function snapshotIsStale(snapshot, staleLockMs) {
+  const { info, mtimeMs } = snapshot;
   if (info && Number.isInteger(info.pid) && info.pid > 0) return processExited(info.pid);
   // Only broken or empty lock files without a valid PID expire by age; live PIDs are never broken.
   return Date.now() - mtimeMs >= staleLockMs;
+}
+
+function isStaleLock(lockPath, staleLockMs) {
+  return snapshotIsStale(lockSnapshot(lockPath), staleLockMs);
 }
 
 function tryAcquireFile(targetPath, sourcePath, payload) {
@@ -61,7 +70,6 @@ export class SessionMentions {
     this.dir = join(cacheDir, projectId, 'sessions');
     this.path = join(this.dir, sessionId + '.json');
     this.lockPath = this.path + '.lock';
-    this.reapLockPath = this.lockPath + '.reap';
     this.lockTimeoutMs = lockTimeoutMs;
     this.staleLockMs = staleLockMs;
     this.state = this.readState();
@@ -71,45 +79,54 @@ export class SessionMentions {
     this.mentionsListeners = new Set();
   }
 
-  reclaimStaleLock(sourcePath, payload, owner) {
-    let acquiredReap = tryAcquireFile(this.reapLockPath, sourcePath, payload);
-    if (!acquiredReap) {
-      try {
-        if (isStaleLock(this.reapLockPath, this.staleLockMs)) {
-          const tomb = this.reapLockPath + '.' + owner + '.dead';
-          try {
-            renameSync(this.reapLockPath, tomb);
-          } catch (error) {
-            if (error.code !== 'ENOENT') throw error;
-          } finally {
-            rmSync(tomb, { force: true });
-          }
-          acquiredReap = tryAcquireFile(this.reapLockPath, sourcePath, payload);
-        }
-      } catch (error) {
-        if (error.code !== 'ENOENT') throw error;
-        acquiredReap = tryAcquireFile(this.reapLockPath, sourcePath, payload);
+  reapPath(digest, generation) {
+    return `${this.lockPath}.reap.${digest}.${generation}`;
+  }
+
+  reclaimStaleLock(staleDigest, sourcePath, payload, owner) {
+    // Monotonic per-instance reap chain: never unlink/rename an existing reap slot while D is live.
+    // Slot k+1 can only be attempted after slot k's holder is confirmed dead (ESRCH) or corrupt-aged.
+    let slot = -1;
+    let reapFile = '';
+    for (let k = 0; k < 64; k++) {
+      const candidate = this.reapPath(staleDigest, k);
+      if (tryAcquireFile(candidate, sourcePath, payload)) {
+        slot = k;
+        reapFile = candidate;
+        break;
       }
-    }
-    if (!acquiredReap) return false;
-    try {
-      let stale = false;
       try {
-        stale = isStaleLock(this.lockPath, this.staleLockMs);
+        if (!isStaleLock(candidate, this.staleLockMs)) return false;
       } catch (error) {
-        if (error.code === 'ENOENT') return tryAcquireFile(this.lockPath, sourcePath, payload);
+        if (error.code === 'ENOENT') return false;
         throw error;
       }
-      if (!stale) return false;
+    }
+    if (slot < 0) return false;
+    let replacedStale = false;
+    try {
+      let current;
+      try {
+        current = lockSnapshot(this.lockPath);
+      } catch (error) {
+        if (error.code === 'ENOENT') return false;
+        throw error;
+      }
+      if (current.digest !== staleDigest || !snapshotIsStale(current, this.staleLockMs)) return false;
       rmSync(this.lockPath, { force: true });
+      replacedStale = true;
       return tryAcquireFile(this.lockPath, sourcePath, payload);
     } finally {
-      try {
-        if (lockInfo(readFileSync(this.reapLockPath, 'utf8'))?.owner === owner) {
-          rmSync(this.reapLockPath, { force: true });
+      if (replacedStale) {
+        for (let k = slot; k >= 0; k--) rmSync(this.reapPath(staleDigest, k), { force: true });
+      } else {
+        try {
+          if (lockInfo(readFileSync(reapFile, 'utf8'))?.owner === owner) {
+            rmSync(reapFile, { force: true });
+          }
+        } catch (error) {
+          if (error.code !== 'ENOENT') throw error;
         }
-      } catch (error) {
-        if (error.code !== 'ENOENT') throw error;
       }
     }
   }
@@ -129,16 +146,17 @@ export class SessionMentions {
           break;
         }
         try {
-          if (isStaleLock(this.lockPath, this.staleLockMs)) {
-            if (this.reclaimStaleLock(sourcePath, payload, owner)) {
+          const current = lockSnapshot(this.lockPath);
+          if (snapshotIsStale(current, this.staleLockMs)) {
+            if (this.reclaimStaleLock(current.digest, sourcePath, payload, owner)) {
               acquired = true;
               break;
             }
-            continue;
           }
         } catch (error) {
-          if (error.code === 'ENOENT') continue;
-          throw error;
+          if (error.code === 'ENOENT') {
+            if (Date.now() < deadline) continue;
+          } else throw error;
         }
         const remaining = deadline - Date.now();
         if (remaining <= 0) throw new Error('等待会话锁超时：' + this.lockPath);

@@ -5,7 +5,8 @@ import { connect } from 'node:net';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { startHttp, preferredPort } from '../../plugins/mtg-card-viewer/server/http_server.mjs';
@@ -311,7 +312,72 @@ test('双进程同时回收陈旧残锁不会互删新锁，两次写入全部�
   assert.equal(final.version, 2);
   assert.deepEqual(final.cards.map(c => c.en_name).sort(), ['Alpha', 'Beta']);
   assert.equal(existsSync(session.lockPath), false);
-  assert.equal(existsSync(session.reapLockPath), false);
+  assert.equal(readdirSync(session.dir).some(f => f.includes('.reap.')), false);
+});
+
+test('主锁与首代回收锁同时陈旧时，双进程走单调回收链且不丢写；存活回收者持锁时按期超时', { timeout: 15000 }, async t => {
+  const cache = mkdtempSync(join(tmpdir(), 'wb-reap-chain-race-'));
+  t.after(() => rmSync(cache, { recursive: true, force: true }));
+  const moduleUrl = new URL('../../plugins/mtg-card-viewer/server/session_mentions.mjs', import.meta.url);
+  const exitedA = spawnSync(process.execPath, ['-e', '']);
+  const exitedB = spawnSync(process.execPath, ['-e', '']);
+  assert.equal(exitedA.status, 0);
+  assert.equal(exitedB.status, 0);
+  const session = new SessionMentions(cache, 'aaaa', 'shared');
+  mkdirSync(session.dir, { recursive: true });
+  const deadLock = JSON.stringify({ pid: exitedA.pid, owner: 'dead-main' });
+  writeFileSync(session.lockPath, deadLock);
+  const { ino, size } = statSync(session.lockPath);
+  const digest = createHash('sha1').update(`${ino}:${size}:${deadLock}`).digest('hex').slice(0, 16);
+  const slot0 = session.reapPath(digest, 0);
+
+  // 1) 主锁陈旧但 slot 0 回收锁由存活进程持有：等待者必须在 lockTimeoutMs 内退出，不能无限忙等。
+  const liveReaper = JSON.stringify({ pid: process.pid, owner: 'live-reaper' });
+  writeFileSync(slot0, liveReaper);
+  const impatient = new SessionMentions(cache, 'aaaa', 'shared', { lockTimeoutMs: 40, staleLockMs: 20 });
+  const started = Date.now();
+  assert.throws(() => impatient.recordMentions(['Blocked'], 'tool'), /会话锁.*超时/);
+  assert.ok(Date.now() - started < 500);
+  assert.equal(readFileSync(slot0, 'utf8'), liveReaper);
+  assert.equal(readFileSync(session.lockPath, 'utf8'), deadLock);
+
+  // 2) 将 slot 0 改为已退出进程陈旧回收锁，两个子进程并发竞争 slot 1 接管并各自写入，两条均保留。
+  writeFileSync(slot0, JSON.stringify({ pid: exitedB.pid, owner: 'dead-reaper' }));
+  const script = `
+    import { SessionMentions } from ${JSON.stringify(moduleUrl.href)};
+    const [cache, cardName] = process.argv.slice(1);
+    const s = new SessionMentions(cache, 'aaaa', 'shared', { lockTimeoutMs: 5000, staleLockMs: 50 });
+    const read = s.readState.bind(s);
+    const pause = new Int32Array(new SharedArrayBuffer(4));
+    s.readState = () => {
+      const state = read();
+      Atomics.wait(pause, 0, 0, 25);
+      return state;
+    };
+    process.once('message', () => {
+      s.recordMentions([cardName], 'tool');
+      process.disconnect();
+    });
+    process.send('ready');
+  `;
+  const children = ['Alpha', 'Beta'].map(name => spawn(process.execPath,
+    ['--input-type=module', '-e', script, cache, name],
+    { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] }));
+  const exits = children.map(child => once(child, 'exit'));
+  try {
+    await Promise.all(children.map((child, i) => Promise.race([
+      once(child, 'message'), exits[i].then(() => { throw new Error('子进程提前退出'); }),
+    ])));
+    for (const child of children) child.send('start');
+    for (const result of await Promise.all(exits)) assert.deepEqual(result, [0, null]);
+  } finally {
+    for (const child of children) if (child.exitCode === null) child.kill();
+  }
+  const final = session.readState();
+  assert.equal(final.version, 2);
+  assert.deepEqual(final.cards.map(c => c.en_name).sort(), ['Alpha', 'Beta']);
+  assert.equal(existsSync(session.lockPath), false);
+  assert.equal(readdirSync(session.dir).some(f => f.includes('.reap.')), false);
 });
 
 test('D5 SSE 首帧回放会话中已有的三类焦点', { timeout: 5000 }, async t => {
