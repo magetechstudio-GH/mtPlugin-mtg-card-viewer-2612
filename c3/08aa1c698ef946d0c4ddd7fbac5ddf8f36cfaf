@@ -1,0 +1,29 @@
+plugins/mtg-card-viewer/server/http_server.mjs
+  s_c1ed45acfa7f4b::t_bd7b722dcd6bca 140,150-154
+tests/js/binders_viewer.test.mjs
+  s_c1ed45acfa7f4b::t_3fb2329119893a 545
+plugins/mtg-card-viewer/core/public/viewer_singleton.js
+  s_c1ed45acfa7f4b::t_bd7b722dcd6bca 53,68-70,106
+tests/js/http_server.test.mjs
+  s_c1ed45acfa7f4b::t_3fb2329119893a 665,670,683,685,687,696,702-721,725,728,756,758
+docs/ARCHITECTURE.md
+  s_c1ed45acfa7f4b::t_c3273a9e5e884e 30-31
+tests/js/viewer_singleton.test.mjs
+  s_c1ed45acfa7f4b::t_3fb2329119893a 56,61,64-69,71,74,81,85-86,88-91,112,138,146,150
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "c308aa1c698ef946d0c4ddd7fbac5ddf8f36cfaf",
+  "prompts": {},
+  "sessions": {
+    "s_c1ed45acfa7f4b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26dac-696e-7db2-ab14-d42263262e16",
+        "model": "gpt-6.2-sol"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}
