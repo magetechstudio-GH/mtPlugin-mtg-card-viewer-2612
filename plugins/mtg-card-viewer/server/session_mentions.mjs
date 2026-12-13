@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { closeSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const backoff = new Int32Array(new SharedArrayBuffer(4));
@@ -41,27 +41,14 @@ function isStaleLock(lockPath, staleLockMs) {
   return snapshotIsStale(lockSnapshot(lockPath), staleLockMs);
 }
 
-function tryAcquireFile(targetPath, sourcePath, payload) {
+function tryAcquireFile(targetPath, sourcePath) {
   try {
     linkSync(sourcePath, targetPath);
     return true;
   } catch (error) {
     if (error.code === 'EEXIST') return false;
-    if (!['EPERM', 'EXDEV', 'ENOTSUP'].includes(error.code)) throw error;
-  }
-  let fd;
-  try {
-    fd = openSync(targetPath, 'wx', 0o600);
-  } catch (error) {
-    if (error.code === 'EEXIST') return false;
     throw error;
   }
-  try {
-    writeFileSync(fd, payload);
-  } finally {
-    closeSync(fd);
-  }
-  return true;
 }
 
 export class SessionMentions {
@@ -83,14 +70,14 @@ export class SessionMentions {
     return `${this.lockPath}.reap.${digest}.${generation}`;
   }
 
-  reclaimStaleLock(staleDigest, sourcePath, payload, owner) {
+  reclaimStaleLock(staleDigest, sourcePath, owner) {
     // Monotonic per-instance reap chain: never unlink/rename an existing reap slot while D is live.
     // Slot k+1 can only be attempted after slot k's holder is confirmed dead (ESRCH) or corrupt-aged.
     let slot = -1;
     let reapFile = '';
     for (let k = 0; k < 64; k++) {
       const candidate = this.reapPath(staleDigest, k);
-      if (tryAcquireFile(candidate, sourcePath, payload)) {
+      if (tryAcquireFile(candidate, sourcePath)) {
         slot = k;
         reapFile = candidate;
         break;
@@ -115,7 +102,7 @@ export class SessionMentions {
       if (current.digest !== staleDigest || !snapshotIsStale(current, this.staleLockMs)) return false;
       rmSync(this.lockPath, { force: true });
       replacedStale = true;
-      return tryAcquireFile(this.lockPath, sourcePath, payload);
+      return tryAcquireFile(this.lockPath, sourcePath);
     } finally {
       if (replacedStale) {
         for (let k = slot; k >= 0; k--) rmSync(this.reapPath(staleDigest, k), { force: true });
@@ -141,14 +128,14 @@ export class SessionMentions {
     let acquired = false;
     try {
       for (;;) {
-        if (tryAcquireFile(this.lockPath, sourcePath, payload)) {
+        if (tryAcquireFile(this.lockPath, sourcePath)) {
           acquired = true;
           break;
         }
         try {
           const current = lockSnapshot(this.lockPath);
           if (snapshotIsStale(current, this.staleLockMs)) {
-            if (this.reclaimStaleLock(current.digest, sourcePath, payload, owner)) {
+            if (this.reclaimStaleLock(current.digest, sourcePath, owner)) {
               acquired = true;
               break;
             }
