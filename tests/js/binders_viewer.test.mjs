@@ -542,7 +542,7 @@ test('忙状态上报令牌失效后立即重连并登记草稿，释放令牌�
   assert.equal(streams().length,2);
   const next = streams().at(-1);
   assert.equal(next.opts.method,'GET');
-  assert.deepEqual(Object.fromEntries(next.url.searchParams),{kind:'binders',pageId:p.controller.pageId,busy:'1',project:'p'});
+  assert.deepEqual(Object.fromEntries(next.url.searchParams),{kind:'binders',pageId:p.controller.pageId,busy:'1',claim:'0',project:'p'});
   assert.deepEqual(p.requests.slice(before).map(r => r.url.pathname),['/api/viewer-page','/api/events']);
   assert.deepEqual(p.requests[before].body,{pageId:p.controller.pageId,kind:'binders',busy:true});
   assert.ok(p.storage.has(storageKey));

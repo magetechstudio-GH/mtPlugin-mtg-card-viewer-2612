@@ -50,7 +50,7 @@
     const pageId = attempt(() => window.crypto?.randomUUID()) || Date.now().toString(36) + '-' + Math.random().toString(36).slice(2);
     const topLevel = attempt(() => window.top === window) === true;
     const name = targetFor(kind);
-    let dormant = false, hidden = false, destroyed = false;
+    let dormant = false, hidden = false, destroyed = false, reclaimPending = false;
     function markReady(ready) {
       if (!topLevel) return;
       attempt(() => { window.name = ready ? name : ''; });
@@ -65,7 +65,9 @@
     function eventQuery({ initial }) {
       if (!topLevel) return { embedded: '1' };
       const binder = initial && initialCommand?.binderId;
-      return { kind, pageId, busy: canYield() ? '0' : '1', ...(validBinder(binder) && { binder }) };
+      const claim = initial || reclaimPending ? '1' : '0';
+      reclaimPending = false;
+      return { kind, pageId, busy: canYield() ? '0' : '1', claim, ...(validBinder(binder) && { binder }) };
     }
     function receive(event, data) {
       if (event === 'command') { focus(data); return true; }
@@ -101,6 +103,7 @@
     }
     function reclaim() {
       if (!topLevel || destroyed) return;
+      reclaimPending = true;
       hidden = dormant = false;
       markReady(true);
       onDormantChange?.(false);

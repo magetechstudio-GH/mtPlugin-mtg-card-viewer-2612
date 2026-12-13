@@ -137,6 +137,7 @@ export async function startHttp({ projectId, api, token = randomBytes(32).toStri
       const { searchParams } = url;
       const kind = searchParams.get('kind'), pageId = searchParams.get('pageId');
       const busy = searchParams.get('busy') ?? '0';
+      const claim = searchParams.get('claim') === '1';
       const participates = searchParams.get('embedded') !== '1' && kind !== null && pageId !== null;
       if (participates && (!viewerKinds.has(kind) || !validPageId(pageId) || (busy !== '0' && busy !== '1'))) {
         return json(400, { error: retryPage, error_code: 'INVALID_INPUT' });
@@ -146,6 +147,11 @@ export async function startHttp({ projectId, api, token = randomBytes(32).toStri
       if (participates) {
         const current = active.get(kind);
         if (current && current.pageId !== pageId) {
+          if (!claim) {
+            sendEvent(res, 'superseded', { reason: 'replaced' });
+            res.end();
+            return;
+          }
           if (current.busy) {
             sendEvent(res, 'superseded', { reason: 'peer_dirty' });
             res.end();

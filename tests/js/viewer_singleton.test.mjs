@@ -53,30 +53,42 @@ function panel(kind = 'card', { embedded = false, dirty = false, initialCommand 
 }
 const query = ({ url }) => Object.fromEntries(url.searchParams);
 
-test('接管同步休眠并停止读取，只有手动接管才重连', async () => {
+test('切回前台只尝试自动重连，被拒后休眠，手动接管只发一次接管请求', async () => {
   const page = panel();
   void page.connection.subscribe();
   await tick();
   const [initial] = page.requests;
+  assert.equal(query(initial).claim, '1');
   assert.equal(page.window.name, page.controller.windowTarget('card'));
   assert.ok(page.window.document[ready]);
+  page.visible(false);
+  assert.ok(initial.options.signal.aborted && !page.controller.isDormant());
+  page.visible(true);
+  await tick();
+  const resumed = page.requests[1];
+  assert.equal(query(resumed).claim, '0');
   page.send('superseded', { reason: 'replaced' });
-  page.streams[0].close();
+  page.streams[1].close();
   await tick();
   assert.deepEqual(page.trace, ['suspend', 'replaced', 'close']);
-  assert.ok(page.controller.isDormant() && page.offline.hidden && initial.options.signal.aborted);
+  assert.ok(page.controller.isDormant() && page.offline.hidden && resumed.options.signal.aborted);
   assert.equal(page.window.name, '');
   assert.ok(!page.window.document[ready]);
   assert.equal(page.window.__mtgViewerFocus({ action: 'focus_card', card: 'Sol Ring' }), false);
   page.visible(false);
   page.visible(true);
   page.listeners.get('pageshow')({ persisted: false });
-  assert.equal(page.requests.length, 1);
+  assert.equal(page.requests.length, 2);
   assert.equal(page.timers.size, 0);
   page.controller.reclaim();
   assert.deepEqual(page.trace.slice(-2), ['active', 'resume']);
-  assert.equal(page.requests.length, 2);
+  assert.equal(page.requests.length, 3);
+  assert.equal(query(page.requests[2]).claim, '1');
   assert.ok(page.window.document[ready] && !page.controller.isDormant());
+  page.visible(false);
+  page.visible(true);
+  assert.equal(page.requests.length, 4);
+  assert.equal(query(page.requests[3]).claim, '0');
   page.controller.destroy();
 });
 
@@ -97,7 +109,7 @@ test('离页用原令牌释放顶层连接，往返缓存恢复后休眠，嵌�
     const page = panel('binders', { embedded, dirty: true });
     const { controller, listeners, requests, trace, window } = page;
     const state = structuredClone(controller.eventQuery({ initial: true }));
-    assert.deepEqual(state, embedded ? { embedded: '1' } : { kind: 'binders', pageId: controller.id, busy: '1' });
+    assert.deepEqual(state, embedded ? { embedded: '1' } : { kind: 'binders', pageId: controller.id, busy: '1', claim: '1' });
     listeners.get('pageshow')({ persisted: false });
     assert.deepEqual(trace, []);
     listeners.get('pagehide')();
@@ -123,7 +135,7 @@ test('首次连接带牌册焦点，断线和手动接管续用实时忙碌值',
   const page = panel('binders', { initialCommand: binderCommand });
   void page.connection.subscribe();
   await tick();
-  assert.deepEqual(query(page.requests[0]), { kind: 'binders', pageId: 'binders-page', busy: '0', binder: 'bd_12', project: 'p' });
+  assert.deepEqual(query(page.requests[0]), { kind: 'binders', pageId: 'binders-page', busy: '0', claim: '1', binder: 'bd_12', project: 'p' });
   page.streams[0].close();
   await tick();
   page.dirty = true;
@@ -131,11 +143,11 @@ test('首次连接带牌册焦点，断线和手动接管续用实时忙碌值',
   page.timers.delete(retry);
   retry();
   await tick();
-  assert.deepEqual(query(page.requests.at(-1)), { kind: 'binders', pageId: 'binders-page', busy: '1', project: 'p' });
+  assert.deepEqual(query(page.requests.at(-1)), { kind: 'binders', pageId: 'binders-page', busy: '1', claim: '0', project: 'p' });
   page.controller.receive('superseded', { reason: 'peer_dirty' });
   page.dirty = false;
   page.controller.reclaim();
-  assert.deepEqual(query(page.requests.at(-1)), { kind: 'binders', pageId: 'binders-page', busy: '0', project: 'p' });
+  assert.deepEqual(query(page.requests.at(-1)), { kind: 'binders', pageId: 'binders-page', busy: '0', claim: '1', project: 'p' });
   page.controller.destroy();
 });
 

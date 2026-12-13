@@ -662,12 +662,12 @@ test('同类连接接管旧连接，迟到的关闭保留新记录，各类与�
   const oldClosed = new Promise(resolve => {
     server.prependOnceListener('request', (_, res) => res.once('close', resolve));
   });
-  const old = await events({ kind: 'card', pageId: 'old' });
+  const old = await events({ kind: 'card', pageId: 'old', claim: '1' });
   const decks = await events({ kind: 'decks', pageId: 'decks' });
   const binders = await events({ kind: 'binders', pageId: 'binders', busy: '1' });
   const legacy = await events({ pageId: 'legacy' });
   const embedded = await events({ kind: 'card', pageId: 'frame', busy: '1', embedded: '1' });
-  const current = await events({ kind: 'card', pageId: 'new' });
+  const current = await events({ kind: 'card', pageId: 'new', claim: '1' });
   const snapshot = eventFrame('snapshot', emptySnapshot);
   assert.equal(await old.text(), snapshot + eventFrame('superseded', { reason: 'replaced' }));
   await oldClosed;
@@ -680,10 +680,11 @@ test('同类连接接管旧连接，迟到的关闭保留新记录，各类与�
   for (const stream of [decks, binders, legacy, embedded, current]) assert.equal(await stream.text(), snapshot);
 });
 
-test('忙碌页用同一 pageId 重连，两条连接均不接收接管事件，旧连接关闭后保留新记录', { timeout: 5000 }, async t => {
+test('自动连接可在没有活跃记录时登记，同一忙碌页重连时不发接管事件', { timeout: 5000 }, async t => {
   const { server, events, status } = await pageArbitration(t, '5a04');
-  const page = { kind: 'binders', pageId: 'owner', busy: '1' };
+  const page = { kind: 'binders', pageId: 'owner', busy: '1', claim: '0' };
   const old = await events(page);
+  assert.deepEqual(await (await status({ kind: page.kind, pageId: page.pageId })).json(), { active: true });
   const [oldRes] = server.streams;
   const oldClosed = new Promise(resolve => oldRes.once('close', resolve));
   const current = await events(page, { 'Sec-Fetch-Site': 'same-origin' });
@@ -692,19 +693,39 @@ test('忙碌页用同一 pageId 重连，两条连接均不接收接管事件，
   const snapshot = eventFrame('snapshot', emptySnapshot);
   assert.equal(await old.text(), snapshot);
   await oldClosed;
-  const contender = await events({ kind: 'binders', pageId: 'contender' });
+  const contender = await events({ kind: 'binders', pageId: 'contender', claim: '1' });
   assert.equal(await contender.text(), eventFrame('superseded', { reason: 'peer_dirty' }));
   assert.deepEqual(await (await status({ kind: page.kind, pageId: page.pageId, release: true })).json(), { active: false });
+  assert.equal(await current.text(), snapshot);
+});
+
+test('旧页自动重连只收到 replaced 并结束，当前活跃页不接收通知或牌册焦点', { timeout: 5000 }, async t => {
+  const { server, subscribers, events, status } = await pageArbitration(t, '5a05');
+  const oldPage = { kind: 'binders', pageId: 'old' };
+  const newPage = { kind: 'binders', pageId: 'new' };
+  const old = await events({ ...oldPage, claim: '1' });
+  const current = await events({ ...newPage, claim: '1' });
+  const snapshot = eventFrame('snapshot', emptySnapshot);
+  const replaced = eventFrame('superseded', { reason: 'replaced' });
+  assert.equal(await old.text(), snapshot + replaced);
+  assert.equal(await (await events({ ...oldPage, claim: '0' })).text(), replaced);
+
+  assert.deepEqual(await (await status({ ...newPage, busy: true })).json(), { active: true });
+  assert.equal(await (await events({ ...oldPage, claim: '0', binder: 'pool' })).text(), replaced);
+  assert.equal(await (await events({ ...oldPage, binder: 'pool' })).text(), replaced);
+  assert.equal(server.streams.size, 1);
+  assert.equal(subscribers.size, 1);
+  assert.deepEqual(await (await status({ ...newPage, release: true })).json(), { active: false });
   assert.equal(await current.text(), snapshot);
 });
 
 test('忙碌页保留连接，新页仅收到 peer_dirty，合法牌册焦点转交原页', { timeout: 5000 }, async t => {
   const { subscribers, events, status } = await pageArbitration(t, '5a02');
   const owner = { kind: 'binders', pageId: 'owner' };
-  const active = await events({ ...owner, busy: '1' });
+  const active = await events({ ...owner, busy: '1', claim: '1' });
   const peerDirty = eventFrame('superseded', { reason: 'peer_dirty' });
   for (const binder of ['pool', 'bd_1a', 'bd_BAD']) {
-    const contender = await events({ kind: 'binders', pageId: binder, binder });
+    const contender = await events({ kind: 'binders', pageId: binder, binder, claim: '1' });
     assert.equal(await contender.text(), peerDirty);
     assert.equal(subscribers.size, 1);
   }
@@ -732,9 +753,9 @@ test('页面状态接口核验请求、更新忙碌状态并释放对应连接',
   assert.equal((await events({ ...page, pageId: 'x'.repeat(129) })).status, 400);
   assert.equal((await events({ ...page, project: 'other' })).status, 409);
   assert.deepEqual(await (await status({ ...page, busy: true })).json(), { active: true });
-  assert.equal(await (await events({ ...page, pageId: 'next' })).text(), eventFrame('superseded', { reason: 'peer_dirty' }));
+  assert.equal(await (await events({ ...page, pageId: 'next', claim: '1' })).text(), eventFrame('superseded', { reason: 'peer_dirty' }));
   assert.deepEqual(await (await status({ ...page, busy: false })).json(), { active: true });
-  const next = await events({ ...page, pageId: 'next' });
+  const next = await events({ ...page, pageId: 'next', claim: '1' });
   const snapshot = eventFrame('snapshot', emptySnapshot);
   assert.equal(await stream.text(), snapshot + eventFrame('superseded', { reason: 'replaced' }));
   assert.deepEqual(await (await status({ ...page, release: true })).json(), { active: false });
