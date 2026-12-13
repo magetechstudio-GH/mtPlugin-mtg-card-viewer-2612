@@ -1,0 +1,64 @@
+docs/ARCHITECTURE.md
+  h_51b6c5233d39ff 9,30-34,38,64,86,124,154-155,165-166,209-210,219
+plugins/mtg-card-viewer/core/public/app.js
+  h_51b6c5233d39ff 17,27,39-45,67-70,108,203,206,219-220,231,233,241,317,323-324,348,356,360
+plugins/mtg-card-viewer/core/public/binders.html
+  h_51b6c5233d39ff 12
+plugins/mtg-card-viewer/core/public/binders.js
+  h_51b6c5233d39ff 17-18,41-46,132-137,186,211-213,223-225,227,229-230,246,259,332,334-335,341-342,1298,1327,1333-1335
+plugins/mtg-card-viewer/core/public/card_detail.js
+  h_51b6c5233d39ff 1-396
+plugins/mtg-card-viewer/core/public/decks.html
+  h_51b6c5233d39ff 15
+plugins/mtg-card-viewer/core/public/decks.js
+  h_51b6c5233d39ff 43,67-72,305,672,696-698,708-710,712,714-715,731,751,822,880,883
+plugins/mtg-card-viewer/core/public/index.html
+  h_51b6c5233d39ff 84
+plugins/mtg-card-viewer/core/public/viewer_connection.js
+  h_51b6c5233d39ff 4-6,10,36,41,98-99,121-123,131,141-144,160-169,171,175
+plugins/mtg-card-viewer/core/public/viewer_singleton.js
+  h_51b6c5233d39ff 6-8,27-31,33-34,46-47,49-63,65-70,72-74,76-78,80,82,84,86-87,89-94,96-102,106-108,114-125,127,132,134-140,144,148-149,155
+plugins/mtg-card-viewer/engine/card_vault/cli.py
+  h_51b6c5233d39ff 17,296,365,410,425,473-490,504,513-515,517,530-534,543-557,565,576,578-579
+plugins/mtg-card-viewer/engine/card_vault/config.py
+  h_51b6c5233d39ff 71-79,146-147,153
+plugins/mtg-card-viewer/engine/card_vault/db.py
+  h_51b6c5233d39ff 14,333,709-715,720,724
+plugins/mtg-card-viewer/engine/card_vault/deck_input.py
+  h_51b6c5233d39ff 261,283,295-301,303,310-315,318,326-327
+plugins/mtg-card-viewer/engine/card_vault/migrate.py
+  h_51b6c5233d39ff 15,144,329,407-408
+plugins/mtg-card-viewer/engine/card_vault/projections.py
+  h_51b6c5233d39ff 19,474-475,482-492
+plugins/mtg-card-viewer/server/http_server.mjs
+  h_51b6c5233d39ff 11,15-21,50-51,106-107,122-135,177,182-185,189-205,207-214,217-236,243-244,246-247,250-256
+scripts/validate.mjs
+  h_51b6c5233d39ff 49
+tests/engine/test_project_mode.py
+  h_51b6c5233d39ff 816-818,1434-1465,2425-2469,2808-2827
+tests/js/binders_viewer.test.mjs
+  h_51b6c5233d39ff 46,60,65-66,69-70,97,108,113,116-122,129,394-437,477,486,513,537,539-542,551,553-554,557-572,577-601,1152
+tests/js/card_detail.test.mjs
+  h_51b6c5233d39ff 1-263
+tests/js/decks_viewer.test.mjs
+  h_51b6c5233d39ff 92,98,152,155-157,235,239-240,243-249,484-489,509-510,587,590,603,639-640,647,650-656,661-662,665-666,679,681,687-688,696
+tests/js/http_server.test.mjs
+  h_51b6c5233d39ff 633-643,884-1013
+tests/js/mana_symbols.test.mjs
+  h_51b6c5233d39ff 22
+tests/js/viewer.test.mjs
+  h_51b6c5233d39ff 90,136,140-142,150,1050-1052,1063,1068-1109,1157,1161-1166,1172-1173,1190-1192,1194-1195
+tests/js/viewer_singleton.test.mjs
+  h_51b6c5233d39ff 6-52,54-103,107-130,134-176,178-180,182-183,185-186,188-194,196,199-205,208-218,220,222-241
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "303446aa9d43f641c4c2fd67a4401b361a906891",
+  "prompts": {},
+  "humans": {
+    "h_51b6c5233d39ff": {
+      "author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}
