@@ -46,7 +46,7 @@ const REQUIRED_PLUGIN_FILES = [
   'skills/mtg-card-viewer/SKILL.md', 'skills/mtg-project-vault/SKILL.md',
   ...['api_handlers', 'binder_payload', 'tactics_guide', 'cache_store', 'card_matcher', 'scryfall_client', 'translator', 'vault_client', 'version'].map(n => `core/${n}.mjs`),
   'core/stopwords.json',
-  ...['app.js', 'viewer_connection.js', 'viewer_singleton.js', 'index.html', 'styles.css', 'decks.html', 'decks.css', 'decks.js', 'binders.html', 'binders.css', 'binders.js'].map(n => `core/public/${n}`),
+  ...['app.js', 'mana_symbols.js', 'viewer_connection.js', 'viewer_singleton.js', 'index.html', 'styles.css', 'decks.html', 'decks.css', 'decks.js', 'binders.html', 'binders.css', 'binders.js'].map(n => `core/public/${n}`),
   ...['http_server', 'mcp_server', 'mcp_transport', 'session_mentions'].map(n => `server/${n}.mjs`),
   ...['mtg_cards.py', 'sync_spellbook_tactics.py', 'spellbook_api.py', 'tactics_lists.py'].map(n => `engine/${n}`),
   ...['__init__', 'binders', 'catalog', 'cli', 'colors', 'config', 'db', 'deck_input', 'formats', 'invariants', 'operations', 'printings', 'migrate', 'doctor', 'projections', 'queries'].map(n => `engine/card_vault/${n}.py`),

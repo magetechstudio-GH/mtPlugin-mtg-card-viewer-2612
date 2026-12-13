@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, utimesSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CacheStore, DAY, imageKey, printingKey } from '../../plugins/mtg-card-viewer/core/cache_store.mjs';
+import { CacheStore, DAY, imageKey, printingKey, symbolKey } from '../../plugins/mtg-card-viewer/core/cache_store.mjs';
 import { USER_AGENT } from '../../plugins/mtg-card-viewer/core/version.mjs';
-import { MAX_IMAGE_BYTES, detectImageMime, ScryfallClient } from '../../plugins/mtg-card-viewer/core/scryfall_client.mjs';
+import { MAX_IMAGE_BYTES, detectImageMime, ScryfallClient,
+  MAX_SYMBOL_BYTES, allowedSymbolUrl, normalizeSymbol, validateSvgBytes } from '../../plugins/mtg-card-viewer/core/scryfall_client.mjs';
 import { createApi } from '../../plugins/mtg-card-viewer/core/api_handlers.mjs';
 import { startHttp } from '../../plugins/mtg-card-viewer/server/http_server.mjs';
 
@@ -25,7 +26,7 @@ function setup(t, respond, limit, options = {}) {
     const url = new URL(input);
     calls.push({url, options, time:performance.now()});
     assert.equal(options.headers['User-Agent'],USER_AGENT);
-    if (['images.mtgch.com', 'cards.scryfall.io'].includes(url.hostname)) {
+    if (['images.mtgch.com', 'cards.scryfall.io', 'svgs.scryfall.io'].includes(url.hostname)) {
       assert.deepEqual(options.headers, { 'User-Agent': USER_AGENT });
       assert.equal(options.redirect, 'error');
     } else assert.equal(options.headers.Accept,'application/json');
@@ -2618,4 +2619,258 @@ test('带前导零的印刷编号在未找到时复用负缓存，到期后重�
   const countAfterFirst = calls.length;
   assert.equal(await client.getPrintingImage('fic', '09999', 'en', 0), null);
   assert.equal(calls.length, countAfterFirst);
+});
+
+const symbolUrl = code => 'https://svgs.scryfall.io/card-symbols/' + code + '.svg';
+const svgRoot = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">';
+const svgBytes = Buffer.from(svgRoot + "<g><path d='M0 0' fill='#fff'/></g></svg>");
+const symbolTable = (...codes) => ({ data: codes.map(symbol => ({ symbol, svg_uri: symbolUrl(symbol) })) });
+
+test('符号规范码与独立的 Scryfall SVG 来源白名单', () => {
+  for (const [raw, expected] of [[' { w/u/p } ', '{W/U/P}'], ['½','{½}'], ['∞','{∞}'], ['2/r','{2/R}']]) {
+    assert.equal(normalizeSymbol(raw), expected);
+  }
+  for (const raw of [null, 2, '', '{}', '{{W}}', '{W', 'a b', 'a'.repeat(17), 'ß', 'a.b']) assert.equal(normalizeSymbol(raw), null);
+  const url = symbolUrl('A-1.b_2');
+  assert.equal(allowedSymbolUrl(url).href, url);
+  for (const raw of [null, {}, 'no', url + '?', url + '#', url + '?q=1', url + '#paint', url.replace('https:', 'http:'),
+    url.replace('svgs', 'cards'), url.replace('svgs', 'user@svgs'), url.replace('svgs', 'user:pass@svgs'),
+    url.replace('card-symbols', 'other'), symbolUrl('a/b'), url + '.png']) assert.equal(allowedSymbolUrl(raw), null);
+});
+
+test('SVG 仅接受限长 UTF-8 静态几何、完整属性和唯一平衡根', () => {
+  assert.equal(MAX_SYMBOL_BYTES, 128 * 1024);
+  assert.ok(validateSvgBytes(svgBytes));
+  assert.ok(validateSvgBytes(Buffer.from("\uFEFF <svg viewBox='0 0 1 1' xmlns='http://www.w3.org/2000/svg' /> ")));
+  assert.ok(validateSvgBytes(Buffer.from(svgRoot + '\n<defs><linearGradient><stop offset="0"/></linearGradient></defs></svg>')));
+  for (const bad of [null, 'svg', Buffer.alloc(0), Buffer.alloc(MAX_SYMBOL_BYTES + 1, 32),
+    Buffer.concat([svgBytes, Buffer.of(0)]), Buffer.concat([Buffer.of(0xff), svgBytes])]) assert.equal(validateSvgBytes(bad), false);
+  for (const bad of [' ', svgRoot, '<g/>', '<svg/>', svgRoot.replace('0 0 10 10',' ') + '</svg>',
+    svgRoot.replace('0 0 10 10', '\u00a0') + '</svg>',
+    svgRoot.replace(' viewBox', '\u00a0viewBox') + '</svg>', '\u00a0' + svgBytes, svgBytes + '\u00a0',
+    svgRoot.replace('http:', 'https:') + '</svg>', svgBytes + '' + svgBytes, '<!DOCTYPE svg>' + svgBytes,
+    '<?xml version="1.0"?>' + svgBytes, svgBytes + '>', '<' + svgBytes, svgBytes + 'tail',
+    ...['text', '<', '>', '<g>', '<path></g>', '<g></g/>', '<g><path></g></path>', '<script/>', '<use/>',
+      '<path onclick="x"/>', '<path href="https://x"/>', '<path d=M/>', '<path d="M"d="X"/>', '<path d="M" d="X"/>',
+      '<path d="M" !/>', ...['&bad;', '&#117;rl(#paint)', 'url(https://x)', 'URL(#paint)', 'url\u00a0(#paint)', 'JavaScript:x',
+        'vbscript:x', 'DATA:x', '<', '>', '\t', '\x7f'].map(value => '<path fill="' + value + '"/>')]
+      .map(inner => svgRoot + inner + '</svg>')]) assert.equal(validateSvgBytes(Buffer.from(bad)), false, bad);
+});
+
+test('符号缓存独立于卡图淘汰，磁盘命中离线可用，损坏时重拉，刷新强制更新词典和图', async t => {
+  const { store, client, calls, dir } = setup(t, url => url.pathname === '/symbology'
+    ? symbolTable('W') : new Response(svgBytes), 1);
+  const key = symbolKey('{W}');
+  assert.equal(store.readSymbol(key), null);
+  assert.equal(store.readSymbology(), null);
+  assert.throws(() => store.readSymbol('../x'), /无效的符号缓存键/);
+  assert.throws(() => store.writeSymbol('../x', svgBytes), /无效的符号缓存键/);
+  assert.equal(await client.getSymbolSvg('{{W}}'), null);
+  assert.deepEqual(await client.getSymbolSvg('w'), svgBytes);
+  assert.deepEqual(store.readSymbology().symbols, { '{W}': symbolUrl('W') });
+  assert.ok(store.readSymbology().savedAt > 0);
+  store.writeImage(imageKey('large'), jpeg);
+  assert.deepEqual(store.readSymbol(key), svgBytes);
+  const offline = new ScryfallClient(new CacheStore(dir), { fetchImpl: assert.fail });
+  assert.deepEqual(await offline.getSymbolSvg('{W}'), svgBytes);
+  store.writeSymbol(key, Buffer.from('<script/>'));
+  assert.deepEqual(await client.getSymbolSvg('W'), svgBytes);
+  assert.deepEqual(store.readSymbol(key), svgBytes);
+  client.symbolCooldownUntil.set(key, Infinity);
+  assert.deepEqual(await client.getSymbolSvg('W', { refresh: true }), svgBytes);
+  assert.equal(client.symbolCooldownUntil.has(key), false);
+  assert.deepEqual(calls.map(c => c.url.pathname), ['/symbology', '/card-symbols/W.svg', '/card-symbols/W.svg',
+    '/symbology', '/card-symbols/W.svg']);
+});
+
+test('词典复验、过期回退、失败冷却、强制重试与空表超时传播', async t => {
+  let result;
+  const { client, calls } = setup(t, () => {
+    if (!result) throw new DOMException('timeout', 'TimeoutError');
+    return result;
+  });
+  await assert.rejects(client.getSymbolSvg('W'), { name: 'TimeoutError' });
+  assert.deepEqual(await client.ensureSymbology(), {});
+  assert.equal(calls.length, 1);
+  client.symbology = { savedAt: Date.now() - 31 * DAY, symbols: {
+    '{W}': symbolUrl('W'), '{U}': 'https://example.org/x.svg', 'r': symbolUrl('R'),
+  } };
+  assert.deepEqual(await client.ensureSymbology({ force: true }), { '{W}': symbolUrl('W') });
+  assert.deepEqual(await client.ensureSymbology(), { '{W}': symbolUrl('W') });
+  assert.equal(calls.length, 2);
+  result = { data: [{ symbol: 'u', svg_uri: symbolUrl('U') }, { symbol: 'B', svg_uri: symbolUrl('B') + '?' }, null] };
+  assert.deepEqual(await client.ensureSymbology({ force: true }), { '{U}': symbolUrl('U') });
+  assert.equal(client.symbologyRetryAt, 0);
+  assert.deepEqual(await client.ensureSymbology(), { '{U}': symbolUrl('U') });
+  assert.equal(calls.length, 3);
+});
+
+test('空词典遇 429 仅按 Retry-After 冷却，到期后普通请求重新获取词典和符号', async t => {
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const { client, calls } = setup(t, url => {
+    if (url.pathname === '/symbology') {
+      if (calls.length === 1) return new Response(null, { status: 429, headers: { 'Retry-After': '5' } });
+      return symbolTable('W');
+    }
+    return new Response(svgBytes);
+  });
+  assert.equal(await client.getSymbolSvg('{W}'), null);
+  assert.deepEqual(calls.map(c => c.url.pathname), ['/symbology']);
+  now += 4999;
+  assert.equal(await client.getSymbolSvg('{W}'), null);
+  assert.equal(calls.length, 1);
+  assert.equal(client.symbologyRetryAt, 0);
+  assert.equal(client.symbolCooldownUntil.has(symbolKey('{W}')), false);
+  now += 2;
+  assert.deepEqual(await client.getSymbolSvg('{W}'), svgBytes);
+  assert.deepEqual(calls.map(c => c.url.pathname), ['/symbology', '/symbology', '/card-symbols/W.svg']);
+});
+
+test('词典在 API 队列中超时，释放队列后不再发包或写缓存', async t => {
+  const deadlines = [];
+  t.mock.method(AbortSignal, 'timeout', ms => {
+    const ac = new AbortController();
+    deadlines.push({ ac, ms });
+    return ac.signal;
+  });
+  const gate = deferred();
+  const { client, store, calls } = setup(t, () => symbolTable('W'));
+  client.turn = gate.promise;
+  const job = client.getSymbolSvg('{W}');
+  await nextTurn();
+  assert.deepEqual(deadlines.map(d => d.ms), [12000, 12000]);
+  // Release the queue between the two timer callbacks, as soon as the first timeout is reported.
+  deadlines[0].ac.abort(new DOMException('timeout', 'TimeoutError'));
+  await assert.rejects(job, { name: 'TimeoutError' });
+  gate.resolve();
+  await client.turn;
+  await nextTurn();
+  assert.equal(calls.length, 0);
+  assert.equal(client.symbologyJob, null);
+  assert.ok(client.symbologyRetryAt > Date.now());
+  assert.equal(store.readSymbology(), null);
+  assert.equal(store.readSymbol(symbolKey('{W}')), null);
+  assert.equal(client.symbolCooldownUntil.size, 0);
+});
+
+test('过期词典更新超时，旧码可下载，缺码返回 504 且不进入符号冷却', async t => {
+  const timeout = new DOMException('timeout', 'TimeoutError');
+  const { client, store, calls } = setup(t, url => {
+    if (url.pathname === '/symbology') throw timeout;
+    return new Response(svgBytes);
+  });
+  client.symbology = { savedAt: Date.now() - 31 * DAY, symbols: { '{U}': symbolUrl('U') } };
+  await assert.rejects(client.getSymbolSvg('{W}'), error => error === timeout);
+  assert.equal(client.symbolCooldownUntil.has(symbolKey('{W}')), false);
+  assert.deepEqual(await client.getSymbolSvg('{U}'), svgBytes);
+  const http = await startHttp({ projectId: 'ca4d', api: createApi({ store, scryfall: client }), token: 'fixture' });
+  t.after(() => http.server.close());
+  const response = await fetch(http.baseUrl + '/api/symbol?code=W', { headers: { 'X-Viewer-Token': 'fixture' } });
+  assert.equal(response.status, 504);
+  assert.equal((await response.json()).error_code, 'SYMBOL_TIMEOUT');
+  assert.equal(client.symbolCooldownUntil.has(symbolKey('{W}')), false);
+  assert.deepEqual(calls.map(c => c.url.pathname), ['/symbology', '/card-symbols/U.svg']);
+});
+
+test('并发符号与词典单飞，单方取消不中断共享下载', async t => {
+  const response = deferred();
+  const { client, calls } = setup(t, url => url.pathname === '/symbology' ? response.promise : new Response(svgBytes));
+  const ac = new AbortController();
+  const first = client.getSymbolSvg('W', { signal: ac.signal });
+  const other = client.getSymbolSvg('{w}');
+  const third = client.getSymbolSvg('U');
+  ac.abort();
+  await assert.rejects(first, { name: 'AbortError' });
+  await assert.rejects(client.getSymbolSvg('W', { signal: ac.signal }), { name: 'AbortError' });
+  response.resolve(symbolTable('W', 'U'));
+  assert.deepEqual(await Promise.all([other, third]), [svgBytes, svgBytes]);
+  assert.equal(calls.length, 3);
+  assert.equal(client.pendingSymbols.size, 0);
+  assert.equal(client.symbologyJob, null);
+});
+
+test('共享 12 秒预算涵盖排队和读体，超时不进入失败冷却', async t => {
+  const deadlines = [];
+  t.mock.method(AbortSignal, 'timeout', ms => {
+    const ac = new AbortController();
+    deadlines.push({ ac, ms });
+    return ac.signal;
+  });
+  const started = deferred();
+  const { client } = setup(t, (_, { signal }) => new Response(new ReadableStream({
+    start(controller) {
+      signal.addEventListener('abort', () => controller.error(new DOMException('abort', 'AbortError')));
+      started.resolve();
+    },
+  })), undefined, { scryfallMaxImages: 1 });
+  client.symbology = { savedAt: Date.now(), symbols: { '{W}': symbolUrl('W'), '{U}': symbolUrl('U') } };
+  const first = client.getSymbolSvg('W'), second = client.getSymbolSvg('U');
+  await started.promise;
+  await nextTurn();
+  assert.equal(client.scryfallSymbols.waiters.length, 1);
+  assert.deepEqual(deadlines.map(d => d.ms), [12000, 12000]);
+  for (const { ac } of deadlines.reverse()) ac.abort(new DOMException('timeout', 'TimeoutError'));
+  await Promise.all([first, second].map(p => assert.rejects(p, { name: 'TimeoutError' })));
+  assert.equal(client.symbolCooldownUntil.size, 0);
+  assert.equal(client.pendingSymbols.size, 0);
+  assert.equal(client.scryfallSymbols.active, 0);
+});
+
+test('8 项争用 6 槽，429 先冷却再取消响应，排队项零下载且冷却结束恢复', async t => {
+  const codes = [...'WUBRGCTX'];
+  const cancel = deferred(), gate = deferred(), rate = deferred();
+  const { client, calls } = setup(t, async url => {
+    if (url.hostname === 'cards.scryfall.io') return new Response(jpeg);
+    if (url.pathname === '/symbology') return symbolTable(...codes);
+    if (url.href === symbolUrl('W')) {
+      await rate.promise;
+      return new Response(new ReadableStream({ cancel: () => cancel.promise }), { status: 429, headers: { 'Retry-After': '10' } });
+    }
+    await gate.promise;
+    return new Response(svgBytes);
+  });
+  const jobs = codes.map(code => client.getSymbolSvg(code));
+  await nextTurn();
+  assert.equal(client.scryfallSymbols.waiters.length, 2);
+  rate.resolve();
+  await nextTurn();
+  assert.ok(client.scryfallCooldownUntil > Date.now() + 5000);
+  assert.equal(client.scryfallSymbols.active, 6);
+  const card = client.downloadImage(new URL(uris('image').normal));
+  assert.equal(client.scryfallImages.active, 1);
+  assert.deepEqual(await card, jpeg);
+  gate.resolve();
+  assert.deepEqual(await Promise.all(jobs.slice(6)), [null, null]);
+  cancel.resolve();
+  await Promise.all(jobs);
+  assert.equal(await client.getSymbolSvg('X'), null);
+  assert.equal(calls.length, 8);
+  client.scryfallCooldownUntil = Date.now() - 1;
+  assert.deepEqual(await client.getSymbolSvg('X'), svgBytes);
+  assert.equal(calls.length, 9);
+});
+
+test('符号流声明或实读超限立即取消，坏图和网络失败冷却，刷新可恢复', async t => {
+  let cancelled = 0;
+  const { client, calls, store } = setup(t, url => {
+    if (url.pathname === '/symbology') return symbolTable('W', 'U', 'B', 'R', 'G');
+    if (url.href === symbolUrl('B')) return new Response('<svg/>');
+    if (url.href === symbolUrl('R')) throw Error('offline');
+    if (url.href === symbolUrl('G')) return new Response(null, { status: 503 });
+    if (cancelled >= 2) return new Response(svgBytes);
+    const stream = new ReadableStream({
+      start(controller) { controller.enqueue(Buffer.alloc(MAX_SYMBOL_BYTES)); controller.enqueue(Buffer.of(1)); },
+      cancel() { cancelled++; },
+    });
+    return new Response(stream, { headers: url.href === symbolUrl('W') ? { 'Content-Length': MAX_SYMBOL_BYTES + 1 } : {} });
+  });
+  for (const code of 'WUBRGX') {
+    assert.equal(await client.getSymbolSvg(code), null);
+    assert.equal(await client.getSymbolSvg(code), null);
+    assert.equal(store.readSymbol(symbolKey('{' + code + '}')), null);
+  }
+  assert.equal(cancelled, 2);
+  assert.equal(calls.length, 6);
+  assert.deepEqual(await client.getSymbolSvg('W', { refresh: true }), svgBytes);
 });

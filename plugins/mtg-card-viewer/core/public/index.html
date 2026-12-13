@@ -44,7 +44,7 @@
     <p id="status" role="status"></p>
     <article id="detail" hidden>
       <section class="hero">
-        <button id="zoom" aria-label="放大卡图"><img id="art" alt=""></button>
+        <button id="zoom" aria-label="放大卡图"><img id="art" class="card-art" alt=""></button>
         <div class="hero-meta">
           <div>
             <h1 id="title"></h1>
@@ -77,9 +77,10 @@
       </section>
     </article>
   </main>
-  <dialog id="lightbox" aria-label="卡图大图"><button id="close" aria-label="关闭大图">关闭</button><img id="large" alt="放大卡图"></dialog>
+  <dialog id="lightbox" aria-label="卡图大图"><button id="close" aria-label="关闭大图">关闭</button><img id="large" class="card-art" alt="放大卡图"></dialog>
   <script src="/viewer_connection.js"></script>
   <script src="/viewer_singleton.js"></script>
+  <script src="/mana_symbols.js"></script>
   <script src="/app.js"></script>
 </body>
 </html>

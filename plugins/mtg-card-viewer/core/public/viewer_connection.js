@@ -2,6 +2,7 @@
 
 // All three pages use the project in their link, including for reconnect probes.
 window.createViewerConnection = function ({ project, host, meta, inactive, stop, recover, onEvent, onStreamState }) {
+  const usesCustomTransport = Boolean(host.symbolFetch || host.imageFetch || host.fetch);
   const offlineNotice = document.getElementById('server-offline');
   let serverOffline = false, conflict = false;
   let streamController, reconnectTimer, streamConnected = false;
@@ -44,6 +45,23 @@ window.createViewerConnection = function ({ project, host, meta, inactive, stop,
     if (!signal?.aborted && response.status === 409 && path !== '/api/binders/apply') showConflict();
     return response;
   }
+  async function requestSymbol(code, { signal, refresh = false, retry = 0 } = {}) {
+    if (conflict) return null;
+    const token = meta('viewer-token');
+    const transport = host.symbolFetch || host.imageFetch || host.fetch || fetch;
+    const url = '/api/symbol?' + new URLSearchParams({ code, ...(refresh && { refresh: '1' }),
+      ...(retry && { _r: String(retry) }), ...(project && { project }) });
+    const options = { signal, method: 'GET', headers: { ...(token && { 'X-Viewer-Token': token }) } };
+    let response;
+    try { response = await transport(url, options); }
+    catch { return null; }
+    if (!signal?.aborted && response?.status === 409) {
+      showConflict();
+      return null;
+    }
+    return response?.ok ? response : null;
+  }
+
   async function read(reader, signal) {
     let part;
     try { part = await reader.read(); }
@@ -136,7 +154,8 @@ window.createViewerConnection = function ({ project, host, meta, inactive, stop,
     else void subscribe();
   }
 
-  return { request, readJson, subscribe, stopStream, updateStreamVisibility, showConflict,
+  return { request, requestSymbol, readJson, subscribe, stopStream, updateStreamVisibility, showConflict,
     get streamConnected() { return streamConnected; },
+    get usesCustomTransport() { return usesCustomTransport; },
     get offline() { return serverOffline; }, get conflict() { return conflict; } };
 };

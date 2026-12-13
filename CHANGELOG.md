@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.6.2] - 2026-12-12
+
+- Render mana costs, color identities, rules text symbols, and rulings symbols as cached SVG icons across `/`, `/decks`, and `/binders` via an on-demand local `/api/symbol` proxy backed by `CacheStore` (`symbology.json` + SHA-1 `symbols/` cache, strict structural static-SVG allowlist validation, 12 s timeout mapping to `504 SYMBOL_TIMEOUT`, independent symbol concurrency pool with shared Scryfall `HTTP 429` cooldown, zero bundled official SVGs), isolate card artwork with `img.card-art`, preserve `{...}` tokens when copying rules text, and fall back gracefully to literal text on unknown symbols or load failures (#6).
+- Default framed views (`!loopback && !isTopLevel()`) to in-place `_self` navigation across `wirePeerLink`, `deckLink`, and `syncSingleLink` even when hosts do not inject `host.inPlaceNav`, while preserving loopback wide-screen links, top-level singleton tab coexistence, and missing-controller fallback (#26, #35).
+- Trim leading/trailing whitespace before Chinese stock lookup caching and reload cleared dictionaries once vault initialization recovers (#42).
+
 ## [1.6.1] - 2026-12-12
 
 - Load card names and deck summaries in one read. Reuse stock results and deck lists while the local vault is unchanged, and refresh them when the database, its journals or project configuration changes (#40).

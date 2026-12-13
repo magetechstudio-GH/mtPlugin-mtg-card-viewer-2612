@@ -351,7 +351,19 @@
       return;
     }
     link.href = loopback ? loopback[kind + 'Url'](binderId) : sameOrigin;
-    if (loopback || !controller?.isTopLevel()) {
+    if (loopback) {
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      return;
+    }
+    // A framed page cannot open a popup, so an unopted host still switches in place.
+    if (controller && !controller.isTopLevel()) {
+      link.target = '_self';
+      link.removeAttribute('rel');
+      link.onclick = null;
+      return;
+    }
+    if (!controller) {
       link.target = '_blank';
       link.rel = 'noopener noreferrer';
       return;

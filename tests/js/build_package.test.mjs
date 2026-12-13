@@ -31,7 +31,7 @@ test('仓库与门禁脚本自身通过全量脱敏校验，零依赖且无硬�
   assert.equal(Object.keys(pkg.dependencies || {}).length, 0);
   assert.equal(pkg.scripts?.test, undefined);
   const res = validateRepository(root);
-  assert.equal(res.version, '1.6.1');
+  assert.equal(res.version, '1.6.2');
   assert.equal(res.marketplace, marketName);
 });
 
@@ -42,7 +42,7 @@ test('构建确定性市场 zip、校验 Unix 权限、独立目录启动 MCP �
   const manifest = JSON.parse(readFileSync(join(distPlugin, '.codebuddy-plugin/plugin.json'), 'utf8'));
   assert.equal(manifest.$schema, 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json');
   assert.equal(manifest.name, basename(distPlugin));
-  assert.equal(manifest.version, '1.6.1');
+  assert.equal(manifest.version, '1.6.2');
   assert.equal(manifest.license, 'MIT');
   assert.equal(manifest.author?.name, 'MageTech Studio');
 
