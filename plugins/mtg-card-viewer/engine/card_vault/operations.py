@@ -906,7 +906,7 @@ def deck_import(conn, args):
             key = name.strip().casefold()
             if key in aliases:
                 target = aliases[key]
-            elif conn.execute("SELECT 1 FROM cards WHERE casefold(en_name)=?", (key,)).fetchone():
+            elif exact_cards(conn, name):
                 return name
             else:
                 norm = normalize_dfc_slash(name).casefold()

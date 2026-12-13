@@ -7,7 +7,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { startHttp, preferredPort } from '../../plugins/mtg-card-viewer/server/http_server.mjs';
 import { SessionMentions } from '../../plugins/mtg-card-viewer/server/session_mentions.mjs';
@@ -223,7 +223,7 @@ test('会话锁回收退出进程和过期残锁，活锁超时拒写且只释�
   t.after(() => rmSync(cache, { recursive: true, force: true }));
   const session = new SessionMentions(cache, 'aaaa', 'shared', { lockTimeoutMs: 30, staleLockMs: 1000 });
   mkdirSync(session.dir, { recursive: true });
-  const lock = session.path + '.lock';
+  const lock = session.lockPath;
   const exited = spawnSync(process.execPath, ['-e', '']);
   assert.equal(exited.status, 0);
   writeFileSync(lock, JSON.stringify({ pid: exited.pid, owner: 'gone' }));
@@ -376,6 +376,30 @@ test('主锁与首代回收锁同时陈旧时，双进程走单调回收链且�
   const final = session.readState();
   assert.equal(final.version, 2);
   assert.deepEqual(final.cards.map(c => c.en_name).sort(), ['Alpha', 'Beta']);
+  assert.equal(existsSync(session.lockPath), false);
+  assert.equal(readdirSync(session.dir).some(f => f.includes('.reap.')), false);
+});
+
+test('246 字节会话 ID 下的锁文件与回收链文件名不超限', t => {
+  const cache = mkdtempSync(join(tmpdir(), 'wb-long-session-id-'));
+  t.after(() => rmSync(cache, { recursive: true, force: true }));
+  const longId = 's'.repeat(246);
+  const session = new SessionMentions(cache, 'aaaa', longId, { lockTimeoutMs: 2000, staleLockMs: 50 });
+  assert.ok(basename(session.lockPath).length <= 128);
+  assert.ok(basename(session.reapPath('0123456789abcdef', 63)).length <= 128);
+  session.recordMentions(['Sol Ring'], 'tool', { focusCard: 'Sol Ring' });
+  assert.deepEqual(session.readState().cards.map(c => c.en_name), ['Sol Ring']);
+  const exitedA = spawnSync(process.execPath, ['-e', '']);
+  const exitedB = spawnSync(process.execPath, ['-e', '']);
+  assert.equal(exitedA.status, 0);
+  assert.equal(exitedB.status, 0);
+  const deadLock = JSON.stringify({ pid: exitedA.pid, owner: 'dead-main' });
+  writeFileSync(session.lockPath, deadLock);
+  const { ino, size } = statSync(session.lockPath);
+  const digest = createHash('sha1').update(`${ino}:${size}:${deadLock}`).digest('hex').slice(0, 16);
+  writeFileSync(session.reapPath(digest, 0), JSON.stringify({ pid: exitedB.pid, owner: 'dead-reaper' }));
+  session.setDeckFocus('01');
+  assert.equal(session.readState().deck_focus.deck_id, '01');
   assert.equal(existsSync(session.lockPath), false);
   assert.equal(readdirSync(session.dir).some(f => f.includes('.reap.')), false);
 });

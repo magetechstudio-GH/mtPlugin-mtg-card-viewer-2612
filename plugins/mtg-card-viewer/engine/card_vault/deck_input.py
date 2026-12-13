@@ -382,13 +382,12 @@ def apply_metadata(conn, records, names, *, preserve_existing_decks=False, mappe
         raw = n.strip().casefold()
         requested.add(raw)
         norm = normalize_dfc_slash(n).casefold()
-        if norm != raw and not conn.execute("SELECT 1 FROM cards WHERE casefold(en_name)=?", (raw,)).fetchone():
+        if norm != raw and not exact_cards(conn, n, normalize_slash=False):
             requested.add(norm)
     canonical_names = {(r.get("name") or r["en_name"]).casefold() for r in records}
 
     def blocked(fkey):
-        return fkey in aliases or fkey in canonical_names or conn.execute(
-            "SELECT 1 FROM cards WHERE casefold(en_name)=?", (fkey,)).fetchone() is not None
+        return fkey in aliases or fkey in canonical_names or bool(exact_cards(conn, fkey, normalize_slash=False))
 
     # Decide eligibility against the original catalog, before any rename or upsert.
     flavor_owners = defaultdict(set)

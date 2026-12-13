@@ -395,6 +395,34 @@ class ProjectTest(unittest.TestCase):
         result = self.call("deck", "import", "auto", self.file, "--owner", "--metadata-json", self.metadata)
         self.assertEqual(result["data"]["commander_color_identity"], {"A / B": "U"})
 
+    def test_zh_name_single_slash_beats_normalized_double_slash_alias(self):
+        self.call("init")
+        self.call("catalog", "upsert", "Translated", "--zh", "Front / Back",
+                  "--category", "生物", "--color-identity", "U")
+        self.call("catalog", "upsert", "Front", "--category", "生物", "--color-identity", "U")
+        # 1) Front 未进套牌时，仅凭中文名 Front / Back 导入不应误改名无关的 Front 目录行。
+        self.file.write_text("99 Forest\n1 Front / Back\n")
+        first = self.call("deck", "import", "01", self.file, "--owner", "--default-source", "new",
+                          "--metadata-json", self.metadata)
+        self.assertEqual(first["data"]["commander_color_identity"], {"Translated": "U"})
+        self.assertEqual(self.call("card", "lookup", "Front")["data"]["card"]["en_name"], "Front")
+        # 2) Front 进入活跃套牌后，仅按中文名导入仍匹配 Translated，不被 Front // Back 别名劫持到 Front。
+        self.file.write_text("99 Forest\n1 Front\n")
+        self.call("deck", "import", "02", self.file, "--owner")
+        self.assertEqual(self.call("card", "lookup", "Front / Back")["data"]["card"]["en_name"], "Translated")
+        self.file.write_text("99 Forest\n1 Front / Back\n")
+        result = self.call("deck", "import", "03", self.file, "--owner", "--default-source", "unowned",
+                           "--metadata-json", self.metadata)
+        self.assertEqual(result["data"]["commander_color_identity"], {"Translated": "U"})
+        # 3) 同表同时含 Front / Back（匹配 Translated 中文名）与 Front // Back（匹配 Front 保护别名）。
+        self.file.write_text("Commander:\n1 Front / Back\nDeck:\n98 Forest\n1 Front // Back\n")
+        both = self.call("deck", "import", "04", self.file, "--owner", "--default-source", "unowned",
+                         "--metadata-json", self.metadata)
+        self.assertEqual(both["data"]["commander_color_identity"], {"Translated": "U"})
+        deck_names = {c["en_name"] for c in self.call("deck", "show", "04")["data"]["cards"]}
+        self.assertEqual(deck_names, {"Translated", "Front", "Forest"})
+        self.audit()
+
     def test_printing_mismatch_only_skips_the_exact_double_slash_card(self):
         self.call("init")
         for name in ("A / B", "A // B"):

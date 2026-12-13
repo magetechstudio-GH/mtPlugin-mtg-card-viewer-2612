@@ -9,7 +9,7 @@ from .db import one, rows
 from .formats import normalize_dfc_slash, txt_entries
 
 
-def exact_cards(conn, value):
+def exact_cards(conn, value, *, normalize_slash=True):
     # A full English name wins even when a translation or front face has the same name.
     key = value.strip().casefold()
     front = "substr(en_name, 1, instr(en_name, ' // ')-1)"
@@ -19,10 +19,11 @@ def exact_cards(conn, value):
         yield "zh_name", key
         yield "rtrim(zh_name, '*')", key.rstrip("*")
         yield front, key
-        norm = normalize_dfc_slash(value).casefold()
-        if norm != key:
-            yield "en_name", norm
-            yield front, norm
+        if normalize_slash:
+            norm = normalize_dfc_slash(value).casefold()
+            if norm != key:
+                yield "en_name", norm
+                yield front, norm
 
     for expression, expected in criteria():
         if not expected:
