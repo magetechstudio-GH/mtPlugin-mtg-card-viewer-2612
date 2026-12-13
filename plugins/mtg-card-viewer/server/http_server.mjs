@@ -7,6 +7,7 @@ import { binderBodyLimit, tokenMatches } from '../core/binder_payload.mjs';
 const pages = new Map([['/', '/index.html'], ['/decks', '/decks.html'], ['/binders', '/binders.html']]);
 const csp = "default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'none'";
 const assets = new Map([['/styles.css', 'text/css'], ['/app.js', 'application/javascript'],
+  ['/mana_symbols.js', 'application/javascript'],
   ['/viewer_connection.js', 'application/javascript'], ['/viewer_singleton.js', 'application/javascript'], ['/binders.css', 'text/css'], ['/binders.js', 'application/javascript'], ['/decks.css', 'text/css'], ['/decks.js', 'application/javascript']]);
 const asset = path => new URL('../core/public' + path, import.meta.url);
 const conflict = '该链接属于另一项目，请在当前对话重新打开';
@@ -139,34 +140,38 @@ export async function startHttp({ projectId, api, token = randomBytes(32).toStri
     const query = Object.fromEntries(url.searchParams);
     let readiness;
     if (query.refresh === '1') {
-      const reference = path === '/api/rulings' ? query.id : query.name;
-      if (!reference?.trim()) return json(400, { error: '缺少牌名或 ID' });
-      if (api.ensureReady && path !== '/api/rulings') {
+      const reference = path === '/api/rulings' ? query.id : path === '/api/symbol' ? query.code : query.name;
+      if (!reference?.trim()) return json(400, { error: path === '/api/symbol' ? '缺少法术力符号' : '缺少牌名或 ID' });
+      if (api.ensureReady && path !== '/api/rulings' && path !== '/api/symbol') {
         readiness = Promise.resolve(api.ensureReady());
         await readiness;
       }
     }
-    const imageRequest = path === '/api/image' ? new AbortController() : null;
-    let imageTimeout, imageTimedOut = false, clientClosed = false;
-    if (imageRequest) {
-      imageTimeout = setTimeout(() => { imageTimedOut = true; imageRequest.abort(); }, 12000);
-      res.once('close', () => { clearTimeout(imageTimeout); clientClosed = true; imageRequest.abort(); });
+    const isMedia = path === '/api/image' || path === '/api/symbol';
+    const mediaRequest = isMedia ? new AbortController() : null;
+    let mediaTimeout, mediaTimedOut = false, clientClosed = false;
+    if (mediaRequest) {
+      mediaTimeout = setTimeout(() => { mediaTimedOut = true; mediaRequest.abort(); }, 12000);
+      res.once('close', () => { clearTimeout(mediaTimeout); clientClosed = true; mediaRequest.abort(); });
     }
     let result;
     try {
       result = await handler(req.method === 'POST' ? await readBody(req, binderWrite ? binderBodyLimit : undefined) : query,
-        binderWrite ? { token: req.headers['x-viewer-token'] } : imageRequest?.signal, readiness);
+        binderWrite ? { token: req.headers['x-viewer-token'] } : mediaRequest?.signal, readiness);
     } catch (error) {
-      clearTimeout(imageTimeout);
-      if (!imageRequest) throw error;
+      clearTimeout(mediaTimeout);
+      if (!mediaRequest) throw error;
       if (clientClosed || res.destroyed) return;
-      // downloadImage 内部另有 12 秒 AbortSignal.timeout，与这里的定时器存在竞态，两侧的超时都要认。
-      if (error?.name === 'TimeoutError' || (imageTimedOut && error?.name === 'AbortError')) {
+      // 媒体下载内部另有 12 秒 AbortSignal.timeout，与这里的定时器存在竞态，两侧的超时都要认。
+      if (error?.name === 'TimeoutError' || (mediaTimedOut && error?.name === 'AbortError')) {
+        if (path === '/api/symbol') {
+          throw Object.assign(new Error('符号图下载超时，请稍后重试'), { status: 504, code: 'SYMBOL_TIMEOUT' });
+        }
         throw Object.assign(new Error('卡图下载超时，请稍后重试'), { status: 504, code: 'IMAGE_TIMEOUT' });
       }
       throw error;
     }
-    clearTimeout(imageTimeout);
+    clearTimeout(mediaTimeout);
     if (res.destroyed) return;
     if (!(result instanceof Response)) return json(200, result);
     for (const [name, value] of result.headers) res.setHeader(name, value);

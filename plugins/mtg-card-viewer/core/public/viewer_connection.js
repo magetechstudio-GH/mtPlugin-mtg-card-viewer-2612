@@ -2,6 +2,7 @@
 
 // All three pages use the project in their link, including for reconnect probes.
 window.createViewerConnection = function ({ project, host, meta, inactive, interruptStream, stop, recover }) {
+  const usesCustomTransport = Boolean(host.symbolFetch || host.imageFetch || host.fetch);
   const offlineNotice = document.getElementById('server-offline');
   let serverOffline = false, conflict = false;
   const conflictMessage = '该链接属于另一项目，请在当前对话重新打开';
@@ -42,6 +43,23 @@ window.createViewerConnection = function ({ project, host, meta, inactive, inter
     if (!signal?.aborted && response.status === 409 && path !== '/api/binders/apply') showConflict();
     return response;
   }
+  async function requestSymbol(code, { signal, refresh = false, retry = 0 } = {}) {
+    if (conflict) return null;
+    const token = meta('viewer-token');
+    const transport = host.symbolFetch || host.imageFetch || host.fetch || fetch;
+    const url = '/api/symbol?' + new URLSearchParams({ code, ...(refresh && { refresh: '1' }),
+      ...(retry && { _r: String(retry) }), ...(project && { project }) });
+    const options = { signal, method: 'GET', headers: { ...(token && { 'X-Viewer-Token': token }) } };
+    let response;
+    try { response = await transport(url, options); }
+    catch { return null; }
+    if (!signal?.aborted && response?.status === 409) {
+      showConflict();
+      return null;
+    }
+    return response?.ok ? response : null;
+  }
+
   async function read(reader, signal) {
     let part;
     try { part = await reader.read(); }
@@ -72,6 +90,7 @@ window.createViewerConnection = function ({ project, host, meta, inactive, inter
     recover();
     return true;
   }
-  return { request, read, readJson, connected, showConflict,
+  return { request, requestSymbol, read, readJson, connected, showConflict,
+    get usesCustomTransport() { return usesCustomTransport; },
     get offline() { return serverOffline; }, get conflict() { return conflict; } };
 };

@@ -11,6 +11,7 @@
   <link rel="stylesheet" href="/decks.css">
   <script src="/viewer_connection.js" defer></script>
   <script src="/viewer_singleton.js" defer></script>
+  <script src="/mana_symbols.js" defer></script>
   <script src="/decks.js" defer></script>
 </head>
 <body>
@@ -60,7 +61,7 @@
     <button id="dismiss" aria-label="关闭单卡">关闭 ×</button></nav>
   <p id="status" role="status"></p>
   <article id="detail" hidden>
-    <aside class="art-pane"><button id="zoom" aria-label="放大卡图"><img id="art" alt=""></button>
+    <aside class="art-pane"><button id="zoom" aria-label="放大卡图"><img id="art" class="card-art" alt=""></button>
       <div class="segments"><button id="art-printing" hidden>牌册版本</button><button id="art-en">英文卡图</button><button id="art-zh">中文卡图</button></div>
       <div class="bar"><button id="flip" hidden>🔄 翻转</button><a id="external" target="_blank" rel="noopener noreferrer">Scryfall ↗</a></div>
     </aside>
@@ -87,5 +88,5 @@
     </div>
   </article>
 </dialog>
-<dialog id="lightbox" aria-label="卡图大图"><button id="close">关闭</button><img id="large" alt="放大卡图"></dialog>
+<dialog id="lightbox" aria-label="卡图大图"><button id="close">关闭</button><img id="large" class="card-art" alt="放大卡图"></dialog>
 </body></html>

@@ -520,3 +520,56 @@ test('wirePeerLink 在 inPlace=true 时强制走同源 _self 切换并清除 rel
   assert.equal(link.rel, undefined);
   assert.equal(link.onclick, null);
 });
+
+test('wirePeerLink 在嵌入帧内未开 inPlace 时也走 _self，帧内无法开弹窗', () => {
+  const b = browser(), frame = b.tab('frame', 'card', { frame: true });
+  const link = {
+    href: '', target: '_blank', rel: 'noopener noreferrer', onclick: () => {},
+    removeAttribute(name) { delete this[name]; },
+  };
+  frame.api.wirePeerLink(link, 'decks', { project: 'p', browserUrl: '', controller: frame.controller });
+  assert.equal(frame.controller.isTopLevel(), false);
+  assert.equal(link.href, '/decks?project=p');
+  assert.equal(link.target, '_self');
+  assert.equal(link.rel, undefined);
+  assert.equal(link.onclick, null);
+});
+
+test('wirePeerLink 在嵌入帧内仍保留 loopback 外开，宿主显式大屏不受影响', () => {
+  const b = browser(), frame = b.tab('frame', 'card', { frame: true });
+  const link = {
+    href: '', target: '', rel: '', onclick: () => {},
+    removeAttribute(name) { delete this[name]; },
+  };
+  frame.api.wirePeerLink(link, 'decks', {
+    project: 'p', browserUrl: origin + '/decks?project=p', controller: frame.controller,
+  });
+  assert.equal(link.href, origin + '/decks?project=p');
+  assert.equal(link.target, '_blank');
+  assert.equal(link.rel, 'noopener noreferrer');
+});
+
+test('wirePeerLink 在顶层页仍走单例窗口目标，不因帧内兜底而改变', () => {
+  const b = browser(), page = b.tab('card', 'card');
+  const link = {
+    href: '', target: '', rel: '', onclick: () => {},
+    removeAttribute(name) { delete this[name]; },
+  };
+  page.api.wirePeerLink(link, 'decks', { project: 'p', browserUrl: '', controller: page.controller });
+  assert.equal(page.controller.isTopLevel(), true);
+  assert.equal(link.href, '/decks?project=p');
+  assert.equal(link.target, 'mtg-viewer:decks:p');
+  assert.equal(typeof link.onclick, 'function');
+});
+
+test('wirePeerLink 在缺少 controller 时保持 _blank 外开', () => {
+  const b = browser(), page = b.tab('card', 'card');
+  const link = {
+    href: '', target: '', rel: '', onclick: () => {},
+    removeAttribute(name) { delete this[name]; },
+  };
+  page.api.wirePeerLink(link, 'decks', { project: 'p', browserUrl: '' });
+  assert.equal(link.href, '/decks?project=p');
+  assert.equal(link.target, '_blank');
+  assert.equal(link.rel, 'noopener noreferrer');
+});
