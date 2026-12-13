@@ -11,7 +11,7 @@ from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path, PureWindowsPath
 
-from .config import VaultError, guard_location
+from .config import VaultError, assert_not_redirected, guard_location
 
 STATE_TABLE = "sync_state"
 LEGACY_NOTE_COL = "obsi" + "dian_note_name"
@@ -330,8 +330,7 @@ _read_locks = ContextVar("read_locks", default={})
 
 @contextmanager
 def _file_lock(path, write):
-    if path.is_symlink():
-        raise ValueError("锁文件不能重定向")
+    assert_not_redirected(path, "锁文件不能重定向")
     mode = "a+b" if write else "rb"
     with path.open(mode) as handle:
         if os.name == "nt":
@@ -707,22 +706,22 @@ def _copy_read_database(source, dest, sidecars):
             break
 
 
+def needs_private_read(database):
+    with database.open("rb") as handle:
+        handle.seek(18)
+        header_modes = handle.read(2)
+    return header_modes != b"\x01\x01" or Path(f"{database}-wal").exists() or Path(f"{database}-journal").exists()
+
+
 def raw_read_connection(p, tmp):
     locked = ensure_read_lock(p)
-    wal = Path(str(p.db) + "-wal")
-    journal = Path(str(p.db) + "-journal")
-    header_modes = None
-    if locked:
-        with p.db.open("rb") as handle:
-            handle.seek(18)
-            header_modes = handle.read(2)
     recover_journal = False
     path = p.db
-    if header_modes != b"\x01\x01" or wal.exists() or journal.exists():
+    if not locked or needs_private_read(p.db):
         # SQLite can create shared memory in read-only WAL mode. Keep sidecars private.
         path = Path(tmp) / "read.sqlite3"
         copy_journal = Path(str(path) + "-journal")
-        sidecars = ((wal, Path(str(path) + "-wal")), (journal, copy_journal))
+        sidecars = ((Path(f"{p.db}-wal"), Path(f"{path}-wal")), (Path(f"{p.db}-journal"), copy_journal))
         Path(str(path) + "-shm").unlink(missing_ok=True)
         _copy_read_database(p.db, path, sidecars)
         if not locked and ensure_read_lock(p):

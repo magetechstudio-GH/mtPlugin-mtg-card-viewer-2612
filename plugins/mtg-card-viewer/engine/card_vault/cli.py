@@ -14,7 +14,7 @@ from pathlib import Path
 
 from . import binders, db, doctor, migrate, printings, operations as ops, projections as proj, queries
 from .colors import fetch_scryfall_colors, parse_color_snapshot
-from .config import BUCKETS, CATEGORIES, CONFIG_NAME, DEFAULT_CONFIG, Paths, VaultError
+from .config import BUCKETS, CATEGORIES, CONFIG_NAME, DEFAULT_CONFIG, Paths, VaultError, assert_not_redirected
 from .db import read_connection
 from .invariants import validate_all
 
@@ -293,8 +293,7 @@ def targets(conn, p, tactics=None, target="all"):
 
 def restore(conn, folder):
     snapshot = folder/"vault.sqlite3"
-    if snapshot.resolve() != snapshot:
-        raise ValueError("备份数据库路径重定向")
+    assert_not_redirected(snapshot, "备份数据库路径重定向", canonical=True)
     conn.execute("ATTACH DATABASE ? AS saved", (snapshot.as_uri()+"?mode=ro",))
     version = db.assert_schema_lineage(conn, schema="saved")
     if db.assert_schema_lineage(conn) != version:
@@ -363,22 +362,10 @@ def pending_entries(folder, files, p):
         old = None
         if f["copy"] is not None:
             copy = folder / f["copy"]
-            if not copy.resolve().is_relative_to(folder / "files") or copy.is_symlink():
-                raise ValueError("备份副本路径越界")
+            assert_not_redirected(copy, "备份副本路径越界", root=folder / "files")
             old = copy.read_bytes()
         entries.append((path, old, f["after"]))
     return entries
-
-
-# A concurrent external edit between the digest check and the restore is unprotected.
-def rollback_pending_entries(entries, p):
-    for path, old, after in reversed(entries):
-        actual = proj.disk(path)
-        if actual == old:
-            continue
-        if proj.digest(actual) != after:
-            raise VaultError("EXTERNAL_DRIFT", "目标投影文件被外部修改", path=db.state_key(path, p))
-        proj.atomic(path, old)
 
 
 def check_init_projection_owner(p):
@@ -420,7 +407,7 @@ def recover_unpublished_init(p):
             check_init_projection_owner(p)
         except (ValueError, OSError, KeyError, TypeError) as exc:
             raise ValueError(f"孤立 pending {folder.name}: {exc}") from exc
-        rollback_pending_entries(entries, p)
+        proj.rollback_pending_entries(entries, p)
         for temp in temps:
             temp.unlink(missing_ok=True)
         check_init_destination(p)
@@ -435,7 +422,7 @@ def recover(conn, p):
         m = proj.manifest(folder, db.meta(conn, "vault_id"))
         entries = pending_entries(folder, m["files"], p)
         if not db.one(conn, "SELECT seq FROM audit_log WHERE tx_id=? LIMIT 1", (m["tx_id"],)):
-            rollback_pending_entries(entries, p)
+            proj.rollback_pending_entries(entries, p)
         pending.unlink()
 
 
@@ -483,6 +470,24 @@ def check_init_destination(p):
         raise ValueError("项目含已有牌册文件，请换目录")
 
 
+def validate_write_source(conn, p, a):
+    try:
+        db.ensure_schema(conn)
+    except VaultError as exc:
+        if a.command != "rollback" or exc.code != "SCHEMA_MIGRATION_REQUIRED":
+            raise
+        # Preserve the backup's lineage error when rolling back an old vault.
+        folder = next((f for f in proj.backups(p, db.meta(conn, "vault_id")) if f.name == a.backup_id), None)
+        if folder:
+            saved = folder / "vault.sqlite3"
+            assert_not_redirected(saved, "备份数据库路径重定向", canonical=True)
+            with tempfile.TemporaryDirectory() as tmp:
+                with closing(read_connection(Paths(saved, p.docs, p.repo), tmp, allow_memory_upgrade=False)):
+                    pass
+        raise
+    db.validate_database(conn, p)
+
+
 def run(a):
     cmd = a.command
     if cmd == "doctor":
@@ -496,8 +501,7 @@ def run(a):
             raise VaultError("INVALID_INPUT", f"无法读取牌册批处理 JSON：{exc}") from exc
     p = Paths.from_args(a)
     for suffix in (".lock", "-wal", "-shm", "-journal"):
-        if Path(str(p.db) + suffix).is_symlink():
-            raise ValueError("数据库附属文件不能重定向")
+        assert_not_redirected(Path(f"{p.db}{suffix}"), "数据库附属文件不能重定向")
     checking = cmd == "sync" and a.check
     write = cmd not in READ and not a.dry_run and not checking
     if cmd != "init" and not p.db.is_file():
@@ -506,23 +510,11 @@ def run(a):
         return migrate.run(p, a)
     a.disk_info = {}
     mutation = cmd not in READ and cmd != "init" and not checking
-    if mutation and not (cmd == "catalog sync-colors" and a.from_scryfall):
-        with db.lock(p, False), tempfile.TemporaryDirectory() as tmp:
-            with closing(read_connection(p, tmp, allow_memory_upgrade=False)) as source:
-                if cmd == "rollback" and db.meta(source, "schema_version") != db.SCHEMA_VERSION:
-                    folder = next((f for f in proj.backups(p, db.meta(source, "vault_id")) if f.name == a.backup_id), None)
-                    if folder:
-                        saved = folder / "vault.sqlite3"
-                        if saved.resolve() != saved:
-                            raise ValueError("备份数据库路径重定向")
-                        with tempfile.TemporaryDirectory() as saved_tmp:
-                            saved_paths = Paths(saved, p.docs, p.repo)
-                            with closing(read_connection(saved_paths, saved_tmp, allow_memory_upgrade=False)):
-                                pass
-                db.ensure_schema(source)
-    if cmd == "catalog sync-colors":
+    fetch_colors = cmd == "catalog sync-colors" and a.from_scryfall
+    fetch_deck = cmd == "deck import" and a.fetch_scryfall and not a.metadata_json
+    if fetch_colors:
         prepare_color_sync(a, p)
-    if cmd == "deck import":
+    if fetch_deck:
         from .deck_input import prepare_import
         prepare_import(a, p)
     with db.lock(p, write):
@@ -535,10 +527,11 @@ def run(a):
         # never publish a partly initialized database under the final name.
         with tempfile.TemporaryDirectory(prefix="mtg-vault-", dir=p.db.parent if creating else None) as tmp, ExitStack() as publication:
             stage = Path(tmp)/"new.sqlite3"
-            if write and not creating:
-                with closing(read_connection(p, tmp, allow_memory_upgrade=False)) as check:
-                    db.ensure_schema(check)
-                    db.validate_database(check, p)
+            live_write = write and not creating
+            if live_write and db.needs_private_read(p.db):
+                # Closing a live SQLite connection can checkpoint an existing WAL even in query_only.
+                with closing(db.raw_read_connection(p, tmp)) as check:
+                    validate_write_source(check, p, a)
             if write:
                 conn = db.connect(stage if creating else p.db)
             elif not p.db.exists():
@@ -546,14 +539,22 @@ def run(a):
             else:
                 conn = read_connection(p, tmp, writable_copy=a.dry_run and cmd not in READ and not checking,
                                        allow_memory_upgrade=not mutation, disk_info=a.disk_info)
-                if mutation:
-                    db.ensure_schema(conn)
             with closing(conn):
-                if not db.one(conn, "SELECT name FROM sqlite_master WHERE type='table' AND name='meta'"):
-                    if cmd != "init":
-                        raise ValueError("数据库缺少 schema")
-                    db.initialize(conn)
-                db.validate_database(conn, p)
+                if live_write:
+                    conn.execute("PRAGMA query_only=ON")
+                if mutation:
+                    validate_write_source(conn, p, a)
+                else:
+                    if not db.one(conn, "SELECT name FROM sqlite_master WHERE type='table' AND name='meta'"):
+                        if cmd != "init":
+                            raise ValueError("数据库缺少 schema")
+                        db.initialize(conn)
+                    db.validate_database(conn, p)
+                if cmd == "catalog sync-colors" and not fetch_colors:
+                    prepare_color_sync(a, p)
+                if cmd == "deck import" and not fetch_deck:
+                    from .deck_input import prepare_import
+                    prepare_import(a, p)
                 if write:
                     recover(conn, p)
                 if cmd == "backup list":
@@ -561,6 +562,7 @@ def run(a):
                 if cmd == "checkpoint":
                     if a.dry_run:
                         return None, {"checkpointed": False}
+                    conn.execute("PRAGMA query_only=OFF")
                     return None, checkpoint_database(conn, p.db)
                 if checking:
                     outputs, _ = sync_outputs(conn, p, a, generate=True)
@@ -571,7 +573,10 @@ def run(a):
                 if cmd != "init" and not db.initialized_at(conn):
                     raise VaultError("PROJECT_VAULT_NOT_INITIALIZED", "数据库尚未初始化")
                 with closing(db.connect(":memory:")) as prior:
+                    # prior 在写锁内、事务开始前拍下；写锁保证期间无其他引擎写入。
                     conn.backup(prior)
+                    if live_write:
+                        conn.execute("PRAGMA query_only=OFF")
                     result = transaction(conn, prior, p, a, write, publication if creating else None)
                 if write:
                     try:

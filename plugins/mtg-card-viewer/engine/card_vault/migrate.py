@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import db, printings, projections as proj
-from .config import CONFIG_NAME, VaultError
+from .config import CONFIG_NAME, VaultError, assert_not_redirected
 from .invariants import validate_all
 
 LOCAL_COLUMNS = {
@@ -116,8 +116,6 @@ def check(conn, p):
     issues = validate_all(conn)
     if issues:
         raise VaultError(issues[0]["code"], "数据未通过迁移校验", issues=issues)
-    if conn.execute("PRAGMA foreign_key_check").fetchone():
-        raise ValueError("外键校验失败")
 
 
 def preflight(source, p, *, read_file=proj.disk):
@@ -143,8 +141,7 @@ def projection_changes(conn, p, *, read_file=proj.disk):
 
 def backup(source, p):
     folder = p.db.parent / "migrations"
-    if folder.is_symlink():
-        raise ValueError("迁移备份目录不能重定向")
+    assert_not_redirected(folder, "迁移备份目录不能重定向")
     folder.mkdir(exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     path = folder / f"pre-v5-{stamp}.sqlite3"
@@ -329,10 +326,7 @@ def recover_pending(pending, conn, restore, result, p):
     for path, _, after in restore:
         if proj.digest(proj.disk(path)) != after:
             raise VaultError("EXTERNAL_DRIFT", "目标投影文件被外部修改", path=db.state_key(path, p))
-    for path, old, after in reversed(restore):
-        if proj.digest(proj.disk(path)) != after:
-            raise VaultError("EXTERNAL_DRIFT", "目标投影文件被外部修改", path=db.state_key(path, p))
-        proj.atomic(path, old)
+    proj.rollback_pending_entries(restore, p, allow_restored=False)
     pending.unlink()
 
 
@@ -410,8 +404,8 @@ def run(p, args, *, precheck_retry=False):
         with db.lock(p, write), tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
             pending = p.db.parent / "migrations" / "pending"
             if not status:
-                if pending.parent.is_symlink() or pending.is_symlink():
-                    raise ValueError("迁移清单不能重定向")
+                assert_not_redirected(pending.parent, "迁移清单不能重定向")
+                assert_not_redirected(pending, "迁移清单不能重定向")
                 if pending.exists():
                     if write or precheck_retry:
                         # The write path uses a private database copy under the write lock.

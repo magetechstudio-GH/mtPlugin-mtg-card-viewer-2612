@@ -68,6 +68,15 @@ class VaultError(ValueError):
         super().__init__(f"{code} {message}")
 
 
+def assert_not_redirected(path, message, *, canonical=False, root=None):
+    if canonical:
+        redirected = path.resolve() != path
+    else:
+        redirected = (root is not None and not path.resolve().is_relative_to(root)) or path.is_symlink()
+    if redirected:
+        raise ValueError(message)
+
+
 def _protected_roots():
     wb_env = (os.getenv("WORKBUDDY_CONFIG_DIR") or "").strip()
     wb_root = Path(wb_env).expanduser().resolve() if wb_env else (Path.home() / ".workbuddy").resolve()
@@ -134,15 +143,14 @@ class Paths:
             db, docs = ((repo / config[k]) for k in ("db", "docs_dir"))
             if not all(p.resolve().is_relative_to(repo) for p in (db, docs)):
                 raise ValueError("配置路径逃出项目根目录")
-        if db.is_symlink() and getattr(args, "command", "") == "doctor":
-            raise ValueError("数据库文件不能重定向")
+        if getattr(args, "command", "") == "doctor":
+            assert_not_redirected(db, "数据库文件不能重定向")
         return cls(guard_location(db.resolve()), guard_location(docs.resolve()), repo)
 
     @property
     def backups(self):
         path = self.db.parent / "backups"
-        if path.resolve() != path:
-            raise ValueError("备份目录不能重定向")
+        assert_not_redirected(path, "备份目录不能重定向", canonical=True)
         return guard_location(path)
 
 
