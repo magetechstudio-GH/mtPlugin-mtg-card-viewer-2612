@@ -793,6 +793,7 @@ def import_list_printings(conn, did, args, entries, commanders):
     stats = {"imported": 0, "skipped": 0}
     inherited = {}
     mismatched = getattr(args, "mismatched_printings", {})
+    mismatched_norm = getattr(args, "mismatched_printings_norm", {})
     for (raw_name, _, _), (name, qty, _), hint in zip(args.list_entries, entries, args.printing_hints):
         if not hint:
             continue
@@ -803,10 +804,12 @@ def import_list_printings(conn, did, args, entries, commanders):
             args._warnings.append(f"{label} 只有系列没有收藏编号，跳过印次导入")
             stats["skipped"] += 1
             continue
-        keys = mismatch_keys(raw_name, hint["set_code"], hint["collector_number"])
-        key = next((k for k in keys if k in mismatched), None)
-        if key is not None:
-            actual_name = mismatched[key]
+        key, norm_key = mismatch_keys(raw_name, hint["set_code"], hint["collector_number"])
+        resolved = name.strip().casefold()
+        actual_name = mismatched.get(key)
+        if actual_name is None and key[0] != resolved:
+            actual_name = mismatched_norm.get(norm_key)
+        if actual_name is not None and actual_name.strip().casefold() != resolved:
             args._warnings.append(f"{label} 实为 {actual_name} 的印次，与 {name} 不符，跳过印次导入" if actual_name
                                   else f"{label} 印次与牌名 {name} 不符，跳过印次导入")
             stats["skipped"] += 1
@@ -949,13 +952,18 @@ def deck_import(conn, args):
         aliases = apply_metadata(conn, args.metadata, list_names, preserve_existing_decks=False,
                                  mapped_flavors=mapped_flavors)
         entries, commanders, slot_notes, sources = resolve_import(aliases)
-    listed = {n.strip().casefold() for n in list_names} | {normalize_dfc_slash(n).casefold() for n in list_names}
-    warned = set()
+    flavors = {}
     for flavor, target in mapped_flavors:
-        key = normalize_dfc_slash(flavor).casefold()
-        if key in listed and aliases.get(key) == target and (key, target) not in warned:
-            warned.add((key, target))
-            args._warnings.append(f"跨界异名已映射为规范名：{flavor} -> {target}")
+        flavors.setdefault((normalize_dfc_slash(flavor).casefold(), target), flavor)
+    for (raw_name, _, _), (resolved_name, _, _) in zip(args.list_entries, entries):
+        raw = raw_name.strip().casefold()
+        if raw == resolved_name.strip().casefold():
+            continue
+        norm = normalize_dfc_slash(raw)
+        if aliases.get(raw, aliases.get(norm)) == resolved_name:
+            flavor = flavors.pop((norm, resolved_name), None)
+            if flavor is not None:
+                args._warnings.append(f"跨界异名已映射为规范名：{flavor} -> {resolved_name}")
 
     quantities = {}
     for name, q, _ in entries:

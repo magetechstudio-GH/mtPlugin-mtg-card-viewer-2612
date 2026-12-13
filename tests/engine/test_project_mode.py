@@ -342,6 +342,45 @@ class ProjectTest(unittest.TestCase):
             self.assertEqual(slots["Sol Ring"], {("abc", "2", "", ""): 1})
         self.audit()
 
+    def test_literal_slash_commander_ignores_unrequested_double_slash_snapshot(self):
+        self.call("init")
+        for name in ("A", "A / B", "A // B"):
+            self.call("catalog", "upsert", name, "--category", "生物", "--color-identity", "U")
+        self.file.write_text("Commander:\n1 A / B\nDeck:\n99 Forest\n")
+        snapshot = json.loads(self.metadata.read_text())
+        snapshot["data"][0]["name"] = "A // B"
+        self.metadata.write_text(json.dumps(snapshot))
+        result = self.call("deck", "import", "auto", self.file, "--owner", "--metadata-json", self.metadata)
+        self.assertEqual(result["data"]["commander_color_identity"], {"A / B": "U"})
+
+    def test_printing_mismatch_only_skips_the_exact_double_slash_card(self):
+        self.call("init")
+        for name in ("A / B", "A // B"):
+            self.call("catalog", "upsert", name, "--category", "生物", "--color-identity", "U")
+        self.file.write_text("Commander:\n1 Front\nDeck:\n97 Forest\n1 A // B (ABC) 7\n1 A / B (ABC) 7\n")
+        snapshot = json.loads(self.metadata.read_text())
+        snapshot["mismatched_printings"] = [
+            dict(raw_name="A // B", set_code="abc", collector_number="7", actual_name="A / B")]
+        self.metadata.write_text(json.dumps(snapshot))
+        result = self.import_listing(self.file, "--owner", "--default-source", "new", "--import-printings")
+        self.assertEqual(result["data"]["imported_printings"], {"imported": 1, "skipped": 1})
+        slots = self.slot_printings(result["data"]["deck_id"])
+        self.assertEqual(slots["A // B"], {})
+        self.assertEqual(slots["A / B"], {("abc", "7", "", ""): 1})
+        self.assertEqual([w for w in result["warnings"] if "跳过印次导入" in w],
+                         ["A // B (ABC) 实为 A / B 的印次，与 A // B 不符，跳过印次导入"])
+
+    def test_literal_slash_name_does_not_warn_for_unused_flavor(self):
+        self.call("init")
+        self.call("catalog", "upsert", "A / B", "--category", "生物", "--color-identity", "U")
+        self.file.write_text("98 Forest\n1 Canon\n1 A / B\n")
+        snapshot = json.loads(self.metadata.read_text())
+        snapshot["data"][0].update(name="Canon", flavor_name="A // B")
+        self.metadata.write_text(json.dumps(snapshot))
+        result = self.call("deck", "import", "auto", self.file, "--owner", "--metadata-json", self.metadata)
+        self.assertEqual(result["data"]["commander_color_identity"], {"A / B": "U"})
+        self.assertEqual([w for w in result["warnings"] if "跨界异名" in w], [])
+
     def test_mismatched_printing_replays_across_slash_spellings(self):
         self.call("init")
         raw, full = "Hero / Alter", "Hero // Alter"

@@ -315,14 +315,17 @@ def prepare_import(a, paths):
     else:
         payload = []
     a.mismatched_printings = {}
+    a.mismatched_printings_norm = {}
     mismatches = payload.get("mismatched_printings") if isinstance(payload, dict) else None
     if isinstance(mismatches, list):
         for item in mismatches:
             if not isinstance(item, dict) or not all(isinstance(item.get(k), str) and item[k].strip()
                                                      for k in ("raw_name", "set_code", "collector_number")):
                 continue
-            for key in mismatch_keys(item["raw_name"], item["set_code"], item["collector_number"]):
-                a.mismatched_printings[key] = item.get("actual_name", "")
+            key, norm_key = mismatch_keys(item["raw_name"], item["set_code"], item["collector_number"])
+            actual = item.get("actual_name")
+            a.mismatched_printings[key] = actual.strip() if isinstance(actual, str) else ""
+            a.mismatched_printings_norm[norm_key] = a.mismatched_printings[key]
     a.metadata = snapshot_cards(payload)
     if a.fetch_scryfall or a.metadata_json:
         a.metadata_snapshot = payload
@@ -363,7 +366,13 @@ def apply_metadata(conn, records, names, *, preserve_existing_decks=False, mappe
             active_fronts[n.partition(" // ")[0].casefold()].add(n)
     translations = defaultdict(set)
     renamed = {}
-    requested = {n.casefold() for n in names} | {normalize_dfc_slash(n).casefold() for n in names}
+    requested = set()
+    for n in names:
+        raw = n.strip().casefold()
+        requested.add(raw)
+        norm = normalize_dfc_slash(n).casefold()
+        if norm != raw and not conn.execute("SELECT 1 FROM cards WHERE casefold(en_name)=?", (raw,)).fetchone():
+            requested.add(norm)
     canonical_names = {(r.get("name") or r["en_name"]).casefold() for r in records}
     flavor_candidates = defaultdict(list)
     for r in records:
