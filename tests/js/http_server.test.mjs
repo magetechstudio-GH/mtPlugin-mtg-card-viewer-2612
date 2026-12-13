@@ -239,6 +239,79 @@ test('会话锁回收退出进程和过期残锁，活锁超时拒写且只释�
   assert.throws(() => session.clearMentions(), /会话锁.*超时/);
   assert.equal(readFileSync(lock, 'utf8'), other);
   assert.deepEqual(session.readState().cards.map(row => row.en_name), ['X']);
+
+  // 存活进程即使持锁超过 staleLockMs（含 EPERM 场景），也绝不会被误删。
+  const aged = new SessionMentions(cache, 'aaaa', 'shared', { lockTimeoutMs: 30, staleLockMs: 1 });
+  const sleeper = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 10000)']);
+  t.after(() => { if (sleeper.exitCode === null) sleeper.kill(); });
+  const liveLock = JSON.stringify({ pid: sleeper.pid, owner: 'live-holder' });
+  writeFileSync(lock, liveLock);
+  utimesSync(lock, 0, 0);
+  assert.throws(() => aged.recordMentions(['Y'], 'tool'), /会话锁.*超时/);
+  assert.equal(readFileSync(lock, 'utf8'), liveLock);
+
+  const realKill = process.kill;
+  const epermLock = JSON.stringify({ pid: sleeper.pid, owner: 'eperm-holder' });
+  writeFileSync(lock, epermLock);
+  utimesSync(lock, 0, 0);
+  process.kill = (pid, sig) => {
+    if (pid === sleeper.pid && sig === 0) throw Object.assign(new Error('denied'), { code: 'EPERM' });
+    return realKill.call(process, pid, sig);
+  };
+  try {
+    assert.throws(() => aged.recordMentions(['Y'], 'tool'), /会话锁.*超时/);
+    assert.equal(readFileSync(lock, 'utf8'), epermLock);
+  } finally {
+    process.kill = realKill;
+    rmSync(lock, { force: true });
+  }
+});
+
+test('双进程同时回收陈旧残锁不会互删新锁，两次写入全部保留', { timeout: 15000 }, async t => {
+  const cache = mkdtempSync(join(tmpdir(), 'wb-stale-reap-race-'));
+  t.after(() => rmSync(cache, { recursive: true, force: true }));
+  const moduleUrl = new URL('../../plugins/mtg-card-viewer/server/session_mentions.mjs', import.meta.url);
+  const exited = spawnSync(process.execPath, ['-e', '']);
+  assert.equal(exited.status, 0);
+  const session = new SessionMentions(cache, 'aaaa', 'shared');
+  mkdirSync(session.dir, { recursive: true });
+  writeFileSync(session.lockPath, JSON.stringify({ pid: exited.pid, owner: 'dead-holder' }));
+
+  const script = `
+    import { SessionMentions } from ${JSON.stringify(moduleUrl.href)};
+    const [cache, cardName] = process.argv.slice(1);
+    const s = new SessionMentions(cache, 'aaaa', 'shared', { lockTimeoutMs: 5000, staleLockMs: 50 });
+    const read = s.readState.bind(s);
+    const pause = new Int32Array(new SharedArrayBuffer(4));
+    s.readState = () => {
+      const state = read();
+      Atomics.wait(pause, 0, 0, 25);
+      return state;
+    };
+    process.once('message', () => {
+      s.recordMentions([cardName], 'tool');
+      process.disconnect();
+    });
+    process.send('ready');
+  `;
+  const children = ['Alpha', 'Beta'].map(name => spawn(process.execPath,
+    ['--input-type=module', '-e', script, cache, name],
+    { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] }));
+  const exits = children.map(child => once(child, 'exit'));
+  try {
+    await Promise.all(children.map((child, i) => Promise.race([
+      once(child, 'message'), exits[i].then(() => { throw new Error('子进程提前退出'); }),
+    ])));
+    for (const child of children) child.send('start');
+    for (const result of await Promise.all(exits)) assert.deepEqual(result, [0, null]);
+  } finally {
+    for (const child of children) if (child.exitCode === null) child.kill();
+  }
+  const final = session.readState();
+  assert.equal(final.version, 2);
+  assert.deepEqual(final.cards.map(c => c.en_name).sort(), ['Alpha', 'Beta']);
+  assert.equal(existsSync(session.lockPath), false);
+  assert.equal(existsSync(session.reapLockPath), false);
 });
 
 test('D5 SSE 首帧回放会话中已有的三类焦点', { timeout: 5000 }, async t => {

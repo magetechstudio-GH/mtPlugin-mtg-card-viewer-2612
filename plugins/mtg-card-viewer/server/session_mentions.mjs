@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, linkSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const backoff = new Int32Array(new SharedArrayBuffer(4));
@@ -23,12 +23,45 @@ function processExited(pid) {
   }
 }
 
+function isStaleLock(lockPath, staleLockMs) {
+  const contents = readFileSync(lockPath, 'utf8');
+  const { mtimeMs } = statSync(lockPath);
+  const info = lockInfo(contents);
+  if (info && Number.isInteger(info.pid) && info.pid > 0) return processExited(info.pid);
+  // Only broken or empty lock files without a valid PID expire by age; live PIDs are never broken.
+  return Date.now() - mtimeMs >= staleLockMs;
+}
+
+function tryAcquireFile(targetPath, sourcePath, payload) {
+  try {
+    linkSync(sourcePath, targetPath);
+    return true;
+  } catch (error) {
+    if (error.code === 'EEXIST') return false;
+    if (!['EPERM', 'EXDEV', 'ENOTSUP'].includes(error.code)) throw error;
+  }
+  let fd;
+  try {
+    fd = openSync(targetPath, 'wx', 0o600);
+  } catch (error) {
+    if (error.code === 'EEXIST') return false;
+    throw error;
+  }
+  try {
+    writeFileSync(fd, payload);
+  } finally {
+    closeSync(fd);
+  }
+  return true;
+}
+
 export class SessionMentions {
   constructor(cacheDir, projectId, sessionId = randomUUID(), { lockTimeoutMs = 3000, staleLockMs = 10000 } = {}) {
     this.id = sessionId;
     this.dir = join(cacheDir, projectId, 'sessions');
     this.path = join(this.dir, sessionId + '.json');
     this.lockPath = this.path + '.lock';
+    this.reapLockPath = this.lockPath + '.reap';
     this.lockTimeoutMs = lockTimeoutMs;
     this.staleLockMs = staleLockMs;
     this.state = this.readState();
@@ -38,48 +71,93 @@ export class SessionMentions {
     this.mentionsListeners = new Set();
   }
 
-  withLock(fn) {
-    mkdirSync(this.dir, { recursive: true });
-    const owner = randomUUID();
-    const deadline = Date.now() + this.lockTimeoutMs;
-    let fd;
-    for (;;) {
+  reclaimStaleLock(sourcePath, payload, owner) {
+    let acquiredReap = tryAcquireFile(this.reapLockPath, sourcePath, payload);
+    if (!acquiredReap) {
       try {
-        fd = openSync(this.lockPath, 'wx', 0o600);
-        break;
-      } catch (error) {
-        if (error.code !== 'EEXIST') throw error;
-      }
-      try {
-        const contents = readFileSync(this.lockPath, 'utf8');
-        const { mtimeMs } = statSync(this.lockPath);
-        if (Date.now() - mtimeMs >= this.staleLockMs || processExited(lockInfo(contents)?.pid)) {
-          // A different writer may already have reclaimed this lock.
-          if (readFileSync(this.lockPath, 'utf8') === contents) rmSync(this.lockPath, { force: true });
-          continue;
-        }
-      } catch (error) {
-        if (error.code === 'ENOENT') continue;
-        throw error;
-      }
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) throw new Error('等待会话锁超时：' + this.lockPath);
-      Atomics.wait(backoff, 0, 0, Math.min(10, remaining));
-    }
-    try {
-      try {
-        writeFileSync(fd, JSON.stringify({ pid: process.pid, owner, ts: Date.now() }));
-      } finally {
-        closeSync(fd);
-      }
-      return fn();
-    } finally {
-      try {
-        if (lockInfo(readFileSync(this.lockPath, 'utf8'))?.owner === owner) {
-          rmSync(this.lockPath, { force: true });
+        if (isStaleLock(this.reapLockPath, this.staleLockMs)) {
+          const tomb = this.reapLockPath + '.' + owner + '.dead';
+          try {
+            renameSync(this.reapLockPath, tomb);
+          } catch (error) {
+            if (error.code !== 'ENOENT') throw error;
+          } finally {
+            rmSync(tomb, { force: true });
+          }
+          acquiredReap = tryAcquireFile(this.reapLockPath, sourcePath, payload);
         }
       } catch (error) {
         if (error.code !== 'ENOENT') throw error;
+        acquiredReap = tryAcquireFile(this.reapLockPath, sourcePath, payload);
+      }
+    }
+    if (!acquiredReap) return false;
+    try {
+      let stale = false;
+      try {
+        stale = isStaleLock(this.lockPath, this.staleLockMs);
+      } catch (error) {
+        if (error.code === 'ENOENT') return tryAcquireFile(this.lockPath, sourcePath, payload);
+        throw error;
+      }
+      if (!stale) return false;
+      rmSync(this.lockPath, { force: true });
+      return tryAcquireFile(this.lockPath, sourcePath, payload);
+    } finally {
+      try {
+        if (lockInfo(readFileSync(this.reapLockPath, 'utf8'))?.owner === owner) {
+          rmSync(this.reapLockPath, { force: true });
+        }
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+    }
+  }
+
+  withLock(fn) {
+    mkdirSync(this.dir, { recursive: true });
+    const owner = randomUUID();
+    const payload = JSON.stringify({ pid: process.pid, owner, ts: Date.now() });
+    const sourcePath = join(this.dir, '.lock-' + owner + '.tmp');
+    const deadline = Date.now() + this.lockTimeoutMs;
+    writeFileSync(sourcePath, payload, { mode: 0o600 });
+    let acquired = false;
+    try {
+      for (;;) {
+        if (tryAcquireFile(this.lockPath, sourcePath, payload)) {
+          acquired = true;
+          break;
+        }
+        try {
+          if (isStaleLock(this.lockPath, this.staleLockMs)) {
+            if (this.reclaimStaleLock(sourcePath, payload, owner)) {
+              acquired = true;
+              break;
+            }
+            continue;
+          }
+        } catch (error) {
+          if (error.code === 'ENOENT') continue;
+          throw error;
+        }
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) throw new Error('等待会话锁超时：' + this.lockPath);
+        Atomics.wait(backoff, 0, 0, Math.min(10, remaining));
+      }
+    } finally {
+      rmSync(sourcePath, { force: true });
+    }
+    try {
+      return fn();
+    } finally {
+      if (acquired) {
+        try {
+          if (lockInfo(readFileSync(this.lockPath, 'utf8'))?.owner === owner) {
+            rmSync(this.lockPath, { force: true });
+          }
+        } catch (error) {
+          if (error.code !== 'ENOENT') throw error;
+        }
       }
     }
   }
