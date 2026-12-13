@@ -16,12 +16,12 @@ function fixture(host = {}) {
   }
   const window = { addEventListener(type, handler) { events[type] = handler; } };
   const document = { createElement: domNode, createTextNode: textNode, getElementById: domNode };
-  const context = { window, document, Blob, URL: LocalURL, URLSearchParams, TextDecoder };
+  const context = { window, document, Blob, URL: LocalURL, URLSearchParams, TextDecoder, clearTimeout };
   runInNewContext(asset('viewer_connection.js'), context);
   runInNewContext(asset('mana_symbols.js'), context);
   const project = 'project-a';
   const connection = window.createViewerConnection({ host, project, meta: key => key === 'viewer-token' ? 'secret' : '',
-    inactive: () => false, interruptStream: () => notices.push('offline'), stop: () => notices.push('conflict') });
+    inactive: () => false, stop: () => notices.push('conflict') });
   const api = window.MTGManaSymbols;
   return { ...api, connection, renderer: api.createRenderer({ project, connection }),
     root: domNode('div'), events, revoked, blobs, notices };

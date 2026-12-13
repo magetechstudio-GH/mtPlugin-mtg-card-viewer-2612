@@ -176,7 +176,7 @@ async function bindSession(explicit, request, { warm = false } = {}) {
   const vault = new VaultClient(repoDir);
   let sessionId = process.env.CODEBUDDY_SESSION_ID?.trim() || process.env.CLAUDE_SESSION_ID?.trim() || undefined;
   if (sessionId && !/^[a-zA-Z0-9._-]{1,246}$/.test(sessionId)) {
-    // Keep unsafe IDs distinct and leave room for the .json.tmp suffix.
+    // Keep unsafe IDs distinct and leave room for the session filename suffix.
     sessionId = '~' + createHash('sha256').update(sessionId).digest('hex');
   }
   const mentions = new SessionMentions(cacheDirectory(), projectId, sessionId);
@@ -272,7 +272,7 @@ async function call(name, args, ctx) {
     }
     case 'mtg_lookup_card':
     case 'mtg_get_rulings': {
-      const detail = await api.routes.get('GET /api/card')({ name: args.card });
+      const detail = await api.cardDetail({ name: args.card });
       ctx.signal.throwIfAborted();
       const card_links = record([detail.card?.en_name || args.card], detail.card?.en_name);
       const links = { ...base, card_links };
@@ -290,7 +290,7 @@ async function call(name, args, ctx) {
           return { ...links, ...detail, ...vaultErr, rulings_count: rulings.length, latest_ruling: rulings[0] || null };
         } catch (error) { return { ...links, ...detail, ...vaultErr, rulings_error: error.message }; }
       }
-      const result = await api.routes.get('GET /api/rulings')({ id: detail.card.id, name: detail.card.en_name, zhName: detail.card.zh_name });
+      const result = await api.rulings({ id: detail.card.id, name: detail.card.en_name, zhName: detail.card.zh_name });
       return { ...links, ...result, rulings: result.rulings.map(row => row.ai_translated ?
         { ...row, comment_zh: '原文无中文，AI 翻译\n' + row.comment_zh } : row) };
     }

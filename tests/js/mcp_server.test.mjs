@@ -45,9 +45,38 @@ test('不同项目复用共享牌名，保留原会话且不迁移旧项目缓�
     assert.equal(result.card_links[0].en_name, 'Sol Ring');
     const state = JSON.parse(readFileSync(join(cache, result.project_id, 'sessions', 'same.json'), 'utf8'));
     assert.equal(state.cards[0].mentions, 1);
-    assert.equal(state.focus.card, dir === repo ? 'Old' : null);
+    assert.deepEqual(state.focus, dir === repo ? { card: 'Old', seq: 1, updatedAt: 0 } : { card: null, seq: 0, updatedAt: 0 });
+    assert.deepEqual(state.deck_focus, { deck_id: '', seq: 0 });
+    assert.deepEqual(state.binder_focus, { binder_id: '', seq: 0 });
+    assert.equal(state.cleared, 0);
   }
   assert.deepEqual(legacy.readCatalog().names, ['Old']);
+});
+
+test('MCP 查牌与裁定保留输出字段并直接调用业务函数', async t => {
+  const { tmp, repo, env } = fixture(t);
+  const client = openClient(t, { cwd: tmp, env: { ...env, CODEBUDDY_PROJECT_DIR: repo } });
+  await client.init();
+  const lookup = await client.call('mtg_lookup_card', { card: 'Sol Ring' });
+  const page = await (await fetch(lookup.viewer_url)).text();
+  const headers = { 'X-Viewer-Token': page.match(/name="viewer-token" content="([^"]+)"/)[1] };
+  const get = async path => (await fetch(lookup.base_url + '/api/' + path, { headers })).json();
+  const detail = await get('card?name=Sol+Ring');
+  const ruling = { published_at: '2025-01-01', comment: 'An English ruling.', source: 'wotc' };
+  assert.equal(lookup.card.en_name, 'Sol Ring');
+  assert.deepEqual(lookup.card, detail.card);
+  assert.deepEqual(lookup.vault, detail.vault);
+  assert.equal(lookup.rulings_count, 1);
+  assert.deepEqual(lookup.latest_ruling, ruling);
+
+  const result = await client.call('mtg_get_rulings', { card: 'Sol Ring' });
+  const linkFields = ['base_url', 'project_id', 'panel_url', 'viewer_url', 'binders_url', 'decks_url', 'card_links'];
+  const links = Object.fromEntries(linkFields.map(key => [key, lookup[key]]));
+  const httpRulings = await get('rulings?id=' + id + '&name=Sol+Ring');
+  assert.deepEqual(result, { ...links, ...httpRulings, rulings: [{
+    ...ruling, ai_translated: true, comment_zh: '原文无中文，AI 翻译\n中文裁定',
+  }] });
+  assert.doesNotMatch(readFileSync(new URL('../../plugins/mtg-card-viewer/server/mcp_server.mjs', import.meta.url), 'utf8'), /routes\.get/);
 });
 
 test('WorkBuddy 环境自动绑定项目真实路径并按宿主会话保存提及', async t => {
@@ -160,12 +189,15 @@ test('真实 stdio 初始化、链接、建册与库存变化，原面板及项�
     assert.deepEqual(focused.deck_links.map(d=>d.deck_id),[copy.deck_id,'01']);
     assert.equal(new URL(focused.deck_url).searchParams.get('deck'),copy.deck_id);
     let event = '';
-    while (!event.includes('\n\n')) {
+    while (event.split('\n\n').length < 3) {
       const part = await reader.read();
       assert.equal(part.done,false);
       event += part.value;
     }
-    assert.equal(event,'event: deck_focus\ndata: '+JSON.stringify({deck_id:copy.deck_id,seq:2})+'\n\n');
+    const [snapshot, focus] = event.split('\n\n');
+    assert.match(snapshot, /^event: snapshot\ndata: /);
+    assert.deepEqual(JSON.parse(snapshot.split('\ndata: ')[1]).deck_focus, { deck_id: '01', seq: 1 });
+    assert.equal(focus,'event: deck_focus\ndata: '+JSON.stringify({deck_id:copy.deck_id,seq:2}));
   } finally { await reader.cancel(); }
   assert.equal((await api('deck?id='+copy.deck_id)).deck.author,'参考副本');
   assert.equal((await api('card?name=Sol+Ring')).vault.friend_deck_cards[0].deck_id,copy.deck_id);
