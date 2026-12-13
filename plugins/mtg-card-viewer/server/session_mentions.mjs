@@ -1,17 +1,95 @@
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { closeSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
+const backoff = new Int32Array(new SharedArrayBuffer(4));
+
+function lockInfo(contents) {
+  try {
+    return JSON.parse(contents);
+  } catch {
+    // Another process may have just created the file and not yet written its token.
+    return null;
+  }
+}
+
+function processExited(pid) {
+  if (!Number.isInteger(pid) || pid <= 0 || pid === process.pid) return false;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    return error.code === 'ESRCH';
+  }
+}
+
 export class SessionMentions {
-  constructor(cacheDir, projectId, sessionId = randomUUID()) {
+  constructor(cacheDir, projectId, sessionId = randomUUID(), { lockTimeoutMs = 3000, staleLockMs = 10000 } = {}) {
     this.id = sessionId;
     this.dir = join(cacheDir, projectId, 'sessions');
     this.path = join(this.dir, sessionId + '.json');
+    this.lockPath = this.path + '.lock';
+    this.lockTimeoutMs = lockTimeoutMs;
+    this.staleLockMs = staleLockMs;
     this.state = this.readState();
     this.focusListeners = new Set();
     this.deckListeners = new Set();
     this.binderListeners = new Set();
     this.mentionsListeners = new Set();
+  }
+
+  withLock(fn) {
+    mkdirSync(this.dir, { recursive: true });
+    const owner = randomUUID();
+    const deadline = Date.now() + this.lockTimeoutMs;
+    let fd;
+    for (;;) {
+      try {
+        fd = openSync(this.lockPath, 'wx', 0o600);
+        break;
+      } catch (error) {
+        if (error.code !== 'EEXIST') throw error;
+      }
+      try {
+        const contents = readFileSync(this.lockPath, 'utf8');
+        const { mtimeMs } = statSync(this.lockPath);
+        if (Date.now() - mtimeMs >= this.staleLockMs || processExited(lockInfo(contents)?.pid)) {
+          // A different writer may already have reclaimed this lock.
+          if (readFileSync(this.lockPath, 'utf8') === contents) rmSync(this.lockPath, { force: true });
+          continue;
+        }
+      } catch (error) {
+        if (error.code === 'ENOENT') continue;
+        throw error;
+      }
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw new Error('等待会话锁超时：' + this.lockPath);
+      Atomics.wait(backoff, 0, 0, Math.min(10, remaining));
+    }
+    try {
+      try {
+        writeFileSync(fd, JSON.stringify({ pid: process.pid, owner, ts: Date.now() }));
+      } finally {
+        closeSync(fd);
+      }
+      return fn();
+    } finally {
+      try {
+        if (lockInfo(readFileSync(this.lockPath, 'utf8'))?.owner === owner) {
+          rmSync(this.lockPath, { force: true });
+        }
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+      }
+    }
+  }
+
+  update(change) {
+    this.withLock(() => {
+      const state = this.readState();
+      change(state);
+      this.save(state);
+    });
   }
 
   readState() {
@@ -34,9 +112,9 @@ export class SessionMentions {
   getDeckFocus() { return { ...this.state.deck_focus }; }
 
   setDeckFocus(deckId) {
-    const state = this.readState();
-    state.deck_focus = { deck_id: deckId, seq: this.nextFocusSeq(state, 'deck_focus') };
-    this.save(state);
+    this.update(state => {
+      state.deck_focus = { deck_id: deckId, seq: this.nextFocusSeq(state, 'deck_focus') };
+    });
     for (const listener of this.deckListeners) listener(this.getDeckFocus());
   }
 
@@ -48,9 +126,9 @@ export class SessionMentions {
   getBinderFocus() { return { ...this.state.binder_focus }; }
 
   setBinderFocus(binderId) {
-    const state = this.readState();
-    state.binder_focus = { binder_id: binderId, seq: this.nextFocusSeq(state, 'binder_focus') };
-    this.save(state);
+    this.update(state => {
+      state.binder_focus = { binder_id: binderId, seq: this.nextFocusSeq(state, 'binder_focus') };
+    });
     for (const listener of this.binderListeners) listener(this.getBinderFocus());
   }
 
@@ -67,9 +145,9 @@ export class SessionMentions {
   }
 
   setFocus(cardName) {
-    const state = this.readState();
-    state.focus = this.nextCardFocus(state, cardName);
-    this.save(state);
+    this.update(state => {
+      state.focus = this.nextCardFocus(state, cardName);
+    });
     for (const listener of this.focusListeners) listener(this.getFocus());
   }
 
@@ -83,32 +161,35 @@ export class SessionMentions {
 
   save(state) {
     state.version++;
-    mkdirSync(this.dir, { recursive: true });
     const tmp = join(this.dir, randomUUID() + '.tmp');
-    writeFileSync(tmp, JSON.stringify(state), { mode: 0o600 });
-    renameSync(tmp, this.path);
-    this.state = state;
+    try {
+      writeFileSync(tmp, JSON.stringify(state), { mode: 0o600 });
+      renameSync(tmp, this.path);
+      this.state = state;
+    } finally {
+      rmSync(tmp, { force: true });
+    }
   }
 
   recordMentions(cards, source, { focusCard } = {}) {
     if (!cards.length && !focusCard) return [];
-    const state = this.readState();
-    const entries = new Map(state.cards.map(row => [row.en_name.toLowerCase(), row]));
-    const step = state.version + 1;
     const updated = [];
-    for (const item of cards) {
-      const card = typeof item === 'string' ? { en_name: item } : item;
-      const name = card.en_name.trim();
-      const key = name.toLowerCase();
-      const old = entries.get(key);
-      const row = { ...old, ...card, en_name: name, source, first_step: old?.first_step ?? step,
-        last_step: step, last_order: updated.length, mentions: (old?.mentions || 0) + (card.mentions || 1) };
-      entries.set(key, row);
-      updated.push(row);
-    }
-    state.cards = [...entries.values()];
-    if (focusCard) state.focus = this.nextCardFocus(state, focusCard);
-    this.save(state);
+    this.update(state => {
+      const entries = new Map(state.cards.map(row => [row.en_name.toLowerCase(), row]));
+      const step = state.version + 1;
+      for (const item of cards) {
+        const card = typeof item === 'string' ? { en_name: item } : item;
+        const name = card.en_name.trim();
+        const key = name.toLowerCase();
+        const old = entries.get(key);
+        const row = { ...old, ...card, en_name: name, source, first_step: old?.first_step ?? step,
+          last_step: step, last_order: updated.length, mentions: (old?.mentions || 0) + (card.mentions || 1) };
+        entries.set(key, row);
+        updated.push(row);
+      }
+      state.cards = [...entries.values()];
+      if (focusCard) state.focus = this.nextCardFocus(state, focusCard);
+    });
     if (focusCard) for (const listener of this.focusListeners) listener(this.getFocus());
     this.notifyMentions();
     return updated;
@@ -131,10 +212,10 @@ export class SessionMentions {
   }
 
   clearMentions() {
-    const state = this.readState();
-    state.cleared = Math.max(state.cleared, this.state.cleared) + 1;
-    state.cards = [];
-    this.save(state);
+    this.update(state => {
+      state.cleared = Math.max(state.cleared, this.state.cleared) + 1;
+      state.cards = [];
+    });
     this.notifyMentions();
   }
 }

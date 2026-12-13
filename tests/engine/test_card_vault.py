@@ -760,12 +760,24 @@ class VaultTest(unittest.TestCase):
                 swap(conn, args)
             error = str(caught.exception)
             for fragment in ("换入换出张数须相等，保持 100 张（换出 103 张，换入 10 张，差 93 张）",
-                             "换出重复：Alpha / Omega（2 条，共 3 张）", "换出多张：ALPHA // OMEGA（2 张）",
+                             "换出重复：Alpha / Omega（3 条，共 4 张）", "换出多张：ALPHA // OMEGA（2 张）",
                              "97 张", "换入重复：Left / Right（2 条，共 4 张）", "Delta（4 条，共 5 张）",
                              "换入多张：Delta（2 张）", "无法唯一解析：Unknown", "不在套牌：Beta",
                              "换出超量：Alpha // Omega（需 4，当前 1）", "Forest（需 97，当前 96）"):
                 self.assertIn(fragment, error)
             self.assertNotIn("无法唯一解析：Left", error)
+
+    def test_swap_mismatch_keeps_distinct_exact_slash_names(self):
+        from card_vault.catalog import catalog
+        from card_vault.operations import swap
+        from types import SimpleNamespace
+        with closing(connect(self.db)) as conn:
+            for name in ("A / B", "A // B"):
+                catalog(conn, name)
+            args = SimpleNamespace(deck_id="01", out=["A / B", "A // B"], in_cards=["Beta"], in_spec=None)
+            with self.assertRaisesRegex(ValueError, "换出 2 张，换入 1 张，差 1 张") as caught:
+                swap(conn, args)
+            self.assertNotIn("换出重复", str(caught.exception))
 
     def test_swap_zero_outgoing_validates_incoming_and_handles_unnamed_specs(self):
         from card_vault.operations import swap
@@ -1072,6 +1084,9 @@ class VaultTest(unittest.TestCase):
             self.assertEqual(aliases["hero // partner"], "One")
             records = [dict(a, name=n, flavor_name="Hero") for n in ("Alpha", "Alpha // Omega")]
             aliases = apply_metadata(conn, records, ["Hero"])
+            self.assertIsNone(aliases["hero"])
+            self.assertTrue(conn.execute("SELECT 1 FROM cards WHERE en_name='Alpha'").fetchone())
+            aliases = apply_metadata(conn, records, ["Alpha"])
             self.assertEqual(aliases["hero"], "Alpha // Omega")
 
     def test_snapshot_chinese_source_alias_on_protected_card(self):

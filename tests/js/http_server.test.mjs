@@ -4,7 +4,8 @@ import { request, Server } from 'node:http';
 import { connect } from 'node:net';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { startHttp, preferredPort } from '../../plugins/mtg-card-viewer/server/http_server.mjs';
@@ -157,6 +158,87 @@ test('D7 同会话实例合并提及增量、保留清空结果且三类焦点�
     }
   }
   assert.equal(open().listMentions()[0].en_name, 'Y');
+});
+
+test('多进程同时登记不丢提及，改焦点不回退清空计数或恢复旧牌', { timeout: 15000 }, async t => {
+  const cache = mkdtempSync(join(tmpdir(), 'wb-concurrent-session-'));
+  t.after(() => rmSync(cache, { recursive: true, force: true }));
+  const moduleUrl = new URL('../../plugins/mtg-card-viewer/server/session_mentions.mjs', import.meta.url);
+  const rounds = 20;
+  const script = `
+    import { SessionMentions } from ${JSON.stringify(moduleUrl.href)};
+    const [cache, action, id, rounds] = process.argv.slice(1);
+    const session = new SessionMentions(cache, 'aaaa', 'shared');
+    // Widen the read/write gap so both processes contend even on fast disks.
+    const read = session.readState.bind(session);
+    const pause = new Int32Array(new SharedArrayBuffer(4));
+    session.readState = () => {
+      const state = read();
+      Atomics.wait(pause, 0, 0, 2);
+      return state;
+    };
+    process.once('message', () => {
+      for (let i = 0; i < rounds; i++) {
+        if (action === 'record') session.recordMentions(['X', id + '-' + i], 'tool');
+        if (action === 'focus') session.setDeckFocus(String(i));
+        if (action === 'clear') session.clearMentions();
+      }
+      process.disconnect();
+    });
+    process.send('ready');
+  `;
+  async function race(...actions) {
+    const children = actions.map((action, i) => spawn(process.execPath,
+      ['--input-type=module', '-e', script, cache, action, String(i), String(rounds)],
+      { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] }));
+    const exits = children.map(child => once(child, 'exit'));
+    try {
+      await Promise.all(children.map((child, i) => Promise.race([
+        once(child, 'message'), exits[i].then(() => { throw new Error('子进程提前退出'); }),
+      ])));
+      for (const child of children) child.send('start');
+      for (const result of await Promise.all(exits)) assert.deepEqual(result, [0, null]);
+    } finally {
+      for (const child of children) if (child.exitCode === null) child.kill();
+    }
+  }
+  const session = new SessionMentions(cache, 'aaaa', 'shared');
+  await race('record', 'record');
+  const { cards, version } = session.readState();
+  assert.equal(version, 2 * rounds);
+  assert.equal(cards.length, 2 * rounds + 1);
+  assert.equal(cards.find(c => c.en_name === 'X').mentions, 2 * rounds);
+  await race('clear', 'focus');
+  const state = session.readState();
+  assert.deepEqual(state.cards, []);
+  assert.equal(state.cleared, rounds);
+  assert.equal(state.deck_focus.seq, rounds);
+  assert.equal(state.version, 4 * rounds);
+  assert.equal(existsSync(session.lockPath), false);
+});
+
+test('会话锁回收退出进程和过期残锁，活锁超时拒写且只释放自己的锁', t => {
+  const cache = mkdtempSync(join(tmpdir(), 'wb-session-lock-'));
+  t.after(() => rmSync(cache, { recursive: true, force: true }));
+  const session = new SessionMentions(cache, 'aaaa', 'shared', { lockTimeoutMs: 30, staleLockMs: 1000 });
+  mkdirSync(session.dir, { recursive: true });
+  const lock = session.path + '.lock';
+  const exited = spawnSync(process.execPath, ['-e', '']);
+  assert.equal(exited.status, 0);
+  writeFileSync(lock, JSON.stringify({ pid: exited.pid, owner: 'gone' }));
+  session.recordMentions(['X'], 'tool');
+  assert.equal(existsSync(lock), false);
+  writeFileSync(lock, '');
+  utimesSync(lock, 0, 0);
+  session.onBinderFocusChange(() => assert.equal(existsSync(lock), false));
+  session.setBinderFocus('pool');
+  assert.equal(existsSync(lock), false);
+  const other = JSON.stringify({ pid: process.pid, owner: 'other' });
+  session.withLock(() => writeFileSync(lock, other));
+  assert.equal(readFileSync(lock, 'utf8'), other);
+  assert.throws(() => session.clearMentions(), /会话锁.*超时/);
+  assert.equal(readFileSync(lock, 'utf8'), other);
+  assert.deepEqual(session.readState().cards.map(row => row.en_name), ['X']);
 });
 
 test('D5 SSE 首帧回放会话中已有的三类焦点', { timeout: 5000 }, async t => {

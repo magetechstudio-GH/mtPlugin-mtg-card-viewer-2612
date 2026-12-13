@@ -459,7 +459,8 @@ def _swap_diagnostics(conn, did, outgoing, incoming):
             qty = spec["qty"]
             name = raw.strip() if isinstance(raw, str) else ""
             if name:
-                key = normalize_dfc_slash(name).casefold()
+                found = exact_cards(conn, name)
+                key = (found[0]["en_name"] if len(found) == 1 else normalize_dfc_slash(name)).casefold()
                 labels.setdefault(key, name)
                 counts[key] += 1
                 totals[key] += qty

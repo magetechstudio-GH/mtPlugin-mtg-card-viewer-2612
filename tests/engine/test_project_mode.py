@@ -342,6 +342,48 @@ class ProjectTest(unittest.TestCase):
             self.assertEqual(slots["Sol Ring"], {("abc", "2", "", ""): 1})
         self.audit()
 
+    def test_blocked_flavor_preserves_active_commander_and_printing(self):
+        self.call("init")
+        other, forest = json.loads(self.metadata.read_text())["data"][:2]
+        other.update(name="Other", set="abc", collector_number="1")
+        self.metadata.write_text(json.dumps([other, forest]))
+        self.file.write_text("99 Forest\n1 Other (ABC) 1\n")
+        args = ("deck", "import", "auto", self.file, "--owner", "--default-source", "new",
+                "--metadata-json", self.metadata)
+        old = self.call(*args, "--import-printings")["data"]["deck_id"]
+        self.call("catalog", "upsert", "Alpha", "--category", "生物", "--color-identity", "G")
+
+        def commander_bytes():
+            cards = self.call("deck", "show", old)["data"]["cards"]
+            commander = next(c for c in cards if c["role"] == "commander")
+            return json.dumps(commander, ensure_ascii=False).encode()
+
+        before = commander_bytes()
+        self.assertEqual(self.slot_printings(old)["Other"], {("abc", "1", "", ""): 1})
+        self.file.write_text("99 Forest\n1 Alpha\n")
+        other.update(name="Other // Back", flavor_name="Alpha")
+        self.metadata.write_text(json.dumps([other, forest]))
+        result = self.call(*args, "--title", "新套牌")
+        self.assertEqual(result["data"]["commander_color_identity"], {"Alpha": "G"})
+        self.assertEqual([w for w in result["warnings"] if "跨界异名" in w], [])
+        self.assertEqual(commander_bytes(), before)
+        self.assertEqual(self.slot_printings(old)["Other"], {("abc", "1", "", ""): 1})
+
+    def test_conflicting_flavors_fail_before_rename_or_catalog(self):
+        self.call("init")
+        self.call("catalog", "upsert", "Other", "--category", "生物", "--color-identity", "G")
+        self.file.write_text("99 Forest\n1 Hero / Partner\n")
+        self.metadata.write_text(json.dumps([
+            dict(name="Other // Back", flavor_name="Hero / Partner"),
+            dict(name="Second", flavor_name="Hero // Partner")]))
+        with patch.object(deck_input, "rename_card", wraps=deck_input.rename_card) as rename, \
+                patch.object(deck_input, "catalog", wraps=deck_input.catalog) as catalog:
+            result = self.call("deck", "import", "auto", self.file, "--owner", "--default-source", "new",
+                               "--metadata-json", self.metadata, ok=False)
+        self.assertIn("元数据别名冲突", str(result["errors"]))
+        rename.assert_not_called()
+        catalog.assert_not_called()
+
     def test_literal_slash_commander_ignores_unrequested_double_slash_snapshot(self):
         self.call("init")
         for name in ("A", "A / B", "A // B"):

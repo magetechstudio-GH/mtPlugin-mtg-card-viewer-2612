@@ -385,14 +385,37 @@ def apply_metadata(conn, records, names, *, preserve_existing_decks=False, mappe
         if norm != raw and not conn.execute("SELECT 1 FROM cards WHERE casefold(en_name)=?", (raw,)).fetchone():
             requested.add(norm)
     canonical_names = {(r.get("name") or r["en_name"]).casefold() for r in records}
+
+    def blocked(fkey):
+        return fkey in aliases or fkey in canonical_names or conn.execute(
+            "SELECT 1 FROM cards WHERE casefold(en_name)=?", (fkey,)).fetchone() is not None
+
+    # Decide eligibility against the original catalog, before any rename or upsert.
+    flavor_owners = defaultdict(set)
+    flavor_keys = {}
+    for r in records:
+        key = (r.get("name") or r["en_name"]).casefold()
+        for flavor in _record_flavor_names(r):
+            fkey = flavor.casefold()
+            norm_f = normalize_dfc_slash(fkey)
+            if blocked(fkey) or (norm_f != fkey and blocked(norm_f) and fkey not in requested):
+                continue
+            flavor_keys[fkey] = norm_f
+            flavor_owners[norm_f].add(key)
+
+    for fkey, norm_f in flavor_keys.items():
+        if norm_f in requested and len(flavor_owners[norm_f]) > 1:
+            aliases[fkey] = aliases[norm_f] = None
+
     flavor_candidates = defaultdict(list)
     for r in records:
         name = r.get("name") or r["en_name"]
         front, separator, _ = name.partition(" // ")
         key = name.casefold()
-        flavors = _record_flavor_names(r)
-        candidate_keys = {key, front.casefold()} | {f.casefold() for f in flavors}
-        candidate_keys.update(normalize_dfc_slash(f).casefold() for f in flavors)
+        usable_flavors = [f for f in _record_flavor_names(r)
+                          if f.casefold() in flavor_keys and f.casefold() not in aliases]
+        candidate_keys = {key, front.casefold()} | {f.casefold() for f in usable_flavors}
+        candidate_keys.update(flavor_keys[f.casefold()] for f in usable_flavors)
         if requested.isdisjoint(candidate_keys):
             continue
         existing = [n for n, in conn.execute(
@@ -412,10 +435,10 @@ def apply_metadata(conn, records, names, *, preserve_existing_decks=False, mappe
             active_fronts[front.casefold()].add(name)
         else:
             name = target or name
-        for flavor in flavors:
+        for flavor in usable_flavors:
             fkey = flavor.casefold()
             flavor_candidates[fkey].append((flavor, name))
-            norm_f = normalize_dfc_slash(flavor).casefold()
+            norm_f = flavor_keys[fkey]
             if norm_f != fkey:
                 flavor_candidates[norm_f].append((flavor, name))
         if zh.strip() and zh != "—":
@@ -436,8 +459,7 @@ def apply_metadata(conn, records, names, *, preserve_existing_decks=False, mappe
             if present or r.get(field):
                 conn.execute(f"UPDATE cards SET {field}=1 WHERE en_name=? AND {field}=0", (name,))
     for fkey, candidates in flavor_candidates.items():
-        if fkey in aliases or fkey in canonical_names or conn.execute(
-                "SELECT 1 FROM cards WHERE casefold(en_name)=?", (fkey,)).fetchone():
+        if blocked(fkey):
             continue
         # Both spellings must see conflicts in the shared normalized alias.
         variants = flavor_candidates[normalize_dfc_slash(fkey)]
