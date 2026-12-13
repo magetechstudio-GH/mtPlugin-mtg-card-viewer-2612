@@ -1,0 +1,59 @@
+tests/js/viewer.test.mjs
+  s_c058f255c3f8c2::t_465d3c4cd839bf 1477-1481
+plugins/mtg-card-viewer/core/public/index.html
+  s_c058f255c3f8c2::t_465d3c4cd839bf 14
+plugins/mtg-card-viewer/core/vault_client.mjs
+  s_c058f255c3f8c2::t_a563c115ccfa08 257-264
+tests/js/binders_viewer.test.mjs
+  s_c058f255c3f8c2::t_465d3c4cd839bf 1055-1059
+tests/js/vault_client.test.mjs
+  s_c058f255c3f8c2::t_599620bd56b76d 412-414,416,418,420
+plugins/mtg-card-viewer/server/mcp_transport.mjs
+  s_c058f255c3f8c2::t_a563c115ccfa08 11,15,18,20-21,56,58-62,64-75,77
+  s_c058f255c3f8c2::t_0fb1bb3acbaac1 30-34
+plugins/mtg-card-viewer/core/public/binders.html
+  s_c058f255c3f8c2::t_465d3c4cd839bf 14
+tests/js/http_server.test.mjs
+  s_c058f255c3f8c2::t_a92b0c2432c5a3 702-708,710-720
+  s_c058f255c3f8c2::t_4de5dbead99616 641-701,721-722,724,726-727,729-740,742-759,761-797
+  s_c058f255c3f8c2::t_982b64e5c0ed52 723,725,728,741
+  s_c058f255c3f8c2::t_a6ac88d4032534 709
+  s_c058f255c3f8c2::t_599620bd56b76d 3-6
+  s_c058f255c3f8c2::t_34010aafaed1bf 760
+docs/ARCHITECTURE.md
+  s_c058f255c3f8c2::t_1191864b04c356 22-26,78
+plugins/mtg-card-viewer/server/http_server.mjs
+  s_c058f255c3f8c2::t_0fb1bb3acbaac1 4,40-41,43-78,81-86,89-97,101-103,105,114,147-150,163,177,188,214-218,220-225,228,239-240,243-255,258-278,281
+  s_c058f255c3f8c2::t_34010aafaed1bf 79-80
+plugins/mtg-card-viewer/core/public/decks.html
+  s_c058f255c3f8c2::t_465d3c4cd839bf 18
+tests/js/decks_viewer.test.mjs
+  s_c058f255c3f8c2::t_465d3c4cd839bf 1164-1168
+plugins/mtg-card-viewer/server/mcp_server.mjs
+  s_c058f255c3f8c2::t_679de4e770618f 79,98-114,119,140-141,155-159,170,174,180-181,192-195,222-242,247,251-252,254-255,355,357-364,389
+tests/js/stdio_client.mjs
+  s_c058f255c3f8c2::t_599620bd56b76d 20-24
+tests/js/mcp_server.test.mjs
+  s_c058f255c3f8c2::t_a92b0c2432c5a3 577-598,600-602,768-770
+  s_c058f255c3f8c2::t_a6ac88d4032534 599
+  s_c058f255c3f8c2::t_be58e82e2ebab4 709-718,723,732-767,771-779,781-798
+  s_c058f255c3f8c2::t_0dc064decd8193 5-6,542-550,555-556,569
+  s_c058f255c3f8c2::t_3f4b1be3465352 719-722,724-731,780
+  s_c058f255c3f8c2::t_ab9a8e3e86e2d5 576,603-708
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "90b7f51611a0c4571db095e206f919ea2cf50ef5",
+  "prompts": {},
+  "sessions": {
+    "s_c058f255c3f8c2": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26db5-a19b-7852-b96c-53822cfe8735",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}
