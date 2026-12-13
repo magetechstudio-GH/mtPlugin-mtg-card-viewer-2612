@@ -15,6 +15,7 @@ const meta = name => document.querySelector('meta[name="' + name + '"]')?.conten
 const project = params('project') || meta('viewer-project');
 const connection = window.createViewerConnection({
   project, host, meta, inactive: () => suspended || singleton?.isDormant(),
+  eventQuery: state => singleton?.eventQuery(state),
   stop() { clearTimeout(timer); },
   onEvent: receiveEvent,
   onStreamState: schedulePoll,
@@ -99,6 +100,7 @@ function applyFocus(focus, keepSelection = false) {
 }
 
 function receiveEvent(event, data) {
+  if (singleton?.receive(event, data)) return;
   if (event === 'focus') applyFocus(data);
   if (event === 'snapshot') {
     applyFocus(data.focus, !hasSnapshot && pinned);
@@ -681,7 +683,7 @@ function onResume() {
   void poll();
 }
 const singleton = window.MTGViewerSingleton?.createController({
-  kind: 'card', scope: project || 'default', onSuspend, onResume: onResume,
+  kind: 'card', scope: project || 'default', onSuspend, onResume, reportPageState: connection.reportPageState,
   onCommand(cmd) { if (cmd?.action === 'focus_card' && cmd.card) void selectCard(cmd.card, true); },
   onDormantChange(dormant) {
     const notice = $('singleton-dormant');

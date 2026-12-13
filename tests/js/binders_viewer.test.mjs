@@ -43,7 +43,7 @@ function element(tag) {
   });
 }
 const reply = (data,status = 200) => ({ok:status < 400,status,json:async () => structuredClone(data)});
-async function panel({state = snapshot(),storage = new Map(),id = bid,loopback = '',response,binderServer,readDetail,cardDetail,cardResponse,cardVault = {found:false},health = assert.fail,skipSse = true,framed = false,historyState} = {}) {
+async function panel({state = snapshot(),storage = new Map(),id = bid,loopback = '',response,binderServer,readDetail,cardDetail,cardResponse,cardVault = {found:false},health = assert.fail,skipSse = true,framed = false,historyState,viewerPageResponse} = {}) {
   const nodes = new Map();
   for (const [tagMarkup, tag, id] of html.matchAll(/<(\w+)\b[^>]*\bid="([^"]+)"[^>]*>/g)) {
     const node = element(tag);
@@ -57,16 +57,17 @@ async function panel({state = snapshot(),storage = new Map(),id = bid,loopback =
   const modes = ['zh','en'].map(mode => Object.assign(element('button'),{dataset:{mode}}));
   const docNodes = new Map(['main','header.toolbar','.info-pane'].map(k => [k,element('div')]));
   const timers = [], listeners = new Map(), peers = [], requests = [], observed = new Set(), imageSignals = [];
-  let owner, observe, eventController;
-  const controller = {isTopLevel:()=>!framed,isDormant:()=>false,windowTarget:kind=>'test-'+kind,
-    openPeer(...args) { peers.push(args); return true; },reclaim() { owner.onDormantChange(false); owner.onResume(); }};
+  let owner, controller, observe, eventController;
   const window = {__MTG_HOST__:{skipSse,browserUrl:loopback},confirm:()=>true,
     addEventListener(k,fn) { listeners.set(k,fn); }, removeEventListener(k,fn) { if (listeners.get(k) === fn) listeners.delete(k); },
     matchMedia:()=>({matches:false,addEventListener(){}})};
   const location = new URL('http://localhost/binders?project=p'+(id ? '&binder='+id : ''));
-  const document = {documentElement:element('html'),createElement:element,createTextNode:textNode,getElementById:get,addEventListener(){},
+  const document = {documentElement:element('html'),createElement:element,createTextNode:textNode,getElementById:get,
+    addEventListener(k,fn) { listeners.set(k,fn); },
     querySelector:q => q === 'dialog[open]' ? [...nodes.values()].find(n => n.tag === 'dialog' && n.open) : q.startsWith('meta') ? {content:q.includes('viewer-token') ? token : q.includes('viewer-project') ? 'p' : ''} : docNodes.get(q),
     querySelectorAll:q => q === '[data-mode]' ? modes : q === '[data-close]' ? modalClose : []};
+  window.top = framed ? {} : window;
+  window.document = document;
   const storageAPI = {getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v),removeItem:k=>storage.delete(k)};
   const timer = (fn,ms) => { timers.push({fn,ms}); return timers.length; };
   const ctx = {window,document,location,URL,URLSearchParams,crypto:{randomUUID},AbortController,TextDecoder,Blob,
@@ -93,6 +94,7 @@ async function panel({state = snapshot(),storage = new Map(),id = bid,loopback =
       if (route === '/api/card/printings') return reply({truncated:true,printings:[{set_code:'cmm',collector_number:'410',set_name:'Commander Masters',langs:['zhs','en'],finishes:['foil','nonfoil']}]});
       if (route === '/api/search') return reply({results:[{en_name:url.searchParams.get('q'),zh_name:'测试牌'}]});
       if (route === '/api/health') return health(url.searchParams);
+      if (route === '/api/viewer-page') return viewerPageResponse || reply({active:false});
       if (route === '/api/events') {
         return {ok:true,body:new ReadableStream({start(c) { eventController=c; opts.signal.addEventListener('abort',()=>{ try { c.close(); } catch {} }); }})};
       }
@@ -109,14 +111,20 @@ async function panel({state = snapshot(),storage = new Map(),id = bid,loopback =
   runInNewContext(asset('mana_symbols.js'), ctx);
   runInNewContext(asset('viewer_connection.js'), ctx);
   runInNewContext(asset('viewer_singleton.js'),ctx);
-  window.MTGViewerSingleton.createController = config => { owner = config; return controller; };
+  const createController = window.MTGViewerSingleton.createController;
+  window.MTGViewerSingleton.createController = config => {
+    owner = config;
+    controller = createController(config);
+    controller.openPeer = (...args) => { peers.push(args); return true; };
+    return controller;
+  };
   runInNewContext(script,ctx); await wait();
   const change = (id,value,event = 'onchange') => { const n = get(id); n.value = String(value); return n[event]?.(); };
   const submit = id => get(id).onsubmit({preventDefault(){}});
   const chip = (id,value) => get(id).children.find(b => b.value === value);
   const rendered = () => allNodes(get('groups'));
   const find = (text,root = get('groups')) => allNodes(root).find(n => n.tag === 'button' && n.textContent === text);
-  return {get,owner,change,submit,chip,rendered,find,ctx,state,storage,requests,peers,timers,listeners,observed,imageSignals,
+  return {get,owner,controller,change,submit,chip,rendered,find,ctx,state,storage,requests,peers,timers,listeners,observed,imageSignals,
     intersect:()=>observe([...observed].map(target=>({target,isIntersecting:true}))),
     disconnect:() => eventController.error(new TypeError('Failed to fetch')),
     sendEvent:(kind,data) => eventController.enqueue(new TextEncoder().encode('event: '+kind+'\ndata: '+JSON.stringify(data)+'\n\n')),
@@ -420,7 +428,7 @@ test('跨容器草稿、混放、版本属性、格内排序与移动、恢复�
   p.find('移走',p.get('slot-entries').children[0]).click(); assert.equal(p.get('dest').value,'pool'); p.submit('entry-form');
   p.get('slot-modal').close();
   assert.equal(p.get('draft-count').textContent,'有 6 项未保存修改：容器 1 · 新增 2 · 修改 1 · 移动 2 · 删除 0');
-  assert.equal(p.requests.filter(r=>r.body).length,0);
+  assert.equal(p.requests.filter(r=>r.url.pathname === '/api/binders/apply').length,0);
   const saved = storage.get(storageKey);
   p.owner.onCommand({action:'focus_binder',binderId:'pool'}); assert.equal(storage.get(storageKey),saved);
   assert.equal(p.get('scope-title').textContent,'未入册牌仓');
@@ -429,7 +437,7 @@ test('跨容器草稿、混放、版本属性、格内排序与移动、恢复�
   await p.get('draft-preview').click(); assert.ok(p.get('save-modal').open); assert.equal(p.get('confirm-save').disabled,false);
   assert.match(p.get('save-status').textContent,/12/); assert.ok(allNodes(p.get('save-details')).some(n=>n.textContent==='本次将移动一条'));
   await p.get('confirm-save').click();
-  assert.deepEqual(p.requests.filter(r=>r.body).map(r=>r.body.dry_run),[true,false]);
+  assert.deepEqual(p.requests.filter(r=>r.url.pathname === '/api/binders/apply').map(r=>r.body.dry_run),[true,false]);
   assert.equal(storage.has(storageKey),false); assert.ok(p.get('draft-bar').hidden); assert.equal(p.listeners.has('beforeunload'),false);
   assert.equal(p.get('binder-select').value,'bd_99');
 });
@@ -456,7 +464,7 @@ test('服务端 409 后按字段重放，两种冲突选择、再次预演与确
 test('无重叠的 409 自动再次预演，放弃草稿立即移除离页监听',async () => {
   const p = await panel(); p.find('+').click(); p.state.entries[0].note = '外部备注'; p.state.state_revision = 'b'.repeat(64);
   await p.get('draft-preview').click();
-  assert.deepEqual(p.requests.filter(r=>r.body).map(r=>r.body.expected_revision),['a'.repeat(64),'b'.repeat(64)]);
+  assert.deepEqual(p.requests.filter(r=>r.url.pathname === '/api/binders/apply').map(r=>r.body.expected_revision),['a'.repeat(64),'b'.repeat(64)]);
   assert.equal(p.get('confirm-save').disabled,false);
   p.get('save-modal').close(); await p.get('draft-discard').click(); assert.equal(p.listeners.has('beforeunload'),false);
 });
@@ -480,9 +488,12 @@ test('Schema v4 只读与未入册空状态',async () => {
   p.get('view-binder').click(); assert.ok(p.find('+ 新建牌册').disabled);
   assert.equal(p.requests.some(r=>r.body),false);
 });
-test('单例聚焦、两种休眠原因、回收、侧边栏链接与独立的可见性轮询',async () => {
+test('牌册聚焦、休眠提示、手动接管、侧边栏链接与草稿不断流',async () => {
   const p = await panel({skipSse:false});
-  assert.equal(p.owner.kind,'binders'); assert.equal(p.owner.scope,'p'); assert.equal(p.owner.initialCommand.binderId,bid);
+  const stream = () => p.requests.filter(r => r.url.pathname === '/api/events').at(-1);
+  const busy = () => p.requests.filter(r => r.url.pathname === '/api/viewer-page').at(-1);
+  assert.equal(p.owner.kind,'binders'); assert.equal(p.owner.scope,'p');
+  assert.equal(stream().url.searchParams.get('binder'),bid);
   p.get('nav-card').click(); p.get('nav-decks').click();
   assert.deepEqual(p.peers.map(a=>a[0]),['card','decks']);
   p.sendEvent('binder_focus',{binder_id:'all',seq:1}); await wait(); assert.equal(p.get('binder-select').value,'all');
@@ -491,15 +502,57 @@ test('单例聚焦、两种休眠原因、回收、侧边栏链接与独立的�
   const before = p.requests.length; p.ctx.document.hidden = true; await poll(); assert.equal(p.requests.length,before);
   p.ctx.document.hidden = false; await poll(); assert.match(p.get('shown').textContent,/显示 13 张/);
   p.find('+').click(); const draft = p.storage.get(storageKey);
+  assert.deepEqual(busy().body,{pageId:p.controller.pageId,kind:'binders',busy:true});
   p.sendEvent('binder_updated',{revision:'c'.repeat(64)}); await wait(); assert.equal(p.get('external-update-banner').hidden,false);
-  p.owner.onSuspend(); p.owner.onDormantChange(true,{reason:'superseded_dirty'}); assert.match(p.get('singleton-dormant-text').textContent,/草稿已保留/);
+  p.sendEvent('superseded',{reason:'replaced'}); await wait();
+  assert.match(p.get('singleton-dormant-text').textContent,/另一标签页已接管。草稿已保留/);
   assert.ok(!p.get('draft-preview').disabled); assert.equal(p.owner.canYield(),false); assert.equal(p.storage.get(storageKey),draft);
   p.get('singleton-reclaim').click(); await wait(); assert.ok(p.get('singleton-dormant').hidden);
-  p.owner.onDormantChange(true,{reason:'peer_dirty'}); assert.match(p.get('singleton-dormant-text').textContent,/另一标签页有未保存/);
+  assert.equal(stream().url.searchParams.has('binder'),false);
+  assert.equal(stream().url.searchParams.get('busy'),'1');
+  p.sendEvent('superseded',{reason:'peer_dirty'}); await wait();
+  assert.equal(p.get('singleton-dormant-text').textContent,'另一个牌册页有未保存的改动（或旧页面尚未释放）。本页草稿已保留，待对方保存或关闭后可点此接管。');
+  assert.equal(p.storage.get(storageKey),draft);
+  p.get('singleton-reclaim').click(); await wait();
+  const signal = stream().opts.signal;
+  p.ctx.document.hidden = true; p.listeners.get('visibilitychange')();
+  assert.equal(signal.aborted,false);
+  await p.get('draft-discard').click();
+  assert.deepEqual(busy().body,{pageId:p.controller.pageId,kind:'binders',busy:false});
+  assert.equal(signal.aborted,true);
+  assert.equal(p.controller.isDormant(),false);
+  p.ctx.document.hidden = false; p.listeners.get('visibilitychange')(); await wait();
+  p.sendEvent('superseded',{reason:'peer_dirty'}); await wait();
+  assert.match(p.get('singleton-dormant-text').textContent,/另一标签页有未保存/);
   const wide = await panel({loopback:'http://127.0.0.1:48321/decks?project=p&deck=01'});
   assert.equal(wide.get('open-wide').href,'http://127.0.0.1:48321/binders?project=p&binder='+bid);
   assert.equal(wide.get('nav-decks').target,'_blank'); assert.equal(wide.get('nav-card').href,'http://127.0.0.1:48321/?project=p');
 });
+test('忙状态上报令牌失效后立即重连并登记草稿，释放令牌失效时结束订阅',async () => {
+  const p = await panel({skipSse:false,viewerPageResponse:reply({error_code:'VIEWER_TOKEN_INVALID'},403)});
+  const streams = () => p.requests.filter(r => r.url.pathname === '/api/events');
+  const [first] = streams();
+  assert.equal(first.url.searchParams.get('busy'),'0');
+  const before = p.requests.length;
+  p.find('+').click();
+  p.ctx.document.hidden = true;
+  p.listeners.get('visibilitychange')();
+  await wait();
+  assert.equal(first.opts.signal.aborted,true);
+  assert.equal(streams().length,2);
+  const next = streams().at(-1);
+  assert.equal(next.opts.method,'GET');
+  assert.deepEqual(Object.fromEntries(next.url.searchParams),{kind:'binders',pageId:p.controller.pageId,busy:'1',claim:'0',project:'p'});
+  assert.deepEqual(p.requests.slice(before).map(r => r.url.pathname),['/api/viewer-page','/api/events']);
+  assert.deepEqual(p.requests[before].body,{pageId:p.controller.pageId,kind:'binders',busy:true});
+  assert.ok(p.storage.has(storageKey));
+  p.listeners.get('pagehide')();
+  await wait();
+  assert.equal(next.opts.signal.aborted,true);
+  assert.equal(streams().length,2);
+  assert.deepEqual(p.requests.at(-1).body,{pageId:p.controller.pageId,kind:'binders',release:true});
+});
+
 test('CSP、DOM 安全、主题切换与 WCAG AA 实际文字色组合',async () => {
   assert.doesNotMatch(html+script,/innerHTML|src=["']https?:/);
   assert.match(html,/connect-src 'self'/); assert.match(html,/default-src 'self'/);
@@ -1050,5 +1103,5 @@ test('顶层页未开 inPlaceNav 时套牌链接仍走单例窗口目标', async
   await p.find('阳光戒指 · Sol Ring').click();
   const deckA = allNodes(p.get('assets')).find(n => n.tag === 'a' && n.textContent.includes('测试套'));
   assert.ok(deckA, '套牌链接存在');
-  assert.equal(deckA.target, 'test-decks');
+  assert.equal(deckA.target, 'mtg-viewer:decks:p');
 });
