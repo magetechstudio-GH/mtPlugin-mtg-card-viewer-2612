@@ -301,6 +301,86 @@ class ProjectTest(unittest.TestCase):
                                            "--default-lang", "zhongwen", ok=False)["errors"]))
         self.audit()
 
+    def test_flavor_printing_mismatch_only_skips_the_bad_line_and_replays(self):
+        self.call("init")
+        self.file.write_text("Commander:\n1 Front\nDeck:\n95 Forest\n1 Mask (ABC) 1\n"
+                             "1 Mask (ABC) 1\n1 Mask (ABC) 2\n1 Sol Ring (ABC) 2\n")
+        front, forest, ring, _ = json.loads(self.metadata.read_text())["data"]
+        ring.update(set="abc", collector_number="2")
+        batches = []
+        def reply(url, *, data, **kwargs):
+            if not data:
+                self.assertIn("/cards/search?", url)
+                return {"data": []}
+            ids = json.loads(data)["identifiers"]
+            batches.append(ids)
+            if "name" in ids[0]:
+                return {"data": [front, forest, ring]}
+            return {"data": [ring, dict(name="Forest", set="abc", collector_number="1",
+                                        flavor_name="Mask", flavor_names=["Not Listed"])]}
+
+        args = ("deck", "import", "auto", self.file, "--owner", "--import-printings")
+        with patch.object(colors, "scryfall_json_request", reply):
+            result = self.call(*args, "--fetch-scryfall")
+        self.assertEqual(len(batches), 2)
+        self.assertEqual(batches[1], [{"set": "abc", "collector_number": n} for n in ("1", "2")])
+        snapshot = result["data"]["metadata_snapshot"]
+        self.assertEqual(snapshot["mismatched_printings"], [
+            dict(raw_name="Mask", set_code="abc", collector_number="2", actual_name="Sol Ring")])
+        self.assertIn("Forest (ABC) 实为 Sol Ring 的印次，与 Forest 不符，跳过印次导入", result["warnings"])
+        mismatch = dict(raw_name=" MASK ", set_code=" ABC ", collector_number=" 2 ")
+        snapshot["mismatched_printings"] = [None, {}, dict(mismatch, collector_number=1),
+                                             dict(mismatch, raw_name=" "), mismatch]
+        self.metadata.write_text(json.dumps(snapshot))
+        replay = self.call(*args, "--metadata-json", self.metadata, "--title", "回放")
+        self.assertIn("Forest (ABC) 印次与牌名 Forest 不符，跳过印次导入", replay["warnings"])
+        for receipt in (result, replay):
+            self.assertEqual(receipt["data"]["imported_printings"], {"imported": 3, "skipped": 1})
+            self.assertEqual([w for w in receipt["warnings"] if "跨界异名" in w], ["跨界异名已映射为规范名：Mask -> Forest"])
+            slots = self.slot_printings(receipt["data"]["deck_id"])
+            self.assertEqual(slots["Forest"], {("abc", "1", "", ""): 2})
+            self.assertEqual(slots["Sol Ring"], {("abc", "2", "", ""): 1})
+        self.audit()
+
+    def test_flavor_hints_without_import_printings_and_final_rename_warning(self):
+        self.call("init")
+        self.file.write_text("99 Forest\n1 Front\n")
+        self.call("deck", "import", "01", self.file, "--owner")
+        self.file.write_text("99 Forest\n1 Hero / Alter (DEF) 3\n")
+        front, forest = json.loads(self.metadata.read_text())["data"][:2]
+        front.update(flavor_name="Hero / Alter")
+        with patch.object(deck_input, "fetch_metadata", return_value={"data": [front, forest]}) as fetch:
+            result = self.call("deck", "import", "02", self.file, "--owner", "--fetch-scryfall",
+                               "--commander", "Hero / Alter")
+        fetch.assert_called_once_with(["Forest", "Hero // Alter"], hints={"Hero // Alter": [("DEF", "3")]})
+        self.assertEqual([w for w in result["warnings"] if "跨界异名" in w],
+                         ["跨界异名已映射为规范名：Hero / Alter -> Front // Back"])
+        self.assertEqual(self.slot_printings("02"), {"Forest": {}, "Front // Back": {}})
+        self.audit()
+
+    def test_missing_metadata_preflight_lists_all_names_before_writing_deck(self):
+        self.call("init")
+        self.file.write_text("96 Forest\n1 Missing\n1 Missing\n1 No Color\n1 No Type\n")
+        self.metadata.write_text(json.dumps([dict(name="Forest", color_identity=["G"]),
+                                             dict(name="No Color", type_line="Artifact"),
+                                             dict(name="No Type", color_identity=["U"])]))
+        args = ("deck", "import", "01", self.file, "--owner")
+        with patch("card_vault.operations.put") as put, patch("card_vault.operations.acquire") as acquire:
+            error = self.call(*args, "--metadata-json", self.metadata, ok=False)
+            self.assertIn("以下 3 张牌尚缺分类或标识色，请检查牌名或元数据快照：Missing、No Color、No Type",
+                          str(error["errors"]))
+            error = self.call(*args, ok=False)
+            self.assertIn("以下 2 张牌尚缺分类", str(error["errors"]))
+            self.assertIn("Missing、No Color", str(error["errors"]))
+            put.assert_not_called()
+            acquire.assert_not_called()
+        self.file.write_text("98 Forest\n1 Missing\n1 No Type\n")
+        error = self.call(*args, ok=False)
+        self.assertIn("Missing 需要明确 category 或 catalog upsert --category", str(error["errors"]))
+        self.file.write_text("99 Forest\n1 No Type\n")
+        result = self.call(*args)
+        self.assertEqual(result["data"]["commander_color_identity"], {"No Type": ""})
+
     def test_import_printings_reads_set_collector_number_and_finish(self):
         self.call("init")
         did = self.import_deck("--owner", "--default-source", "new", "--import-printings")["data"]["deck_id"]
@@ -1587,6 +1667,102 @@ sys.exit(cli.main(sys.argv[1:]))
         self.assertFalse(self.call("inventory", "search", "--scope", "binder")["data"])
         self.audit()
 
+    def test_single_slash_parser_and_flavor_faces(self):
+        from card_vault.formats import normalize_dfc_slash
+        for literal in ("A // B", "A /// B", "SP//dr, Piloted by Peni", "1/1", "Wear/Tear", "A /B", "A/ B"):
+            self.assertEqual(normalize_dfc_slash(" " + literal + " "), literal)
+        self.assertEqual(normalize_dfc_slash("Who / What / When / Where / Why"), "Who // What // When // Where // Why")
+        self.assertEqual(deck_input.parse_list("1 A\t/  B (M21) 7 *F* [Commander]"), [("A // B", 1, True)])
+        record = dict(en_name="First // Last", flavor_name=" Hero ", flavor_names=["Hero", "", 1, "Other"],
+                      card_faces=[{"flavor_name": " Front "}, {"flavor_name": "Back"}])
+        self.assertEqual(deck_input._record_flavor_names(record), ["Hero", "Other", "Front // Back", "Front"])
+        for name in (" first ", "FIRST / last", "Front", "FRONT / back", "other", "Hero"):
+            self.assertTrue(deck_input._record_matches_raw_name(record, name), name)
+        for name in ("Last", "Back", "Heroine", "First / Wrong", "Front // Wrong"):
+            self.assertFalse(deck_input._record_matches_raw_name(record, name), name)
+        self.assertEqual(deck_input._record_flavor_names({"card_faces": [{}, {"flavor_name": "Back"}]}), [])
+        self.assertTrue(deck_input._record_matches_raw_name({"flavor_name": "A / B"}, "a // b"))
+
+    def test_fetch_metadata_no_printing_hints_uses_single_argument(self):
+        self.call("init")
+        self.file.write_text("99 Forest\n1 Front\n")
+        with patch.object(deck_input, "fetch_metadata", return_value=json.loads(self.metadata.read_text())) as fetch:
+            self.call("deck", "import", "01", self.file, "--fetch-scryfall", "--owner")
+        fetch.assert_called_once_with(["Forest", "Front"])
+
+    def test_fetch_metadata_merges_printing_flavors_and_rejects_wrong_named_response(self):
+        requests = []
+        def reply(url, *, data, **kwargs):
+            if data:
+                ids = json.loads(data)["identifiers"]
+                requests.append(ids)
+                if "name" in ids[0]:
+                    return {"data": []}
+                return {"data": [
+                    dict(name="Canon", flavor_name="First", set="ABC", collector_number="7A"),
+                    dict(name="Canon", flavor_name="Second", set="abc", collector_number="8"),
+                    dict(name="Wrong", flavor_name="Different", set="abc", collector_number="9")]}
+            if "/cards/named?" in url:
+                name = parse_qs(urlsplit(url).query)["exact"][0]
+                requests.append(name)
+                if name == "Third / Fourth":
+                    return dict(name="Canon", card_faces=[{"flavor_name": "Third"}, {"flavor_name": "Fourth"}])
+                return dict(name="Unrelated")
+            self.assertIn("/cards/search?", url)
+            return {"data": []}
+
+        names = ["First", "Second", "Third / Fourth", "Unknown"]
+        hints = {"First": [("ABC", "7a")], "Second": [("abc", "8")],
+                 "Third / Fourth": [("abc", "9"), ("ABC", "9")], "Unknown": [("ABC", "9")]}
+        with patch.object(colors, "scryfall_json_request", reply):
+            result = deck_input.fetch_metadata(names, hints=hints)
+        self.assertEqual(requests, [[{"name": n} for n in ("First", "Second", "Third // Fourth", "Unknown")],
+                                    [{"name": "Third"}],
+                                    [{"set": "abc", "collector_number": n} for n in ("7a", "8", "9")],
+                                    "Third / Fourth", "Unknown"])
+        self.assertEqual(result["mismatched_printings"],
+                         [dict(raw_name=n, set_code="abc", collector_number="9", actual_name="Wrong") for n in names[2:]])
+        card, = result["data"]
+        self.assertEqual((card["name"], card["flavor_name"]), ("Canon", "First"))
+        self.assertEqual(card["flavor_names"], ["First", "Second", "Third // Fourth", "Third"])
+
+    def test_fetch_metadata_batches_printings_and_skips_already_matched_names(self):
+        batches = []
+        def reply(url, *, data, **kwargs):
+            if not data:
+                self.assertIn("/cards/search?", url)
+                return {"data": []}
+            ids = json.loads(data)["identifiers"]
+            batches.append(ids)
+            if "name" in ids[0]:
+                return {"data": [dict(name="Known // Other")]} if ids[0]["name"] == "Known" else {"data": []}
+            return {"data": [dict(i, name="Card", flavor_name="Alias" + i["collector_number"]) for i in ids]}
+
+        names = ["Known"] + [f"Alias{i}" for i in range(1, 77)]
+        hints = {n: [("SET", str(i))] for i, n in enumerate(names)}
+        with patch.object(colors, "scryfall_json_request", reply):
+            result = deck_input.fetch_metadata(names, hints=hints)
+        self.assertEqual([len(b) for b in batches], [75, 2, 75, 1])
+        self.assertEqual(batches[2][0], {"set": "set", "collector_number": "1"})
+        self.assertEqual(result["data"][1]["flavor_names"], names[1:])
+        self.assertNotIn("mismatched_printings", result)
+
+    def test_fetch_metadata_named_429_then_404_uses_shared_cooldown(self):
+        clock, starts = FakeClock(), []
+        def reply(req, timeout):
+            if req.data:
+                return io.BytesIO(b'{"data":[]}')
+            self.assertEqual(req.full_url, "https://api.scryfall.com/cards/named?exact=Hero+%26+Co")
+            starts.append(clock.now)
+            code = 429 if len(starts) == 1 else 404
+            raise urllib.error.HTTPError(req.full_url, code, "", {"Retry-After": "12"}, None)
+
+        with patch.object(colors, "_LAST_SCRYFALL_AT", None), patch.object(colors, "_SCRYFALL_COOLDOWN_UNTIL", 0), \
+                patch.object(deck_input.urllib.request, "urlopen", reply), \
+                patch.object(deck_input.time, "monotonic", clock.monotonic), patch.object(deck_input.time, "sleep", clock.sleep):
+            self.assertEqual(deck_input.fetch_metadata(["Hero & Co"]), {"data": []})
+        self.assertEqual(starts, [0.505, 12.505])
+
     def test_fetch_metadata_batches_and_lock_release(self):
         requests = []
         def reply(req, timeout):
@@ -1607,7 +1783,8 @@ sys.exit(cli.main(sys.argv[1:]))
             self.assertEqual(len(result["data"]), 76)
             self.assertEqual({r["name"]: r["zh_name"] for r in result["data"] if r["zh_name"]}, {"Test0": "简体牌名"})
         self.call("init")
-        def fetch(names):
+        def fetch(names, hints=None):
+            self.assertEqual(hints, {"Forest": [("M21", "12")], "Sol Ring": [("CMM", "123")]})
             self.assertEqual(set(names), {"Forest", "Chrome Mox", "Sol Ring", "Front"})
             # A real competing command must finish while the network request is outstanding.
             subprocess.run([sys.executable, "-B", str(ROOT/"mtg_cards.py"), "--repo-dir", str(self.repo),

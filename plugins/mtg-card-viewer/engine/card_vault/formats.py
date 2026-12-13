@@ -7,6 +7,10 @@ import re
 from .config import BUCKETS
 
 
+def normalize_dfc_slash(name):
+    return re.sub(r"(?<!/)\s+/\s+(?!/)", " // ", name.strip())
+
+
 def normalize_slot_note(value):
     if not isinstance(value, str):
         raise ValueError("槽位备注必须为文本")
