@@ -1,0 +1,263 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+import { domNode, textNode } from './viewer_dom.mjs';
+
+const asset = name => readFileSync(new URL('../../plugins/mtg-card-viewer/core/public/' + name, import.meta.url), 'utf8');
+const settle = () => new Promise(resolve => setImmediate(resolve));
+const front = {
+  name: 'Return', printed_type_line: '法术', mana_cost: '{2}{G}',
+  printed_text: '移回一张牌。\n地\n{T}：加{G}。', oracle_text: 'Return a card.',
+  image_url_en: '/api/image?id=front', image_url_zh: '/api/image?id=front-zh',
+};
+const back = {
+  name: 'Sanctuary', printed_type_line: '地',
+  printed_text: '{T}：加{G}。\n法术\n{2}{G}', oracle_text: '{T}: Add {G}.',
+  image_url_en: '/api/image?id=back',
+};
+const printing = { set_code: 'cmm', collector_number: '123★', lang: 'zhs', finish: 'etched', qty: 1 };
+const stockedVault = () => ({
+  found: true, owned: true,
+  own_deck_cards: [{ deck_id: '01', deck_title: '测试套牌', qty: 1, physical_status: 'genuine', printings: [printing] }],
+  binder_items: [{ qty: 1 }],
+  binder_entries: [{ binder_id: 'bd_12', binder_name: '主卡本', page: 3, pocket: 2, qty: 1 }],
+  friend_deck_cards: [{ deck_id: '02', qty: 1, physical_status: 'untracked' }],
+  idle_proxies: [], in_transit_items: [], precon_maybe_items: [],
+});
+
+function fixture(options = {}) {
+  const nodes = new Map();
+  const el = (tag, text = '', className = '') => Object.assign(domNode(tag), {
+    textContent: text, className, attrs: {}, style: {},
+    setAttribute(name, value) { this.attrs[name] = value; },
+    removeAttribute(name) { delete this[name]; },
+    showModal() { this.open = true; }, close() { this.open = false; },
+    focus() { this.focused = true; }, select() { this.selected = true; },
+  });
+  const get = id => {
+    if (!nodes.has(id)) nodes.set(id, el('div'));
+    return nodes.get(id);
+  };
+  const modes = Object.fromEntries(['zh', 'en'].map(mode => [mode, Object.assign(el('button'), { dataset: { mode } })]));
+  const document = { getElementById: get, createElement: el, createTextNode: textNode,
+    querySelectorAll: () => Object.values(modes), body: el('body') };
+  const navigator = {};
+  let blobs = 0;
+  class ArtURL extends URL {
+    static createObjectURL() { return 'blob:art-' + ++blobs; }
+    static revokeObjectURL() {}
+  }
+  const window = {};
+  const context = { window, document, navigator, URL: ArtURL, URLSearchParams, Blob, AbortController,
+    location: new URL('http://viewer/') };
+  runInNewContext(asset('mana_symbols.js'), context);
+  runInNewContext(asset('card_detail.js'), context);
+  const { create, printingLabel, safeExternalLink } = window.MTGCardDetail;
+  const manaSymbols = window.MTGManaSymbols.createRenderer();
+  const extract = window.MTGManaSymbols.extractText;
+  const state = {
+    selected: 'Return', vault: {},
+    card: { id: 'card-id', en_name: 'Return // Sanctuary', layout: 'modal_dfc', separate_images: true,
+      has_zh_print: true, faces: [front, back] },
+  };
+  const detail = create({
+    state: () => state, manaSymbols, el, badge: (text, cls) => el('span', text, cls),
+    deckLink: (_, label) => el('a', label), wireBinderLink() {},
+    api: assert.fail, request: () => new Response('art'), ...options,
+  });
+  detail.resetForCard({ keepView: false });
+  detail.syncCardId(state.card.id);
+  return { detail, get, modes, state, document, navigator, extract, printingLabel, safeExternalLink };
+}
+
+test('详情显示版本标签、六组资产标题和默认牌友文案', () => {
+  const { detail, get, state, printingLabel } = fixture();
+  state.vault = stockedVault();
+  detail.renderAssets();
+  const groups = get('assets').children;
+  assert.deepEqual(groups.map(group => group.children[0].textContent), [
+    '我的套牌 (1)', '卡本现货 (1)', '朋友套牌（仅参考，不计入持有） (1)',
+    '闲置代牌 (0)', '在途（ordered） (0)', '预组可能清单 (0)',
+  ]);
+  assert.equal(groups[0].children[0].tag, 'summary');
+  assert.equal(groups[0].querySelector('.printing-detail').textContent, 'CMM #123★ · 简中 · 蚀刻闪 ×1');
+  assert.equal(groups[2].querySelector('.untracked').textContent, '牌友');
+  assert.equal(printingLabel({ ...printing, lang: 'en', finish: 'glossy' }), 'CMM #123★ · 英 · 亮面');
+  state.vault = { found: false, error_code: 'CARD_MISSING', error: '没有这张牌' };
+  detail.renderAssets();
+  assert.equal(get('assets').textContent, 'CARD_MISSING · 没有这张牌');
+  state.vault = { found: false };
+  detail.renderAssets();
+  assert.equal(get('assets').textContent, '本地牌册未收录');
+});
+
+test('规则清掉双面牌角标，并随语言按钮和翻面更新', () => {
+  const { detail, get, modes, extract } = fixture();
+  const rules = () => extract(get('rule-text'));
+  detail.render();
+  assert.equal(rules(), '中文印刷文字\n移回一张牌。');
+  modes.en.onclick();
+  assert.equal(modes.en.attrs['aria-pressed'], 'true');
+  assert.equal(rules(), '英文 Oracle\nReturn a card.');
+  get('flip').onclick();
+  assert.equal(detail.face(), 1);
+  assert.equal(rules(), '英文 Oracle\n{T}: Add {G}.');
+  modes.zh.onclick();
+  assert.equal(rules(), '中文印刷文字\n{T}：加{G}。');
+});
+
+test('裁定展开读取，加载和翻译失败均可重试，译文与原文切换复用结果', async () => {
+  const requests = [];
+  const ruling = { comment: 'English ruling.', comment_zh: '中文裁定。', published_at: '2026-01-01' };
+  const { detail, get } = fixture({
+    async api(path, query) {
+      requests.push([path, query.refresh]);
+      if (requests.length === 1) throw Error('上游错误');
+      if (requests.length === 2) return { rulings: [ruling], translation_error: 'offline' };
+      return { rulings: [ruling], translated: true };
+    },
+  });
+  detail.render();
+  const box = get('rulings-box'), list = get('rulings-list'), label = get('rulings-label');
+  assert.deepEqual(requests, []);
+  box.open = true;
+  const loading = box.ontoggle();
+  assert.match(list.textContent, /正在加载并翻译/);
+  await loading;
+  assert.match(list.textContent, /上游错误/);
+  await list.querySelector('button').onclick();
+  assert.equal(list.querySelector('.ruling-comment').textContent, 'English ruling.');
+  assert.equal(list.querySelector('button').textContent, '重试翻译');
+  await list.querySelector('button').onclick();
+  assert.equal(label.textContent, '收起规则 (1)');
+  assert.equal(list.querySelector('.ruling-comment').textContent, '中文裁定。');
+  list.querySelector('button').onclick();
+  assert.equal(list.querySelector('.ruling-comment').textContent, 'English ruling.');
+  list.querySelector('button').onclick();
+  assert.equal(list.querySelector('.ruling-comment').textContent, '中文裁定。');
+  box.open = false;
+  box.ontoggle();
+  box.open = true;
+  await box.ontoggle();
+  assert.deepEqual(requests, [['rulings', '0'], ['rulings', '1'], ['rulings', '1']]);
+});
+
+test('版本图失败回退英文，刷新重试并按选中槽位切换双面版本图', async () => {
+  let fail = true;
+  const requests = [];
+  const { detail, get, state } = fixture({
+    request(path, query) {
+      requests.push([path, query.id]);
+      return fail && query.id === 'printing-front' ? new Response(null, { status: 404 }) : new Response('art');
+    },
+  });
+  state.selectedSlot = { printing_image_url: '/api/image?id=printing-front', printing_image_url_back: '/api/image?id=printing-back' };
+  detail.render();
+  await settle();
+  assert.deepEqual(requests.map(([, id]) => id), ['printing-front', 'front']);
+  assert.equal(get('art-printing').hidden, true);
+  assert.equal(detail.artLang(), 'en');
+  detail.render();
+  assert.equal(requests.length, 2);
+  fail = false;
+  detail.resetForCard({ keepView: true, refresh: true });
+  detail.render();
+  await settle();
+  assert.equal(detail.artLang(), 'printing');
+  assert.equal(get('art-printing').hidden, false);
+  assert.equal(get('art-printing').attrs['aria-pressed'], 'true');
+  get('flip').onclick();
+  await settle();
+  assert.deepEqual(requests.slice(2), [['/api/image', 'printing-front'], ['/api/image', 'printing-back']]);
+});
+
+test('版本图未加载时放大不打开，完成后可打开并关闭', async () => {
+  const { detail, get } = fixture();
+  detail.render();
+  const lightbox = get('lightbox');
+  get('zoom').onclick();
+  assert.ok(!lightbox.open);
+  await settle();
+  get('zoom').onclick();
+  assert.equal(lightbox.open, true);
+  assert.equal(get('large').src, get('art').src);
+  get('close').onclick();
+  assert.equal(lightbox.open, false);
+  detail.clearArt();
+  get('zoom').onclick();
+  assert.equal(lightbox.open, false);
+});
+
+test('剪贴板拒绝时用内联样式的选区复制，两条路径均恢复按钮焦点', async () => {
+  const { detail, get, document, navigator } = fixture();
+  const copy = get('copy');
+  get('flip').onclick();
+  detail.renderRules();
+  const expected = '中文印刷文字\n{T}：加{G}。';
+  navigator.clipboard = { async writeText(text) { assert.equal(text, expected); throw Error('denied'); } };
+  document.execCommand = command => {
+    assert.equal(command, 'copy');
+    const [area] = document.body.children;
+    assert.equal(area.tag, 'textarea');
+    assert.equal(area.value, expected);
+    assert.equal(area.readOnly, true);
+    assert.equal(area.selected, true);
+    assert.match(area.style.cssText, /position:fixed;left:-9999px;top:0/);
+    return true;
+  };
+  await copy.onclick();
+  assert.equal(get('copy-status').textContent, '已复制');
+  assert.equal(document.body.children.length, 0);
+  assert.equal(copy.focused, true);
+  copy.focused = false;
+  document.execCommand = assert.fail;
+  let text;
+  navigator.clipboard.writeText = value => { text = value; };
+  await copy.onclick();
+  assert.equal(text, expected);
+  assert.equal(get('copy-status').textContent, '已复制');
+  assert.equal(copy.focused, true);
+});
+
+test('页面可注入套牌链接、牌册定位、未收录文案、版本图、裁定重试与状态文案', async () => {
+  const wired = [], imageQueries = [];
+  let imageState, retried = 0;
+  const { detail, get, state } = fixture({
+    deckLink: (id, label) => Object.assign(domNode('a'), { href: '/test/deck/' + id, textContent: label }),
+    wireBinderLink: (link, entry) => { link.onclick = () => wired.push(entry); },
+    missingVaultText: vault => vault.error,
+    versionImage: view => { imageState = view; return '/api/image?id=injected'; },
+    request: (_, query) => { imageQueries.push(query.id); return new Response('art'); },
+    api: () => ({ error: 'failed' }),
+    retryRulings: () => { retried++; },
+    untrackedLabel: '未追踪',
+  });
+  state.vault = stockedVault();
+  state.selectedSlot = { printing_image_url: '/api/image?id=ignored' };
+  detail.renderAssets();
+  const [own, binder, friend] = get('assets').children;
+  assert.equal(own.querySelector('a').href, '/test/deck/01');
+  binder.querySelector('a').onclick();
+  assert.deepEqual(wired, state.vault.binder_entries);
+  assert.equal(friend.querySelector('.untracked').textContent, '未追踪');
+  detail.render();
+  assert.deepEqual({ ...imageState }, { ...state, face: 0 });
+  assert.deepEqual(imageQueries, ['injected']);
+  state.vault = { found: false, error_code: 'IGNORED', error: '定制未收录' };
+  detail.renderAssets();
+  assert.equal(get('assets').textContent, '定制未收录');
+  await detail.loadRulings();
+  get('rulings-list').querySelector('button').onclick();
+  assert.equal(retried, 1);
+});
+
+test('外链要求 HTTPS、无帐号密码且匹配含端口的主机', () => {
+  const { safeExternalLink } = fixture();
+  const host = 'scryfall.com';
+  assert.equal(safeExternalLink('https://SCRYFALL.com:443/card/a', host), 'https://scryfall.com/card/a');
+  for (const value of ['https://scryfall.com:444/card/a', 'https://user@scryfall.com/card/a',
+    'https://user:pass@scryfall.com/card/a', 'https://scryfall.com.example/card/a', 'http://scryfall.com/card/a']) {
+    assert.equal(safeExternalLink(value, host), '');
+  }
+});
