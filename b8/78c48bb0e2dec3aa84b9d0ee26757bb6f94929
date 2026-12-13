@@ -1,0 +1,18 @@
+docs/ARCHITECTURE.md
+  h_51b6c5233d39ff 28
+plugins/mtg-card-viewer/server/session_mentions.mjs
+  h_51b6c5233d39ff 59
+tests/js/http_server.test.mjs
+  h_51b6c5233d39ff 383,388-389
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "b878c48bb0e2dec3aa84b9d0ee26757bb6f94929",
+  "prompts": {},
+  "humans": {
+    "h_51b6c5233d39ff": {
+      "author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}
