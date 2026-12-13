@@ -17,10 +17,7 @@ const connection = window.createViewerConnection({
   project, host, meta, inactive: () => suspended || singleton?.isDormant(),
   stop() { clearTimeout(timer); },
   onEvent: receiveEvent,
-  onStreamState(connected) {
-    if (connected) clearTimeout(timer);
-    else schedulePoll();
-  },
+  onStreamState: schedulePoll,
   async recover() {
     const retryCard = (cardOfflineFailure || $('detail').inert) ? selected : '';
     const retryPinned = pinned;
@@ -41,6 +38,8 @@ async function api(path, query = {}, body) {
 
 let cards = [], selected = '', pinned = false, card, vault, face = 0, artLang = 'en', mode = 'zh';
 let detailSeq = 0, pollSeq = 0, timer, etag = '', boundId = '', serverId = '';
+const pollInterval = 1500, maxPollRetryDelay = 12000;
+let pollRetryDelay = 0;
 let cardOfflineFailure = false;
 const refreshButton = $('refresh');
 const refreshTokens = new Map();
@@ -108,10 +107,10 @@ function receiveEvent(event, data) {
   if (event === 'snapshot' || event === 'mentions_changed' || event === 'binder_updated') void poll(extracting > 0);
 }
 function schedulePoll() {
-  if (connection.streamConnected || connection.conflict || connection.offline ||
-      document.hidden || suspended || singleton?.isDormant()) return;
   clearTimeout(timer);
-  timer = setTimeout(poll, 1500);
+  if ((connection.streamConnected && !pollRetryDelay) || connection.conflict || connection.offline ||
+      document.hidden || suspended || singleton?.isDormant()) return;
+  timer = setTimeout(poll, pollRetryDelay || pollInterval);
 }
 
 async function poll(listOnly = false) {
@@ -141,9 +140,13 @@ async function poll(listOnly = false) {
       const latest = visibleCards().reduce((best, c) =>
         !best || c.last_step > best.last_step || (c.last_step === best.last_step && c.last_order > best.last_order) ? c : best, null);
       if (listOnly !== true && !lastFocusSeq && !pinned && latest && latest.en_name !== selected) selectCard(latest.en_name, false);
-    }
+    } else if (pollRetryDelay) renderList();
+    pollRetryDelay = 0;
   } catch (error) {
-    if (seq === pollSeq) $('list-status').textContent = '读取对话失败 · ' + error.message;
+    if (seq === pollSeq) {
+      pollRetryDelay = Math.min(pollRetryDelay * 2 || pollInterval, maxPollRetryDelay);
+      $('list-status').textContent = '读取对话失败 · ' + error.message;
+    }
   } finally {
     if (seq === pollSeq) schedulePoll();
   }

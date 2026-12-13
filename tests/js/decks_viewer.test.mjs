@@ -117,6 +117,7 @@ function element(tag) {
 const reply = data => ({ok:true,json:async()=>structuredClone(data)});
 async function startPanel(detail, { imageResponse, urlClass = URL, deckList = () => [deck], deckDetail = () => detail, host, singleton, events, health = assert.fail, search = '?deck=01&project=p', metaValue = 'p' } = {}) {
   const nodes = new Map(), observed = new Set(), timers = [], calls = [], signals = [], pending = [];
+  const listeners = new Map();
   const get = id => {
     if (!nodes.has(id)) nodes.set(id,element('div'));
     return nodes.get(id);
@@ -130,7 +131,8 @@ async function startPanel(detail, { imageResponse, urlClass = URL, deckList = ()
   const window = {__MTG_HOST__:host, addEventListener(){},matchMedia:()=>({matches:false,addEventListener(){}})};
   const context = { AbortController, Blob, URL:urlClass, URLSearchParams, window, history:{replaceState(){}},
     location:{search,href:'http://localhost/decks?deck=01&project=p',origin:'http://localhost'},
-    document:{getElementById:get,documentElement:element('html'),createTextNode:textNode,createElement:element,addEventListener(){},
+    document:{getElementById:get,documentElement:element('html'),createTextNode:textNode,createElement:element,
+      addEventListener(type, fn) { listeners.set(type, fn); },
       querySelector:q=>q.startsWith('meta')?{content:metaValue}:get(q),querySelectorAll:q=>({'[data-mode]':modes,'[data-filter]':filters,'[data-status]':statusFilters}[q] || [])},
     IntersectionObserver:class {
       constructor(cb,opts) { seen=cb; assert.equal(opts.rootMargin,'250px'); }
@@ -161,7 +163,8 @@ async function startPanel(detail, { imageResponse, urlClass = URL, deckList = ()
   if (singleton) window.MTGViewerSingleton.createController = singleton;
   runInNewContext(script,context);
   await wait();
-  return {context,get,observed,timers,calls,signals,pending,seen,modes,filters,statusFilters,eventSignal};
+  return {context,get,observed,timers,calls,signals,pending,seen,modes,filters,statusFilters,eventSignal,
+    setHidden(hidden) { context.document.hidden = hidden; listeners.get('visibilitychange')(); }};
 }
 
 test('未持有按张数统计、筛选和分组，两种卡表视图均显示槽位备注', async () => {
@@ -957,6 +960,51 @@ test('弹窗打开期间收到 binder_updated 事件延后至关闭弹窗后刷�
   assert.equal(deckCalls(), 3);
   assert.equal(get('groups').children[0].querySelector('.unowned').textContent, '未持有');
 });
+
+for (const modalOpen of [false, true]) {
+  test('套牌页恢复可见后补读隐藏期间的库存变化 · ' + (modalOpen ? '弹窗打开' : '弹窗关闭'), async () => {
+    const streams = [];
+    const snapshot = new TextEncoder().encode('event: snapshot\ndata: {"deck_focus":{"deck_id":"02","seq":1}}\n\n');
+    let cards = [slot('CardA', '神器', 1, { physical_status: 'unowned', binder_entries: [] })];
+    const { context, get, calls, setHidden } = await startPanel(null, {
+      deckDetail: () => ({ deck, cards, stats: deckStats(cards), tactics: [] }),
+      events: ({ signal }) => {
+        streams.push(signal);
+        return new Response(new ReadableStream({ start(controller) { controller.enqueue(snapshot); } }));
+      },
+    });
+    const deckReads = () => calls.filter(u => u.pathname === '/api/deck').map(u => u.searchParams.get('id'));
+    assert.deepEqual(deckReads(), ['01']);
+    assert.equal(get('groups').querySelector('.unowned').textContent, '未持有');
+    if (modalOpen) {
+      void context.openCard('CardA', false, cards[0]);
+      await wait();
+      assert.equal(get('card-modal').open, true);
+    }
+
+    setHidden(true);
+    assert.equal(streams[0].aborted, true);
+    cards = [slot('CardA', '神器', 1, {
+      physical_status: 'unowned',
+      binder_entries: [{ entry_id: 'be_1', binder_id: 'bd_1', binder_name: '新牌册', page: 1, pocket: 3, qty: 1 }],
+    })];
+    assert.deepEqual(deckReads(), ['01']);
+
+    setHidden(false);
+    await wait();
+    assert.equal(streams.length, 2);
+    if (modalOpen) {
+      assert.equal(get('card-modal').open, true);
+      assert.deepEqual(deckReads(), ['01']);
+      get('dismiss').onclick();
+      await wait();
+    }
+    assert.deepEqual(deckReads(), ['01', '01']);
+    assert.equal(get('groups').querySelector('.in-binder').textContent, '在牌册中');
+    assert.equal(get('groups').querySelector('.binder-loc').textContent, '新牌册 P1-#3');
+    setHidden(true);
+  });
+}
 
 test('存在状态支持多选组合、与仅 GC 自由叠加，牌友套牌隐藏状态芯片且实时同步张数', async () => {
   const binder = [{ entry_id: 'be_1', binder_id: 'bd_1', binder_name: '主牌册', page: 1, pocket: 1, qty: 1 }];

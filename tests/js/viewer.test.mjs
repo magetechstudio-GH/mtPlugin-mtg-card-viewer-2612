@@ -994,6 +994,47 @@ test('单卡页用快照和提及事件刷新列表，SSE 正常时停止轮询�
   embedded.dispatch('pagehide');
 });
 
+test('单卡页推送连接正常时重试列表 503，成功后恢复事件驱动', async () => {
+  const pending = new Map();
+  const timers = {
+    setTimeout(fn, ms) { const id = Symbol(); pending.set(id, { fn, ms }); return id; },
+    clearTimeout(id) { pending.delete(id); },
+  };
+  let stream, reads = 0;
+  const ui = await viewer(null, {}, {
+    skipSelect: true, timers,
+    events: () => new Response(new ReadableStream({ start(controller) { stream = controller; } })),
+    mentionsResponse() {
+      reads++;
+      if (reads === 1) return Response.json({ cards: [], conversationId: 'a', etag: 'v1' });
+      if (reads < 4) return Response.json({ error: '字典未就绪' }, { status: 503 });
+      return Response.json({ unchanged: true, conversationId: 'a' });
+    },
+  });
+  await nextRender();
+  const readyStatus = ui.byId('list-status').textContent;
+  assert.match(readyStatus, /当前对话暂未检测到万智牌/);
+  assert.equal(reads, 1);
+  stream.enqueue(new TextEncoder().encode('event: snapshot\ndata: {"mentions_version":1}\n\n'));
+  await nextRender();
+  assert.match(ui.byId('list-status').textContent, /读取对话失败.*字典未就绪/);
+  for (const delay of [1500, 3000]) {
+    assert.equal(pending.size, 1);
+    const [id, job] = [...pending][0];
+    assert.equal(job.ms, delay);
+    pending.delete(id);
+    job.fn();
+    await nextRender();
+  }
+  assert.equal(reads, 4);
+  assert.equal(ui.byId('list-status').textContent, readyStatus);
+  assert.equal(pending.size, 0);
+  const streams = ui.requests.filter(r => r.pathname === '/api/events');
+  assert.equal(streams.length, 1);
+  assert.equal(streams[0].init.signal.aborted, false);
+  ui.dispatch('pagehide');
+});
+
 test('嵌入查牌面板传会话参数，图片可使用只提供字节的独立传输', async () => {
   const queries = [], images = [];
   const host = {

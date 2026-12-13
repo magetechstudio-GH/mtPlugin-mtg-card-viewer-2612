@@ -1148,11 +1148,14 @@ document.addEventListener('keydown', e => {
     if (key && !$(key).disabled && !$(key).hidden && (key !== 'flip' || card)) { e.preventDefault(); $(key).click(); }
   } else if (e.key === '/') { e.preventDefault(); $('search').focus(); }
 });
+function refreshSelectedDeck() {
+  const deckId = data?.deck?.deck_id;
+  if (!deckId || document.hidden || hiddenPage || singleton?.isDormant() || connection.offline || connection.conflict) return;
+  if (modal.open) pendingBinderRefresh = true;
+  else void selectDeck(deckId);
+}
 function receiveEvent(event, payload) {
-  if (event === 'binder_updated' && data?.deck?.deck_id) {
-    if (modal.open) pendingBinderRefresh = true;
-    else void selectDeck(data.deck.deck_id);
-  }
+  if (event === 'binder_updated') refreshSelectedDeck();
   const focus = event === 'snapshot' ? payload.deck_focus : event === 'deck_focus' ? payload : null;
   const keepSelection = event === 'snapshot' && !hasSnapshot && initialDeck;
   if (event === 'snapshot') hasSnapshot = true;
@@ -1235,5 +1238,8 @@ if (!singleton) {
   window.addEventListener('pagehide', onSuspend);
   window.addEventListener('pageshow', () => { if (hiddenPage) start(); });
 }
-document.addEventListener('visibilitychange', connection.updateStreamVisibility);
+document.addEventListener('visibilitychange', () => {
+  connection.updateStreamVisibility();
+  refreshSelectedDeck();
+});
 start();
