@@ -1,0 +1,23 @@
+tests/engine/test_card_vault.py
+  s_737d18f706d6ec::t_a61f81b3eb8e43 22,38,371-372,395-430,432-456,461,468-473,476-488,1561,1748
+tests/engine/test_project_mode.py
+  s_737d18f706d6ec::t_a61f81b3eb8e43 1556-1572
+plugins/mtg-card-viewer/engine/card_vault/db.py
+  s_737d18f706d6ec::t_a61f81b3eb8e43 16,385
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "5dd021fcf8a5e46c16f8ec847d788b9204603496",
+  "prompts": {},
+  "sessions": {
+    "s_737d18f706d6ec": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26f09-4138-7032-b5ac-93549bc8bae0",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}
