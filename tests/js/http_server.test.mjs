@@ -699,6 +699,18 @@ test('关闭监听同步退订 SSE、正常结束数据流并释放空闲 keep-a
   assert.ok(performance.now() - start < 300);
 });
 
+test('SSE 的 25 秒心跳不阻止进程退出', { timeout: 3000 }, async t => {
+  const api = { eventSnapshot: () => emptySnapshot, onFocusChange() {} };
+  const { server, baseUrl } = await startHttp({ projectId: 'ca44', api, token: 'test' });
+  t.after(() => server.close());
+  const interval = t.mock.method(globalThis, 'setInterval');
+  const events = await fetch(baseUrl + '/api/events', { headers: { 'X-Viewer-Token': 'test' } });
+  assert.equal(events.status, 200);
+  const heartbeats = interval.mock.calls.filter(call => call.arguments[1] === 25000);
+  assert.equal(heartbeats.length, 1);
+  assert.equal(heartbeats[0].result.hasRef(), false);
+});
+
 test('未完成请求体不算已接纳写入，宽限期后释放连接', { timeout: 3000 }, async t => {
   const api = { routes: new Map([['POST /api/binders/apply', () => assert.fail('未收到完整请求体')]]) };
   const { server, port } = await startHttp({ projectId: 'de44', token: 'test', api, closeGraceMs: 40 });
@@ -712,6 +724,7 @@ test('未完成请求体不算已接纳写入，宽限期后释放连接', { tim
   const force = t.mock.method(server, 'closeAllConnections');
   server.close();
   assert.equal(server.activeWrites, 0);
+  await Promise.resolve();
   assert.equal(server.forceTimer.hasRef(), false);
   await closed;
   assert.equal(force.mock.callCount(), 1);
@@ -761,6 +774,74 @@ for (const partial of [false, true]) test('关停时保留首笔写入，同连�
   assert.match(response, /"saved":true/);
   assert.match(response, /"error_code":"SERVER_CLOSING"/);
   assert.equal(server.activeWrites, 0);
+});
+
+test('首笔写入 504 后底层队列未排空，关停仍向同连接第二笔返回 503', { timeout: 3000 }, async t => {
+  let drain;
+  const queue = new Promise(resolve => { drain = resolve; });
+  const write = t.mock.fn(() => {
+    throw Object.assign(new Error('写入超时'), { status: 504, code: 'VAULT_WRITE_TIMEOUT' });
+  });
+  const api = { routes: new Map([['POST /api/binders/apply', write]]) };
+  const closeGraceMs = 40;
+  const { server, port } = await startHttp({ projectId: 'da44', token: 'test', api, closeGraceMs,
+    onDrainWrites: () => queue });
+  const socket = connect(port, '127.0.0.1');
+  // 留一个未读完的请求，验证写队列排空后才强制回收残留连接。
+  const pending = connect(port, '127.0.0.1');
+  t.after(() => { drain(); socket.destroy(); pending.destroy(); server.close(); });
+  const headers = ['POST /api/binders/apply HTTP/1.1', 'Host: 127.0.0.1:' + port,
+    'Connection: keep-alive', 'Content-Type: application/json', 'X-Viewer-Token: test', 'Content-Length: 2', '', ''].join('\r\n');
+  let response = '';
+  socket.setEncoding('utf8').on('data', chunk => { response += chunk; });
+  socket.write(headers + '{}');
+  while (!response.includes('"error_code":"VAULT_WRITE_TIMEOUT"')) await once(socket, 'data');
+  assert.match(response, /^HTTP\/1\.1 504 /);
+  assert.equal(server.activeWrites, 0);
+  for (const client of [socket, pending]) {
+    const incoming = once(server, 'request');
+    client.write(headers + '{');
+    await incoming;
+  }
+  const closed = once(server, 'close');
+  const force = t.mock.method(server, 'closeAllConnections');
+  server.close();
+  await delay(closeGraceMs * 2);
+  assert.equal(force.mock.callCount(), 0);
+  assert.equal(server.forceTimer, null);
+  assert.equal(socket.destroyed, false);
+  const ended = once(socket, 'end');
+  socket.write('}');
+  await ended;
+  assert.deepEqual(response.match(/HTTP\/1\.1 \d+/g), ['HTTP/1.1 504', 'HTTP/1.1 503']);
+  assert.match(response.split('HTTP/1.1 503')[1], /\r\nConnection: close\r\n/i);
+  assert.match(response, /"error_code":"SERVER_CLOSING"/);
+  assert.equal(write.mock.callCount(), 1);
+  drain();
+  await closed;
+  assert.equal(force.mock.callCount(), 1);
+  assert.equal(server.forceTimer, null);
+});
+
+test('关停前开始读体、关停后补齐无效 JSON 的牌册写入返回 503', { timeout: 3000 }, async t => {
+  const write = t.mock.fn();
+  const api = { routes: new Map([['POST /api/binders/apply', write]]) };
+  const { server, baseUrl } = await startHttp({ projectId: 'db44', token: 'test', api });
+  const incoming = once(server, 'request');
+  const req = request(baseUrl + '/api/binders/apply', { method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Viewer-Token': 'test', 'Content-Length': 2 } });
+  t.after(() => { req.destroy(); server.close(); });
+  req.write('{');
+  await incoming;
+  server.close();
+  req.end('!');
+  const [res] = await once(req, 'response');
+  assert.equal(res.statusCode, 503);
+  assert.equal(res.headers.connection, 'close');
+  let body = '';
+  for await (const chunk of res) body += chunk;
+  assert.equal(JSON.parse(body).error_code, 'SERVER_CLOSING');
+  assert.equal(write.mock.callCount(), 0);
 });
 
 test('客户端提前断开后，关停先等处理器，再等它提交的写队列', { timeout: 3000 }, async t => {

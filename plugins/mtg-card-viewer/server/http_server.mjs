@@ -42,8 +42,10 @@ const abortError = () => Object.assign(new Error('服务正在关闭'), { name: 
 class ViewerServer extends Server {
   streams = new Map();
   closing = false;
+  closed = false;
   activeWrites = 0;
   writeDrainWaiters = new Set();
+  drainPending = false;
   forceTimer = null;
 
   constructor(listener, closeGraceMs, onDrainWrites) {
@@ -51,6 +53,7 @@ class ViewerServer extends Server {
     this.closeGraceMs = closeGraceMs;
     this.onDrainWrites = onDrainWrites;
     this.once('close', () => {
+      this.closed = true;
       clearTimeout(this.forceTimer);
       this.forceTimer = null;
     });
@@ -70,19 +73,24 @@ class ViewerServer extends Server {
     do {
       while (this.activeWrites) await new Promise(resolve => this.writeDrainWaiters.add(resolve));
       // HTTP 超时后，写入子进程可能仍在提交。
-      await this.onDrainWrites?.();
+      if (this.onDrainWrites) await this.onDrainWrites();
     } while (this.activeWrites);
   }
 
   scheduleForceClose() {
-    if (!this.closing || this.activeWrites || this.forceTimer) return;
-    // res.end() 后同一连接上排队的 503 还没发出，等本轮响应刷出再回收空闲连接。
-    setImmediate(() => this.closeIdleConnections?.()).unref();
-    this.forceTimer = setTimeout(() => {
-      this.forceTimer = null;
-      this.closeAllConnections?.();
-    }, this.closeGraceMs);
-    this.forceTimer.unref();
+    if (!this.closing || this.closed || this.forceTimer || this.drainPending) return;
+    this.drainPending = true;
+    this.whenWritesDrained().finally(() => {
+      this.drainPending = false;
+      if (!this.closing || this.closed || this.activeWrites || this.forceTimer) return;
+      // res.end() 后同一连接上排队的 503 还没发出，等本轮响应刷出再回收空闲连接。
+      setImmediate(() => this.closeIdleConnections?.()).unref();
+      this.forceTimer = setTimeout(() => {
+        this.forceTimer = null;
+        this.closeAllConnections?.();
+      }, this.closeGraceMs);
+      this.forceTimer.unref();
+    });
   }
 
   close(callback) {
@@ -211,11 +219,16 @@ export async function startHttp({ projectId, api, token = randomBytes(32).toStri
       mediaTimeout = setTimeout(() => { mediaTimedOut = true; mediaRequest.abort(); }, 12000);
       res.once('close', () => { clearTimeout(mediaTimeout); clientClosed = true; mediaRequest.abort(); });
     }
-    const input = req.method === 'POST' ? await readBody(req, binderWrite ? binderBodyLimit : undefined) : query;
+    let input = query;
     if (binderWrite) {
+      try { input = await readBody(req, binderBodyLimit); }
+      catch (error) {
+        if (server.closing && error.status !== 413) return rejectWrite();
+        throw error;
+      }
       if (server.closing) return rejectWrite();
       server.beginWrite();
-    }
+    } else if (req.method === 'POST') input = await readBody(req);
     try {
       const result = await handler(input, binderWrite ? { token: req.headers['x-viewer-token'] } : mediaRequest?.signal, readiness);
       clearTimeout(mediaTimeout);
