@@ -254,6 +254,14 @@ export class VaultClient {
     }
   }
 
+  async whenWritesDrained() {
+    while (true) {
+      const pending = this.writeQueue;
+      await pending.catch(() => {});
+      if (this.writeQueue === pending) return;
+    }
+  }
+
   async listBinders() {
     const emptyStats = { entry_count: 0, card_count: 0, unique_cards: 0 };
     if (!this.checkInitialized()) return { vault_initialized: false, migration_required: false, state_revision: null,

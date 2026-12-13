@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { request } from 'node:http';
+import { request, Server } from 'node:http';
+import { connect } from 'node:net';
+import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -634,4 +637,161 @@ test('符号代理校验参数、项目和 SVG，刷新独立于牌库，三页�
     assert.match(asset.headers.get('content-type'), /application\/javascript/);
     assert.match(await asset.text(), /window\.MTGManaSymbols/);
   }
+});
+
+test('首选端口在 80 ms 后释放，短退避后仍使用原链接', async t => {
+  const options = { projectId: 'af44', api: {} };
+  const first = await startHttp(options);
+  t.after(() => first.server.close());
+  assert.equal(first.portFallback, false);
+  const release = delay(80).then(() => first.server.close());
+  const next = await startHttp(options);
+  t.after(() => next.server.close());
+  await release;
+  assert.equal(next.baseUrl, first.baseUrl);
+  assert.equal(next.portFallback, false);
+});
+
+test('监听前或退避中取消时不尝试随机端口，监听成功同时取消也释放端口', async t => {
+  const options = { projectId: 'bf44', api: {}, portRetryDelaysMs: [2000] };
+  const blocker = await startHttp(options);
+  t.after(() => blocker.server.close());
+  const listen = t.mock.method(Server.prototype, 'listen');
+  await assert.rejects(startHttp({ ...options, signal: AbortSignal.abort() }), { name: 'AbortError' });
+  assert.equal(listen.mock.callCount(), 0);
+  const controller = new AbortController();
+  const pending = startHttp({ ...options, signal: controller.signal });
+  await delay(30);
+  const start = performance.now();
+  controller.abort();
+  await assert.rejects(pending, { name: 'AbortError' });
+  assert.ok(performance.now() - start < 250);
+  assert.deepEqual(listen.mock.calls.map(call => call.arguments[0]), [blocker.port]);
+  blocker.server.close();
+  const race = new AbortController();
+  const binding = startHttp({ ...options, signal: race.signal });
+  const server = listen.mock.calls.at(-1).this;
+  server.once('listening', () => race.abort());
+  await assert.rejects(binding, { name: 'AbortError' });
+  assert.equal(server.listening, false);
+});
+
+test('关闭监听同步退订 SSE、正常结束数据流并释放空闲 keep-alive', { timeout: 3000 }, async t => {
+  let subscriptions = 0;
+  const subscribe = () => { subscriptions++; return () => subscriptions--; };
+  const api = { eventSnapshot: () => emptySnapshot, onFocusChange: subscribe, onDeckFocusChange: subscribe,
+    onBinderFocusChange: subscribe, onBinderUpdate: subscribe, onMentionsChange: subscribe };
+  const { server, baseUrl } = await startHttp({ projectId: 'cf44', api, token: 'test' });
+  t.after(() => server.close());
+  const events = await fetch(baseUrl + '/api/events', { headers: { 'X-Viewer-Token': 'test' } });
+  const idle = await fetch(baseUrl);
+  assert.equal(idle.headers.get('connection'), 'keep-alive');
+  await idle.text();
+  assert.equal(subscriptions, 5);
+  const closed = once(server, 'close');
+  const start = performance.now();
+  server.close();
+  assert.equal(server.streams.size, 0);
+  assert.equal(subscriptions, 0);
+  assert.equal(await events.text(), eventFrame('snapshot', emptySnapshot));
+  await closed;
+  assert.equal(server.forceTimer, null);
+  assert.ok(performance.now() - start < 300);
+});
+
+test('未完成请求体不算已接纳写入，宽限期后释放连接', { timeout: 3000 }, async t => {
+  const api = { routes: new Map([['POST /api/binders/apply', () => assert.fail('未收到完整请求体')]]) };
+  const { server, port } = await startHttp({ projectId: 'de44', token: 'test', api, closeGraceMs: 40 });
+  const socket = connect(port, '127.0.0.1');
+  t.after(() => { socket.destroy(); server.close(); });
+  const incoming = once(server, 'request');
+  socket.write(['POST /api/binders/apply HTTP/1.1', 'Host: 127.0.0.1:' + port,
+    'Content-Type: application/json', 'X-Viewer-Token: test', 'Content-Length: 2', '', '{'].join('\r\n'));
+  await incoming;
+  const closed = once(server, 'close');
+  const force = t.mock.method(server, 'closeAllConnections');
+  server.close();
+  assert.equal(server.activeWrites, 0);
+  assert.equal(server.forceTimer.hasRef(), false);
+  await closed;
+  assert.equal(force.mock.callCount(), 1);
+  assert.equal(server.forceTimer, null);
+});
+
+for (const partial of [false, true]) test('关停时保留首笔写入，同连接拒绝' +
+  (partial ? '尚未读完请求体的第二笔' : '关停后才发来的第二笔'), { timeout: 4000 }, async t => {
+  let finish, started, calls = 0;
+  const gate = new Promise(resolve => { finish = resolve; });
+  const entered = new Promise(resolve => { started = resolve; });
+  const api = { routes: new Map([['POST /api/binders/apply', async () => {
+    calls++;
+    started();
+    await gate;
+    return { saved: true };
+  }]]) };
+  const { server, port } = await startHttp({ projectId: 'df44', token: 'test', api, closeGraceMs: 30 });
+  const socket = connect(port, '127.0.0.1');
+  t.after(() => { finish(); socket.destroy(); server.close(); });
+  let response = '';
+  socket.setEncoding('utf8').on('data', chunk => { response += chunk; });
+  const ended = once(socket, 'end');
+  const headers = ['POST /api/binders/apply HTTP/1.1', 'Host: 127.0.0.1:' + port,
+    'Connection: keep-alive', 'Content-Type: application/json', 'X-Viewer-Token: test', 'Content-Length: 2', '', ''].join('\r\n');
+  socket.write(headers + '{}');
+  await entered;
+  assert.equal(server.activeWrites, 1);
+  const second = once(server, 'request');
+  if (partial) {
+    socket.write(headers + '{');
+    await second;
+  }
+  server.close();
+  assert.equal(server.address(), null);
+  assert.equal(server.forceTimer, null);
+  socket.write(partial ? '}' : headers + '{}');
+  const [, rejected] = await second;
+  await delay(60);
+  assert.equal(rejected.statusCode, 503);
+  assert.equal(rejected.getHeader('connection'), 'close');
+  assert.equal(calls, 1);
+  assert.equal(server.activeWrites, 1);
+  finish();
+  await ended;
+  assert.deepEqual(response.match(/HTTP\/1\.1 \d+/g), ['HTTP/1.1 200', 'HTTP/1.1 503'], response);
+  assert.match(response, /"saved":true/);
+  assert.match(response, /"error_code":"SERVER_CLOSING"/);
+  assert.equal(server.activeWrites, 0);
+});
+
+test('客户端提前断开后，关停先等处理器，再等它提交的写队列', { timeout: 3000 }, async t => {
+  let finish, drain, started;
+  const gate = new Promise(resolve => { finish = resolve; });
+  const queue = new Promise(resolve => { drain = resolve; });
+  const entered = new Promise(resolve => { started = resolve; });
+  const api = { routes: new Map([['POST /api/binders/apply', async () => { started(); await gate; return {}; }]]) };
+  let checking = false, done = false;
+  const { server, baseUrl } = await startHttp({ projectId: 'ef44', api, token: 'test',
+    onDrainWrites() { checking = true; return queue; } });
+  t.after(() => { finish(); drain(); server.close(); });
+  const accepted = once(server, 'request');
+  const req = request(baseUrl + '/api/binders/apply', { method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'X-Viewer-Token': 'test' } });
+  req.on('error', error => assert.equal(error.code, 'ECONNRESET'));
+  req.end('{}');
+  await entered;
+  const [, res] = await accepted;
+  const disconnected = once(res, 'close');
+  req.destroy();
+  await disconnected;
+  server.close();
+  const drained = server.whenWritesDrained().then(() => { done = true; });
+  assert.equal(server.activeWrites, 1);
+  assert.equal(checking, false);
+  finish();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(checking, true);
+  assert.equal(done, false);
+  drain();
+  await drained;
+  assert.equal(server.activeWrites, 0);
 });

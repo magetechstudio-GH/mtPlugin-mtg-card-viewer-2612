@@ -1474,3 +1474,8 @@ test('嵌入帧内未开 inPlaceNav 时顶栏与套牌链接仍走 _self，帧�
   assert.equal(deckA.href, '/decks?deck=01&project=project-a');
   assert.equal(deckA.target, '_self');
 });
+
+test('断连横幅说明如何唤醒服务及在端口变化后打开面板', () => {
+  assert.equal(html.match(/<section id="server-offline"[^>]*>([^<]+)<\/section>/)?.[1],
+    '本地查牌服务已断开，正在尝试自动重连。刷新浏览器无法唤醒已退出的服务，请在对话中调用一次查牌或牌册状态工具。原端口恢复后本页将自动重连；若端口已更换，请使用工具返回的新面板链接。');
+});
