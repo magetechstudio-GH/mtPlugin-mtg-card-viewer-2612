@@ -380,11 +380,13 @@ test('主锁与首代回收锁同时陈旧时，双进程走单调回收链且�
   assert.equal(readdirSync(session.dir).some(f => f.includes('.reap.')), false);
 });
 
-test('246 字节会话 ID 下的锁文件与回收链文件名不超限', t => {
+test('246 字节会话 ID 下的锁文件与回收链文件名不超限，大小写变体共用同一把锁', t => {
   const cache = mkdtempSync(join(tmpdir(), 'wb-long-session-id-'));
   t.after(() => rmSync(cache, { recursive: true, force: true }));
   const longId = 's'.repeat(246);
   const session = new SessionMentions(cache, 'aaaa', longId, { lockTimeoutMs: 2000, staleLockMs: 50 });
+  const upper = new SessionMentions(cache, 'aaaa', longId.toUpperCase(), { lockTimeoutMs: 2000, staleLockMs: 50 });
+  assert.equal(upper.lockPath, session.lockPath);
   assert.ok(basename(session.lockPath).length <= 128);
   assert.ok(basename(session.reapPath('0123456789abcdef', 63)).length <= 128);
   session.recordMentions(['Sol Ring'], 'tool', { focusCard: 'Sol Ring' });

@@ -56,7 +56,7 @@ export class SessionMentions {
     this.id = sessionId;
     this.dir = join(cacheDir, projectId, 'sessions');
     this.path = join(this.dir, sessionId + '.json');
-    const lockKey = createHash('sha256').update(String(sessionId)).digest('hex');
+    const lockKey = createHash('sha256').update(String(sessionId).toLowerCase()).digest('hex');
     this.lockPath = join(this.dir, `.${lockKey}.lock`);
     this.lockTimeoutMs = lockTimeoutMs;
     this.staleLockMs = staleLockMs;

@@ -25,7 +25,7 @@
 
 stdin 关闭、SIGTERM 或 SIGINT 会取消监听重试，释放端口、事件流和空闲连接。关停时读请求体前后均拒绝新牌册写入（503）。已接纳的写入可完成响应，最后一笔结束后给剩余连接 150 毫秒收尾。即使浏览器断开或已收到 504，进程也等处理器和实际写队列排空后才启动兜底退出计时。SIGTERM、SIGINT 和致命异常的退出码分别为 143、130 和 1。缓存目录内的 `mcp-lifecycle.log` 仅记录枚举事件、项目摘要和运行字段，当前文件与一份轮转备份各限 256 KiB，权限为 0600。
 
-`server/session_mentions.mjs` 在 `<cacheDir>/<projectId>/sessions/<sessionId>.json` 保存提及条目 `cards`、三类焦点 `focus`、`deck_focus`、`binder_focus` 以及 `cleared` 和 `version`。写进程独占同目录的 `<sessionId>.json.lock`，从重读到原子替换全程持锁。默认等候上限为 3 秒，超时拒绝写入。锁文件满 10 秒或确认持有进程已退出时可回收。重读时补齐旧文件缺少的字段，并在最新磁盘状态上累加提及、设置焦点或清空。焦点各自递增，清空递增 `cleared` 并移除提及条目。写入先创建权限为 0600 的临时文件，再原子替换会话文件。只释放令牌匹配的锁，解锁后再通知监听器。会话读取与事件通知使用进程内状态。
+`server/session_mentions.mjs` 在 `<cacheDir>/<projectId>/sessions/<sessionId>.json` 保存提及条目 `cards`、三类焦点 `focus`、`deck_focus`、`binder_focus` 以及 `cleared` 和 `version`。写进程独占同目录按小写 `sessionId` 的 SHA-256 派生的定长锁文件 `.<sha256>.lock`（避免长会话 ID 触及文件名长度上限，并保证大小写不敏感文件系统上大小写变体共用同一把锁），从重读到原子替换全程持锁。默认等候上限为 3 秒，超时拒绝写入。持有进程确认已退出（`ESRCH`），或缺少有效 PID 的损坏/空锁文件满 10 秒时，经单调回收链安全回收，绝不强拆存活进程的锁。重读时补齐旧文件缺少的字段，并在最新磁盘状态上累加提及、设置焦点或清空。焦点各自递增，清空递增 `cleared` 并移除提及条目。写入先创建权限为 0600 的临时文件，再原子替换会话文件。只释放令牌匹配的锁，解锁后再通知监听器。会话读取与事件通知使用进程内状态。
 
 获准订阅的 SSE 连接先收到 `snapshot`，包含三类焦点和 `mentions_version`，随后收到 `focus`、`deck_focus`、`binder_focus` 和 `binder_updated` 增量事件。登记或清空提及后发 `mentions_changed`，携带新版本号。三页通过 `viewer_connection.js` 共用 SSE 订阅。活跃页面断线后每 1.5 秒重连，发生项目冲突时停止订阅。页面隐藏时暂停订阅，有未保存草稿的牌册页保持连接。套牌页与牌册页仅应用序号更大的焦点。打开时 URL 指定了 `deck` 或 `binder`，该页收到首条快照时记录焦点序号并保留链接选择。牌册页整页刷新以同步令牌时延续已应用的序号。
 
