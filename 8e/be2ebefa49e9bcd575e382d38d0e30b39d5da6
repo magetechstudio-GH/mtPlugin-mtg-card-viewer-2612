@@ -1,0 +1,27 @@
+docs/ARCHITECTURE.md
+  s_07268ce114e4ae::t_7c9945910c265b 74,166
+plugins/mtg-card-viewer/engine/card_vault/deck_input.py
+  s_07268ce114e4ae::t_7c9945910c265b 369-373
+  s_07268ce114e4ae::t_9aba1bb2b9d4e3 318,325-328,374-375
+tests/engine/test_project_mode.py
+  s_07268ce114e4ae::t_a134db61186ac6 345-346,348-383
+  s_07268ce114e4ae::t_328f30f2b822e2 347
+plugins/mtg-card-viewer/engine/card_vault/operations.py
+  s_07268ce114e4ae::t_9aba1bb2b9d4e3 796,807-812,955,957-966
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "8ebe2ebefa49e9bcd575e382d38d0e30b39d5da6",
+  "prompts": {},
+  "sessions": {
+    "s_07268ce114e4ae": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26dab-1a46-7431-9041-27d9c782a726",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}
