@@ -160,7 +160,9 @@ async function startPanel(detail, { imageResponse, urlClass = URL, deckList = ()
   runInNewContext(asset('mana_symbols.js'), context);
   runInNewContext(asset('viewer_connection.js'), context);
   runInNewContext(asset('viewer_singleton.js'), context);
-  if (singleton) window.MTGViewerSingleton.createController = singleton;
+  if (singleton) window.MTGViewerSingleton.createController = options => ({
+    eventQuery: () => ({}), receive: () => false, ...singleton(options),
+  });
   runInNewContext(script,context);
   await wait();
   return {context,get,observed,timers,calls,signals,pending,seen,modes,filters,statusFilters,eventSignal,
@@ -632,17 +634,26 @@ test('资产弹窗导航保留修饰键，区分当前、已加载、刷新后�
 
 test('弹窗直达单卡页，保留修饰键、拦截回退和外链；休眠关闭弹窗并停止图片与 SSE', async () => {
   const opened = [];
-  let callbacks, allowed = false;
+  let callbacks, allowed = false, dormant = false, stream;
   const singleton = options => {
     callbacks = options;
-    return { isDormant: () => false, isTopLevel: () => true, windowTarget: k => 'test:' + k,
+    return { isDormant: () => dormant, isTopLevel: () => true, windowTarget: k => 'test:' + k,
+      eventQuery: () => ({ kind: options.kind, pageId: 'decks-page', busy: '0' }),
+      receive(event, data) {
+        if (event !== 'superseded') return false;
+        dormant = true; options.onSuspend(); options.onDormantChange(true, data);
+        return true;
+      },
       openPeer(...args) { opened.push(structuredClone(args)); return allowed; } };
   };
   const cards = [slot('A & B', '神器', 3, { image_url_en: '/api/image?id=A' })];
   const detail = { deck, cards, stats: deckStats(cards), tactics: [] };
-  const { context, get, observed, seen, signals, eventSignal } = await startPanel(detail, { singleton });
+  const { context, get, observed, seen, signals, eventSignal, calls } = await startPanel(detail, { singleton,
+    events: () => new Response(new ReadableStream({ start: controller => { stream = controller; } })) });
   assert.equal(callbacks.kind, 'decks');
   assert.equal(callbacks.scope, 'p');
+  const eventQuery = calls.find(url => url.pathname === '/api/events').searchParams;
+  assert.deepEqual(Object.fromEntries(eventQuery), { kind: 'decks', pageId: 'decks-page', busy: '0', project: 'p' });
   seen([...observed].map(target => ({ target, isIntersecting: true })));
   assert.equal(signals.length, 1);
   void context.openCard('A & B');
@@ -662,7 +673,8 @@ test('弹窗直达单卡页，保留修饰键、拦截回退和外链；休眠�
   get('lightbox').showModal();
   assert.ok(!eventSignal.aborted);
   const before = signals.length;
-  callbacks.onSuspend(); callbacks.onDormantChange(true);
+  stream.enqueue(new TextEncoder().encode('event: superseded\ndata: {"reason":"replaced"}\n\n'));
+  await wait();
   seen([...observed].map(target => ({ target, isIntersecting: true })));
   await wait();
   assert.equal(signals.length, before);
@@ -670,6 +682,7 @@ test('弹窗直达单卡页，保留修饰键、拦截回退和外链；休眠�
   assert.ok(!modal.open && !get('lightbox').open && !get('singleton-dormant').hidden);
   assert.ok(get('header.toolbar').hidden && get('main').hidden);
 
+  dormant = false;
   const ext = await startPanel(detail, { singleton, metaValue: 'http://127.0.0.1:49001/decks?project=other' });
   void ext.context.openCard('A & B');
   const native = ext.get('open-single');

@@ -11,6 +11,13 @@ const assets = new Map([['/styles.css', 'text/css'], ['/app.js', 'application/ja
   ['/viewer_connection.js', 'application/javascript'], ['/viewer_singleton.js', 'application/javascript'], ['/binders.css', 'text/css'], ['/binders.js', 'application/javascript'], ['/decks.css', 'text/css'], ['/decks.js', 'application/javascript']]);
 const asset = path => new URL('../core/public' + path, import.meta.url);
 const conflict = '该链接属于另一项目，请在当前对话重新打开';
+const retryPage = '请刷新页面后重试';
+const viewerKinds = new Set(['card', 'decks', 'binders']);
+const validPageId = id => typeof id === 'string' && id.length > 0 && id.length <= 128;
+const validBinder = id => ['pool', 'decks', 'all'].includes(id) || (typeof id === 'string' && /^bd_[0-9a-f]{2,29}$/.test(id));
+function sendEvent(res, event, data) {
+  if (!res.writableEnded && !res.destroyed) res.write('event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n');
+}
 
 export function preferredPort(projectId) {
   return 48000 + (parseInt(projectId.slice(0, 4), 16) % 1000 || 0);
@@ -47,6 +54,20 @@ class ViewerServer extends Server {
 
 export async function startHttp({ projectId, api, token = randomBytes(32).toString('hex'), allowedOrigins = process.env.WORKBUDDY_ALLOWED_ORIGINS || '', onError }) {
   const origins = new Set(allowedOrigins.split(',').map(s => s.trim()).filter(s => s && s !== 'null' && s !== '*'));
+  const active = new Map();
+  function verifyWriteRequest(req) {
+    if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+      return { status: 415, error: '需要 application/json', error_code: 'UNSUPPORTED_MEDIA_TYPE' };
+    }
+    const site = req.headers['sec-fetch-site'], origin = req.headers.origin;
+    const local = ['127.0.0.1', 'localhost', '[::1]'].some(host => origin === 'http://' + host + ':' + server.address().port);
+    if ((site !== undefined && site !== 'same-origin') || (origin !== undefined && !local && !origins.has(origin))) {
+      return { status: 403, error: '无权保存牌册', error_code: 'FORBIDDEN_ORIGIN' };
+    }
+    if (!tokenMatches(req.headers['x-viewer-token'], token)) {
+      return { status: 403, error: '牌册写入令牌已失效，请刷新页面后重试', error_code: 'VIEWER_TOKEN_INVALID' };
+    }
+  }
   async function handle(req, res) {
     function send(status, type, body) {
       if (type.startsWith('text/html')) res.setHeader('Content-Security-Policy', csp);
@@ -88,24 +109,55 @@ export async function startHttp({ projectId, api, token = randomBytes(32).toStri
       }
     }
     const binderWrite = req.method === 'POST' && path.startsWith('/api/binders/');
-    if (binderWrite) {
-      if (req.headers['content-type']?.split(';')[0].trim().toLowerCase() !== 'application/json') {
-        return json(415, { error: '需要 application/json', error_code: 'UNSUPPORTED_MEDIA_TYPE' });
-      }
-      const site = req.headers['sec-fetch-site'], origin = req.headers.origin;
-      const local = ['127.0.0.1', 'localhost', '[::1]'].some(host => origin === 'http://' + host + ':' + port);
-      if ((site !== undefined && site !== 'same-origin') || (origin !== undefined && !local && !allowed)) {
-        return json(403, { error: '无权保存牌册', error_code: 'FORBIDDEN_ORIGIN' });
-      }
-      if (!tokenMatches(req.headers['x-viewer-token'], token)) {
-        return json(403, { error: '牌册写入令牌已失效，请刷新页面后重试', error_code: 'VIEWER_TOKEN_INVALID' });
-      }
+    const viewerWrite = req.method === 'POST' && path === '/api/viewer-page';
+    if (binderWrite || viewerWrite) {
+      const invalid = verifyWriteRequest(req);
+      if (invalid) return json(invalid.status, { error: binderWrite ? invalid.error : retryPage, error_code: invalid.error_code });
     } else if (!(allowed || req.headers['x-viewer-token'] === token || ['none', 'same-origin'].includes(req.headers['sec-fetch-site']))) {
       return json(403, { error: '请从本项目查牌面板访问' });
     }
+    if (viewerWrite) {
+      const { pageId, kind, busy, release } = (await readBody(req, 1024).catch(error => {
+        if (error.status) error.message = retryPage;
+        throw error;
+      })) ?? {};
+      if (!viewerKinds.has(kind) || !validPageId(pageId) ||
+          (busy !== undefined && typeof busy !== 'boolean') || (release !== undefined && typeof release !== 'boolean')) {
+        return json(400, { error: retryPage, error_code: 'INVALID_INPUT' });
+      }
+      const current = active.get(kind);
+      if (current?.pageId !== pageId) return json(200, { active: false });
+      if (release) {
+        active.delete(kind);
+        current.res.end();
+      } else if (busy !== undefined) current.busy = busy;
+      return json(200, { active: !release });
+    }
     if (req.method === 'GET' && path === '/api/events') {
+      const { searchParams } = url;
+      const kind = searchParams.get('kind'), pageId = searchParams.get('pageId');
+      const busy = searchParams.get('busy') ?? '0';
+      const participates = searchParams.get('embedded') !== '1' && kind !== null && pageId !== null;
+      if (participates && (!viewerKinds.has(kind) || !validPageId(pageId) || (busy !== '0' && busy !== '1'))) {
+        return json(400, { error: retryPage, error_code: 'INVALID_INPUT' });
+      }
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'X-Content-Type-Options': 'nosniff' });
       res.flushHeaders();
+      if (participates) {
+        const current = active.get(kind);
+        if (current && current.pageId !== pageId) {
+          if (current.busy) {
+            sendEvent(res, 'superseded', { reason: 'peer_dirty' });
+            res.end();
+            const binderId = searchParams.get('binder');
+            if (validBinder(binderId)) sendEvent(current.res, 'command', { action: 'focus_binder', binderId });
+            return;
+          }
+          sendEvent(current.res, 'superseded', { reason: 'replaced' });
+          if (!current.res.writableEnded && !current.res.destroyed) current.res.end();
+        }
+        active.set(kind, { pageId, busy: busy === '1', res });
+      }
       server.streams.add(res);
       const unsubscribes = [];
       let heartbeat;
@@ -113,16 +165,17 @@ export async function startHttp({ projectId, api, token = randomBytes(32).toStri
         clearInterval(heartbeat);
         for (const unsubscribe of unsubscribes.splice(0)) unsubscribe?.();
         server.streams.delete(res);
+        if (active.get(kind)?.res === res) active.delete(kind);
       };
       res.once('close', release);
       try {
-        const sendEvent = (event, data) => res.write('event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n');
-        sendEvent('snapshot', api.eventSnapshot());
-        unsubscribes.push(api.onFocusChange(({ card, seq }) => sendEvent('focus', { card, seq })));
-        unsubscribes.push(api.onDeckFocusChange?.(focus => sendEvent('deck_focus', focus)));
-        unsubscribes.push(api.onBinderFocusChange?.(focus => sendEvent('binder_focus', focus)));
-        unsubscribes.push(api.onBinderUpdate?.(({ revision }) => sendEvent('binder_updated', { revision })));
-        unsubscribes.push(api.onMentionsChange?.(change => sendEvent('mentions_changed', change)));
+        const emit = (event, data) => sendEvent(res, event, data);
+        emit('snapshot', api.eventSnapshot());
+        unsubscribes.push(api.onFocusChange(({ card, seq }) => emit('focus', { card, seq })));
+        unsubscribes.push(api.onDeckFocusChange?.(focus => emit('deck_focus', focus)));
+        unsubscribes.push(api.onBinderFocusChange?.(focus => emit('binder_focus', focus)));
+        unsubscribes.push(api.onBinderUpdate?.(({ revision }) => emit('binder_updated', { revision })));
+        unsubscribes.push(api.onMentionsChange?.(change => emit('mentions_changed', change)));
         heartbeat = setInterval(() => res.write(': ping\n\n'), 25000);
       } catch (error) {
         release();

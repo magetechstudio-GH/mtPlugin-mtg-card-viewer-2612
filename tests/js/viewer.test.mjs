@@ -136,7 +136,9 @@ async function viewer(card, vault = {}, {
   runInNewContext(asset('viewer_connection.js'), context);
   if (singleton) {
     runInNewContext(asset('viewer_singleton.js'), context);
-    context.window.MTGViewerSingleton.createController = singleton;
+    context.window.MTGViewerSingleton.createController = options => ({
+      eventQuery: () => ({}), receive: () => false, ...singleton(options),
+    });
   }
   runInNewContext(app, context);
   if (!skipSelect) {
@@ -1108,15 +1110,23 @@ test('资产套牌默认收起，合法链接保留项目，中文规则标记 m
 test('单卡资产复用同源套牌页，保留修饰键和原生回退，休眠中止 SSE', async () => {
   const opened = [];
   let callbacks, allowed = true, dormant = false;
+  let events;
   const singleton = options => {
     callbacks = options;
     return { isTopLevel: () => true, isDormant: () => dormant, windowTarget: k => 'test:' + k,
+      eventQuery: () => ({ kind: options.kind, pageId: 'card-page', busy: '0' }),
+      receive(event, data) {
+        if (event !== 'superseded') return false;
+        dormant = true; options.onSuspend(); options.onDormantChange(true, data);
+        return true;
+      },
       openPeer(...args) { opened.push(structuredClone(args)); return allowed; } };
   };
   const vault = { found: true, own_deck_cards: [{ deck_id: '01', qty: 1, physical_status: 'genuine' }],
     friend_deck_cards: [], binder_items: [{ qty: 2 }],
     binder_entries: [{ binder_name: '主卡本', binder_id: 'bd_12', page: 1, pocket: 3, qty: 2 }], idle_proxies: [], in_transit_items: [], precon_maybe_items: [] };
-  const ui = await viewer(balaGed, vault, { singleton, events: () => new Promise(() => {}) });
+  const ui = await viewer(balaGed, vault, { singleton,
+    events: () => new Response(new ReadableStream({ start: controller => { events = controller; } })) });
   const link = ui.byId('assets').children[0].children[1].children.find(n => n.tag === 'a');
   assert.equal(callbacks.kind, 'card');
   assert.equal(callbacks.scope, 'project-a');
@@ -1133,9 +1143,12 @@ test('单卡资产复用同源套牌页，保留修饰键和原生回退，休�
   assert.equal(location.href, '/binders?project=project-a&binder=bd_12');
   location.onclick({ ...event, defaultPrevented: false });
   assert.deepEqual(opened.at(-1), ['binders', location.href, { action: 'focus_binder', binderId: 'bd_12' }]);
-  const stream = ui.requests.find(r => r.pathname === '/api/events').init.signal;
+  const request = ui.requests.find(r => r.pathname === '/api/events');
+  assert.deepEqual(request.query, { kind: 'card', pageId: 'card-page', busy: '0', project: 'project-a' });
+  const stream = request.init.signal;
   assert.ok(!stream.aborted);
-  dormant = true; callbacks.onSuspend(); callbacks.onDormantChange(true);
+  events.enqueue(new TextEncoder().encode('event: superseded\ndata: {"reason":"replaced"}\n\n'));
+  await nextRender();
   assert.ok(stream.aborted);
   assert.equal(ui.byId('singleton-dormant').hidden, false);
   assert.ok(ui.byId('main').hidden && ui.byId('header').hidden);

@@ -40,6 +40,7 @@ const meta = name => document.querySelector('meta[name="' + name + '"]')?.conten
 const project = params('project') || meta('viewer-project');
 const connection = window.createViewerConnection({
   project, host, meta, inactive: () => hiddenPage || singleton?.isDormant(),
+  eventQuery: state => singleton?.eventQuery(state),
   stop() { clearTimeout(timer); },
   onEvent: receiveEvent,
   recover() {
@@ -1155,6 +1156,7 @@ function refreshSelectedDeck() {
   else void selectDeck(deckId);
 }
 function receiveEvent(event, payload) {
+  if (singleton?.receive(event, payload)) return;
   if (event === 'binder_updated') refreshSelectedDeck();
   const focus = event === 'snapshot' ? payload.deck_focus : event === 'deck_focus' ? payload : null;
   const keepSelection = event === 'snapshot' && !hasSnapshot && initialDeck;
@@ -1215,7 +1217,7 @@ function onSuspend() {
   void displayArt(null);
 }
 const singleton = window.MTGViewerSingleton?.createController({
-  kind: 'decks', scope: project || 'default', onSuspend, onResume: start,
+  kind: 'decks', scope: project || 'default', onSuspend, onResume: start, reportPageState: connection.reportPageState,
   onCommand(cmd) { if (cmd?.action === 'focus_deck' && cmd.deckId) void switchToDeck(cmd.deckId); },
   onDormantChange(dormant) {
     const notice = $('singleton-dormant');

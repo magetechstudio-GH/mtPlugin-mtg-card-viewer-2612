@@ -635,3 +635,112 @@ test('符号代理校验参数、项目和 SVG，刷新独立于牌库，三页�
     assert.match(await asset.text(), /window\.MTGManaSymbols/);
   }
 });
+
+async function pageArbitration(t, projectId) {
+  const subscribers = new Set();
+  const api = {
+    routes: new Map(),
+    eventSnapshot: () => emptySnapshot,
+    onFocusChange(listener) {
+      subscribers.add(listener);
+      return () => subscribers.delete(listener);
+    },
+  };
+  const { server, baseUrl } = await startHttp({ projectId, api, token: 'page-token' });
+  t.after(() => server.close());
+  const headers = { 'X-Viewer-Token': 'page-token' };
+  const events = (query = {}, eventHeaders = headers) =>
+    fetch(baseUrl + '/api/events?' + new URLSearchParams({ project: projectId, ...query }), { headers: eventHeaders });
+  const status = (body, overrides, project = projectId) => fetch(baseUrl + '/api/viewer-page?project=' + project, {
+    method: 'POST', headers: { ...headers, 'Content-Type': 'application/json', ...overrides }, body: JSON.stringify(body),
+  });
+  return { server, subscribers, events, status };
+}
+
+test('同类连接接管旧连接，迟到的关闭保留新记录，各类与非仲裁连接互不干扰', { timeout: 5000 }, async t => {
+  const { server, events, status } = await pageArbitration(t, '5a01');
+  const oldClosed = new Promise(resolve => {
+    server.prependOnceListener('request', (_, res) => res.once('close', resolve));
+  });
+  const old = await events({ kind: 'card', pageId: 'old' });
+  const decks = await events({ kind: 'decks', pageId: 'decks' });
+  const binders = await events({ kind: 'binders', pageId: 'binders', busy: '1' });
+  const legacy = await events({ pageId: 'legacy' });
+  const embedded = await events({ kind: 'card', pageId: 'frame', busy: '1', embedded: '1' });
+  const current = await events({ kind: 'card', pageId: 'new' });
+  const snapshot = eventFrame('snapshot', emptySnapshot);
+  assert.equal(await old.text(), snapshot + eventFrame('superseded', { reason: 'replaced' }));
+  await oldClosed;
+  assert.deepEqual(await (await status({ kind: 'card', pageId: 'old', release: true })).json(), { active: false });
+  for (const [kind, pageId] of [['card', 'new'], ['decks', 'decks'], ['binders', 'binders']]) {
+    assert.deepEqual(await (await status({ kind, pageId })).json(), { active: true });
+  }
+  assert.deepEqual(await (await status({ kind: 'card', pageId: 'frame' })).json(), { active: false });
+  server.close();
+  for (const stream of [decks, binders, legacy, embedded, current]) assert.equal(await stream.text(), snapshot);
+});
+
+test('忙碌页用同一 pageId 重连，两条连接均不接收接管事件，旧连接关闭后保留新记录', { timeout: 5000 }, async t => {
+  const { server, events, status } = await pageArbitration(t, '5a04');
+  const page = { kind: 'binders', pageId: 'owner', busy: '1' };
+  const old = await events(page);
+  const [oldRes] = server.streams;
+  const oldClosed = new Promise(resolve => oldRes.once('close', resolve));
+  const current = await events(page, { 'Sec-Fetch-Site': 'same-origin' });
+  assert.equal(server.streams.size, 2);
+  oldRes.end();
+  const snapshot = eventFrame('snapshot', emptySnapshot);
+  assert.equal(await old.text(), snapshot);
+  await oldClosed;
+  const contender = await events({ kind: 'binders', pageId: 'contender' });
+  assert.equal(await contender.text(), eventFrame('superseded', { reason: 'peer_dirty' }));
+  assert.deepEqual(await (await status({ kind: page.kind, pageId: page.pageId, release: true })).json(), { active: false });
+  assert.equal(await current.text(), snapshot);
+});
+
+test('忙碌页保留连接，新页仅收到 peer_dirty，合法牌册焦点转交原页', { timeout: 5000 }, async t => {
+  const { subscribers, events, status } = await pageArbitration(t, '5a02');
+  const owner = { kind: 'binders', pageId: 'owner' };
+  const active = await events({ ...owner, busy: '1' });
+  const peerDirty = eventFrame('superseded', { reason: 'peer_dirty' });
+  for (const binder of ['pool', 'bd_1a', 'bd_BAD']) {
+    const contender = await events({ kind: 'binders', pageId: binder, binder });
+    assert.equal(await contender.text(), peerDirty);
+    assert.equal(subscribers.size, 1);
+  }
+  assert.deepEqual(await (await status({ ...owner, release: true })).json(), { active: false });
+  const focus = binderId => eventFrame('command', { action: 'focus_binder', binderId });
+  assert.equal(await active.text(), eventFrame('snapshot', emptySnapshot) + focus('pool') + focus('bd_1a'));
+});
+
+test('页面状态接口核验请求、更新忙碌状态并释放对应连接', { timeout: 5000 }, async t => {
+  const { server, events, status } = await pageArbitration(t, '5a03');
+  const page = { kind: 'binders', pageId: 'page' };
+  const stream = await events(page);
+  for (const [headers, code, error_code] of [
+    [{ 'X-Viewer-Token': 'bad' }, 403, 'VIEWER_TOKEN_INVALID'],
+    [{ Origin: 'https://other.example' }, 403, 'FORBIDDEN_ORIGIN'],
+    [{ 'Content-Type': 'text/plain' }, 415, 'UNSUPPORTED_MEDIA_TYPE'],
+  ]) {
+    const refused = await status({ ...page, release: true }, headers);
+    assert.equal(refused.status, code);
+    assert.deepEqual(await refused.json(), { error: '请刷新页面后重试', error_code });
+  }
+  assert.equal((await status(page, {}, 'other')).status, 409);
+  assert.equal((await status({ ...page, extra: 'x'.repeat(1024) })).status, 413);
+  assert.equal((await status({ ...page, busy: '1' })).status, 400);
+  assert.equal((await events({ ...page, pageId: 'x'.repeat(129) })).status, 400);
+  assert.equal((await events({ ...page, project: 'other' })).status, 409);
+  assert.deepEqual(await (await status({ ...page, busy: true })).json(), { active: true });
+  assert.equal(await (await events({ ...page, pageId: 'next' })).text(), eventFrame('superseded', { reason: 'peer_dirty' }));
+  assert.deepEqual(await (await status({ ...page, busy: false })).json(), { active: true });
+  const next = await events({ ...page, pageId: 'next' });
+  const snapshot = eventFrame('snapshot', emptySnapshot);
+  assert.equal(await stream.text(), snapshot + eventFrame('superseded', { reason: 'replaced' }));
+  assert.deepEqual(await (await status({ ...page, release: true })).json(), { active: false });
+  assert.deepEqual(await (await status({ ...page, pageId: 'next', release: true })).json(), { active: false });
+  assert.equal(await next.text(), snapshot);
+  const afterRelease = await events(page);
+  server.close();
+  assert.equal(await afterRelease.text(), snapshot);
+});

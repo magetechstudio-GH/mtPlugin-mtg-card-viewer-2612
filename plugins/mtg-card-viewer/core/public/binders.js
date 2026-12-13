@@ -14,6 +14,8 @@ const meta = name => document.querySelector('meta[name="' + name + '"]')?.conten
 const project = params('project') || meta('viewer-project');
 const connection = window.createViewerConnection({
   project, host, meta, inactive: () => hiddenPage || singleton?.isDormant(),
+  eventQuery: state => singleton.eventQuery(state),
+  keepAliveWhenHidden: hasDirtyDraft,
   onEvent: receiveEvent,
   stop() {
     cancelMetaRefresh(); clearInterval(pollTimer);
@@ -661,16 +663,18 @@ try {
   const saved = JSON.parse(sessionStorage.getItem(draftKey));
   if (saved?.items?.length && typeof saved.revision === 'string') draft = saved;
 } catch {}
-const hasDirtyDraft = () => draft.items.length > 0;
+function hasDirtyDraft() { return draft.items.length > 0; }
 const preventUnload = e => { e.preventDefault(); e.returnValue = ''; };
-let protecting = false;
+let protecting = hasDirtyDraft();
+if (protecting) window.addEventListener('beforeunload', preventUnload);
 function protectDraft() {
   if (protecting === hasDirtyDraft()) return;
   protecting = hasDirtyDraft();
   if (protecting) window.addEventListener('beforeunload', preventUnload);
   else window.removeEventListener('beforeunload', preventUnload);
+  singleton.busyChanged();
+  connection.updateStreamVisibility();
 }
-protectDraft();
 function persist(operationsChanged = true) {
   if (operationsChanged) verified = '';
   protectDraft();
@@ -1625,6 +1629,7 @@ async function focusRequested(id) {
   } catch (error) { $('binder-status').textContent = error.message; }
 }
 function receiveEvent(event, data) {
+  if (singleton.receive(event, data)) return;
   if (event === 'binder_updated') void revisionChanged(data.revision);
   const focus = event === 'snapshot' ? data.binder_focus : event === 'binder_focus' ? data : null;
   const keepSelection = event === 'snapshot' && !hasSnapshot && initialBinder;
@@ -1653,13 +1658,15 @@ document.addEventListener('visibilitychange', () => {
 const singleton = window.MTGViewerSingleton.createController({
   kind:'binders',scope:project || 'default',canYield:() => !hasDirtyDraft(),
   initialCommand:initialBinder ? {action:'focus_binder',binderId:initialBinder} : null,
-  onSuspend,onResume:start,
+  onSuspend,onResume:start,reportPageState:connection.reportPageState,
   onCommand(cmd) { if (cmd?.action === 'focus_binder') void focusRequested(cmd.binderId); },
   onDormantChange(value,detail) {
     dormant = value; $('singleton-dormant').hidden = !value;
     $('singleton-dormant-text').textContent = detail?.reason === 'superseded_dirty'
       ? '另一标签页已接管。草稿已保留，可在此接管继续编辑，或预览并安全保存。'
-      : detail?.reason === 'peer_dirty' ? '另一标签页有未保存的草稿，请在那里继续编辑。' : '牌册已在另一标签页打开。';
+      : detail?.reason === 'peer_dirty_self_dirty'
+        ? '另一个牌册页有未保存的改动（或旧页面尚未释放）。本页草稿已保留，待对方保存或关闭后可点此接管。'
+        : detail?.reason === 'peer_dirty' ? '另一标签页有未保存的草稿，请在那里继续编辑。' : '牌册已在另一标签页打开。';
     document.querySelector('header.toolbar').hidden = document.querySelector('main').hidden = value;
     // Restore a reloaded dirty tab even if it was superseded during its first read.
     if (value && hasDirtyDraft() && !server.state_revision) void reload();
