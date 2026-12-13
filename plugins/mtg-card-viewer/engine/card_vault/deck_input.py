@@ -174,7 +174,7 @@ def unique_json_object(label):
     return check
 
 
-def prepare_import(a, paths):
+def prepare_import_input(a):
     positional = iter(a.inputs)
     a.deck_id = a.deck_id or next(positional, None)
     a.file = a.file or next(positional, None)
@@ -211,21 +211,31 @@ def prepare_import(a, paths):
     if not isinstance(a.raw_slot_notes, dict):
         raise ValueError("slot-notes-json 需要牌名与备注的对象")
     a.raw_slot_notes = {k: normalize_slot_note(v) for k, v in a.raw_slot_notes.items()}
-    names = list(dict.fromkeys(name for name, _, _ in a.list_entries))
-    with db.lock(paths, write=False), tempfile.TemporaryDirectory() as tmp, closing(db.read_connection(paths, tmp)) as conn:
+
+
+def import_fetch_names(a, paths):
+    with (db.lock(paths, write=False), tempfile.TemporaryDirectory() as tmp,
+          closing(db.read_connection(paths, tmp, allow_memory_upgrade=False)) as conn):
+        db.ensure_schema(conn)
+        prepare_import_input(a)
         db.validate_database(conn, paths)
+        names = dict.fromkeys(name for name, _, _ in a.list_entries)
         needed = []
         for name in names:
             found = exact_cards(conn, name)
             if not found or conn.execute("SELECT primary_category='' OR color_identity='' FROM cards WHERE en_name=?",
                                          (found[0]["en_name"],)).fetchone()[0]:
                 needed.append(name)
-    if a.metadata_json:
-        payload = json.loads(a.metadata_json.read_text(encoding="utf-8"))
-    elif a.fetch_scryfall:
+    return needed
+
+
+def prepare_import(a, paths):
+    if a.fetch_scryfall and not a.metadata_json:
+        needed = import_fetch_names(a, paths)
         payload = fetch_metadata(needed)
     else:
-        payload = []
+        prepare_import_input(a)
+        payload = json.loads(a.metadata_json.read_text(encoding="utf-8")) if a.metadata_json else []
     a.metadata = snapshot_cards(payload)
     if a.fetch_scryfall or a.metadata_json:
         a.metadata_snapshot = payload

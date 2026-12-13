@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import db, printings
-from .config import VaultError, CONFIG_NAME, ROOT, guard_location, BUCKETS, CATEGORIES, filename
+from .config import VaultError, CONFIG_NAME, ROOT, assert_not_redirected, guard_location, BUCKETS, CATEGORIES, filename
 from .db import initialized_at, meta, rows
 from .formats import frontmatter, read_registry, sections, slot_note_cell, table
 from .queries import slots
@@ -471,11 +471,23 @@ def atomic(path, data, *, temp=None):
 
 def read_manifest(folder):
     raw = json.loads((folder / "manifest.json").read_text(encoding="utf-8"))
-    if (folder.is_symlink() or not isinstance(raw, dict) or raw.get("schema") != 2
+    assert_not_redirected(folder, "备份清单与当前库不匹配")
+    if (not isinstance(raw, dict) or raw.get("schema") != 2
             or raw.get("database_key") != "self" or not isinstance(raw.get("files"), list)
             or not folder.name.endswith("_" + raw["tx_id"])):
         raise ValueError("备份清单与当前库不匹配")
     return raw
+
+
+def rollback_pending_entries(entries, paths, *, allow_restored=True):
+    # A concurrent external edit between the digest check and the restore is unprotected.
+    for path, old, after in reversed(entries):
+        actual = disk(path)
+        if allow_restored and actual == old:
+            continue
+        if digest(actual) != after:
+            raise VaultError("EXTERNAL_DRIFT", "目标投影文件被外部修改", path=db.state_key(path, paths))
+        atomic(path, old)
 
 
 def manifest(folder, vault_id):
