@@ -80,7 +80,7 @@ async function viewer(card, vault = {}, {
   mentions = [], mentionsResponse, getMentions = searchParams => ({
     cards: mentions, conversationId: searchParams.get('conversationId') || '', etag: 'v1',
   }),
-  host, singleton, browserUrl = '', health = assert.fail, events = () => ({ ok: false, status: 503 }), timers = {}, search = '', conversationId = '', skipSelect = false, extract = assert.fail, responseStatus = 200,
+  host, singleton, manual = false, browserUrl = '', health = assert.fail, events = () => ({ ok: false, status: 503 }), timers = {}, search = '', conversationId = '', skipSelect = false, extract = assert.fail, responseStatus = 200,
 } = {}) {
   const scrolls = [], copied = [];
   function element(tag) {
@@ -107,7 +107,7 @@ async function viewer(card, vault = {}, {
   const listeners = new Map();
   const context = {
     document: { getElementById: byId, createElement: element, createTextNode: textNode, documentElement: element('html'),
-      querySelector: key => key.startsWith('meta') ? { content: key.includes('viewer-browser-url') ? browserUrl :
+      querySelector: key => key.startsWith('meta') ? { content: key.includes('viewer-mode') ? (manual ? 'manual' : 'mcp') : key.includes('viewer-browser-url') ? browserUrl :
         host ? '' : (key.includes('viewer-token') ? 'test-token' : 'project-a') } : byId(key),
       querySelectorAll: () => modes, addEventListener(type, fn) { listeners.set(type, fn); } },
     navigator: { clipboard: { writeText: text => copied.push(text) } },
@@ -1535,4 +1535,14 @@ test('嵌入帧内未开 inPlaceNav 时顶栏与套牌链接仍走 _self，帧�
 test('断连横幅说明如何唤醒服务及在端口变化后打开面板', () => {
   assert.equal(html.match(/<section id="server-offline"[^>]*>([^<]+)<\/section>/)?.[1],
     '本地查牌服务已断开，正在尝试自动重连。刷新浏览器无法唤醒已退出的服务，请在对话中调用一次查牌或牌册状态工具。原端口恢复后本页将自动重连；若端口已更换，请使用工具返回的新面板链接。');
+});
+
+test('独立查牌只展示单卡，跳过对话同步，并说明原命令重启', async () => {
+  const ui = await viewer(balaGed, {}, { manual: true });
+  assert.equal(ui.subtitle(), 'Bala Ged Recovery');
+  for (const id of ['nav-binders', 'nav-decks', 'conversation', 'paste']) assert.equal(ui.byId(id).hidden, true);
+  assert.match(ui.byId('server-offline').textContent, /原命令/);
+  await ui.poll();
+  assert.ok(ui.requests.some(r => r.pathname === '/api/card'));
+  assert.ok(!ui.requests.some(r => r.pathname === '/api/conversation-cards'));
 });

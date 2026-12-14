@@ -83,7 +83,9 @@ try {
   const { files, manifest } = validatePluginDir(pluginStage, { privateRules });
   validateMarketplaceDir(marketStage, { privateRules });
 
-  execFileSync(process.execPath, ['--check', join(pluginStage, 'server/mcp_server.mjs')]);
+  for (const entry of ['mcp_server', 'manual_viewer']) {
+    execFileSync(process.execPath, ['--check', join(pluginStage, 'server', entry + '.mjs')]);
+  }
   const python = await detectPython();
   if (!python) throw new Error('构建语法检查与确定性打包需要 Python 3.10+');
   execFileSync(python.cmd, [
