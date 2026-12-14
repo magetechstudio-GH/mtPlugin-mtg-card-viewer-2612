@@ -1,20 +1,11 @@
-import { timingSafeEqual } from 'node:crypto';
 import { validBinderId } from './vault_client.mjs';
-import { safeUrl } from './tactics_guide.mjs';
+import { cardMetadata, enrichPrinting, plain, printingAttributes, printingField, tokenMatches } from './payload_utils.mjs';
 
+export { scryfallUrl, tokenMatches } from './payload_utils.mjs';
 export const binderBodyLimit = 512 * 1024;
-export function tokenMatches(actual, expected) {
-  if (typeof actual !== 'string' || typeof expected !== 'string') return false;
-  const a = Buffer.from(actual), b = Buffer.from(expected);
-  return a.length === b.length && timingSafeEqual(a, b);
-}
 
 function invalid(field, code = 'INVALID_INPUT') {
   throw Object.assign(new Error('无效的牌册请求字段 ' + field), { code });
-}
-function plain(value) {
-  return value !== null && typeof value === 'object' &&
-    [null, Object.prototype].includes(Object.getPrototypeOf(value)) && !Object.hasOwn(value, '__proto__');
 }
 
 const binderFields = ['name', 'page_rows', 'page_cols', 'pages', 'sort_order', 'notes'];
@@ -36,14 +27,15 @@ const integers = new Map(Object.entries({
   page_rows: [1, 8], page_cols: [1, 8], pages: [1, 200], sort_order: [Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER],
   page: [1, Number.MAX_SAFE_INTEGER], pocket: [1, Number.MAX_SAFE_INTEGER], qty: [1, Number.MAX_SAFE_INTEGER], slot_order: [0, Number.MAX_SAFE_INTEGER],
 }));
-const limits = { name: 64, en_name: 200, note: 300, notes: 500, set_code: 10, collector_number: 32, lang: 3, finish: 7 };
-const choices = { layout_mode: ['preserve', 'reflow'], overflow: ['reject', 'pool'], finish: ['', 'nonfoil', 'foil', 'etched', 'glossy'] };
+const limits = { name: 64, en_name: 200, note: 300, notes: 500 };
+const choices = { layout_mode: ['preserve', 'reflow'], overflow: ['reject', 'pool'] };
 const tempBinder = /^tmp_bd_[A-Za-z0-9_-]+$/;
 const tempEntry = /^tmp_be_[A-Za-z0-9_-]+$/;
 const entryId = /^(?:be_[0-9a-f]{2,37}|tmp_be_[A-Za-z0-9_-]+)$/;
 
 function fieldValue(key, value, kind) {
   if (value === null && ['page', 'pocket', 'set_code', 'collector_number', 'binder_id'].includes(key)) return null;
+  if (printingAttributes.includes(key)) return printingField(key, value, invalid);
   if (integers.has(key)) {
     const [min, max] = integers.get(key);
     if (!Number.isSafeInteger(value) || value < min || value > max) invalid(key);
@@ -61,13 +53,6 @@ function fieldValue(key, value, kind) {
   value = value.normalize('NFC');
   if (limits[key] && [...value].length > limits[key]) invalid(key);
   if (['name', 'en_name'].includes(key) && (!value || value !== value.trim())) invalid(key);
-  if (['set_code', 'lang', 'finish'].includes(key)) value = value.trim().toLowerCase();
-  if (key === 'collector_number') {
-    value = value.trim();
-    if (!value || /[\s/\\|]/u.test(value)) invalid(key, 'INVALID_PRINTING_ATTR');
-  }
-  if (key === 'set_code' && !/^[a-z0-9]{2,10}$/.test(value)) invalid(key, 'INVALID_PRINTING_ATTR');
-  if (key === 'lang' && !/^(?:[a-z]{2,3})?$/.test(value)) invalid(key, 'INVALID_PRINTING_ATTR');
   if (choices[key] && !choices[key].includes(value)) invalid(key);
   if (key === 'tmp_id' && !(kind === 'create_binder' ? tempBinder : tempEntry).test(value)) invalid(key);
   if (key === 'binder_id' && !validBinderId(value) && !tempBinder.test(value)) invalid(key);
@@ -100,26 +85,6 @@ export function validateBatch(body, token, writeToken) {
   return { expected_revision: body.expected_revision.toLowerCase(), operations: body.operations.map(operation), upsert_cards: [] };
 }
 
-export function scryfallUrl(raw) {
-  const url = safeUrl(raw);
-  return url.startsWith('https://scryfall.com/') ? url : '';
-}
-
-// Match the project engine's front-face primary categories for newly catalogued cards.
-const categories = new Map(Object.entries({ Land: '地牌', Creature: '生物', Planeswalker: '鹏洛客', Battle: '战役',
-  Enchantment: '结界', Artifact: '神器', Instant: '瞬间与法术', Sorcery: '瞬间与法术' }));
-
-function cardMetadata(name, known, card) {
-  const face = card?.faces?.[0];
-  const types = (face?.type_line || '').split(' ');
-  const category = [...categories].find(([type]) => types.includes(type))?.[1] || '';
-  return { en_name: name, zh_name: card?.zh_name || known?.zh_name || '',
-    mana_cost: face?.mana_cost ?? (card?.mana_cost || known?.mana_cost || ''), primary_category: category || known?.primary_category || '',
-    color_identity: card?.color_identity || known?.color_identity || '', scryfall_uri: scryfallUrl(card?.scryfall_uri),
-    is_mdfc: Number(card?.layout === 'modal_dfc'), is_basic_land: Number(types.includes('Basic') && types.includes('Land')),
-    is_saga: Number(types.includes('Saga')), is_enchantment: Number(types.includes('Enchantment')) };
-}
-
 export async function enrichBatch(batch, dictionary, cached, scryfall) {
   const resolved = new Map(), lists = new Map(), cards = new Map();
   for (const op of batch.operations) {
@@ -139,13 +104,7 @@ export async function enrichBatch(batch, dictionary, cached, scryfall) {
     if (known || card) cards.set(op.en_name, cardMetadata(op.en_name, known, card));
     if (!op.set_code || !op.collector_number) continue;
     if (!lists.has(name)) lists.set(name, (await scryfall.getCardPrintings(card?.en_name || name)).printings);
-    const strippedCn = op.collector_number.replace(/^0+(?=[1-9])/, '');
-    const printing = lists.get(name).find(p => p.set_code === op.set_code && p.collector_number === op.collector_number)
-      || (strippedCn !== op.collector_number
-        ? lists.get(name).find(p => p.set_code === op.set_code && p.collector_number === strippedCn)
-        : undefined);
-    // The engine accepts trusted printing metadata on the operation itself.
-    if (printing) for (const key of ['set_name', 'rarity', 'released_at', 'scryfall_id']) op[key] = printing[key];
+    enrichPrinting(op, lists.get(name));
   }
   batch.upsert_cards = [...cards.values()];
   return batch;

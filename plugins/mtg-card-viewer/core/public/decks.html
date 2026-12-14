@@ -35,6 +35,7 @@
   <input id="wide-url-fallback" type="text" aria-label="手动复制大屏链接" readonly hidden>
 </div></header>
 <main>
+  <p id="readonly-mode-banner" class="slot-notice" role="status" hidden></p>
   <p id="conflict" role="alert" hidden>该链接属于另一项目，请在当前对话重新打开</p>
   <p id="deck-status" role="status"></p>
   <section id="overview" hidden>
@@ -59,6 +60,7 @@
 </main>
 <dialog id="card-modal" aria-labelledby="title">
   <nav class="modal-nav"><button id="previous" aria-label="上一张">←</button><span id="position"></span><button id="next" aria-label="下一张">→</button>
+    <button id="edit-slot" type="button" hidden>调整槽位</button>
     <button id="refresh">刷新单卡</button>
     <a id="open-single" class="modal-link" hidden>在单卡页打开 ↗</a>
     <button id="dismiss" aria-label="关闭单卡">关闭 ×</button></nav>
@@ -90,6 +92,57 @@
 
     </div>
   </article>
+</dialog>
+<dialog id="slot-edit-modal" aria-labelledby="slot-heading">
+  <header class="modal-nav">
+    <h2 id="slot-heading">调整槽位</h2>
+    <button id="slot-dismiss" type="button">关闭 ×</button>
+  </header>
+  <div class="slot-body">
+    <p id="slot-context"></p>
+    <section id="slot-arrival" class="slot-notice" hidden>
+      <h3>确认在途到货</h3>
+      <p id="slot-order"></p>
+      <button id="slot-arrive" type="button" class="slot-primary">确认在途到货（转为正版）</button>
+    </section>
+    <fieldset id="slot-fields">
+      <legend>调整槽位</legend>
+      <div class="slot-grid">
+        <label>实体状态<select id="slot-status">
+          <option value="genuine">正版</option><option value="proxy">代牌</option>
+          <option value="in_transit">在途</option><option value="unowned">未持有</option>
+        </select></label>
+        <label id="slot-source-row">来源<select id="slot-source"></select></label>
+        <label id="slot-dest-row" class="slot-wide">原实体去向<select id="slot-dest"></select></label>
+        <p id="slot-transit-warning" class="slot-wide slot-warning">若已收到实物，请使用上方「确认在途到货」按钮，不要取消订单</p>
+        <label id="slot-reason-row" class="slot-wide">移除原因（必填）<input id="slot-reason" maxlength="200"></label>
+        <label id="slot-transit-row" class="slot-wide">在途备注（可选）<input id="slot-transit-note" maxlength="300"></label>
+        <label class="slot-wide">槽位备注<input id="slot-note" maxlength="300"></label>
+        <label class="slot-wide">印刷版本<select id="slot-print-mode">
+          <option id="slot-keep" value="keep">保持不变</option><option id="slot-clear" value="clear">清除全部印次</option>
+          <option value="set">指定印刷版本</option>
+        </select></label>
+        <p class="slot-wide" id="slot-print-hint"></p>
+        <div id="slot-print-fields" class="slot-wide slot-grid" hidden>
+          <label class="slot-wide">版本<select id="slot-printing"></select></label>
+          <p id="slot-print-status" class="slot-wide" role="status"></p>
+          <label>语言<select id="slot-lang"></select></label>
+          <label>工艺<select id="slot-finish"></select></label>
+          <label>张数<input type="number" id="slot-qty" min="1" step="1"></label>
+        </div>
+      </div>
+    </fieldset>
+    <section id="slot-summary" class="slot-notice" aria-live="polite" hidden></section>
+  </div>
+  <footer class="slot-actions">
+    <p id="slot-feedback" role="alert"></p>
+    <div class="bar">
+      <button id="slot-refresh" type="button" hidden>刷新最新数据</button>
+      <button id="slot-reload" type="button" hidden>刷新页面</button>
+      <button id="slot-preview" type="button">预演变更</button>
+      <button id="slot-confirm" type="button" class="slot-primary" disabled>确认写入</button>
+    </div>
+  </footer>
 </dialog>
 <dialog id="lightbox" aria-label="卡图大图"><button id="close">关闭</button><img id="large" class="card-art" alt="放大卡图"></dialog>
 <dialog id="export-modal" aria-labelledby="export-heading">

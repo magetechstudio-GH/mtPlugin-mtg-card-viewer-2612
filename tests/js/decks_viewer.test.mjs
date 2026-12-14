@@ -7,6 +7,7 @@ import { runInNewContext } from 'node:vm';
 import { domNode, textNode } from './viewer_dom.mjs';
 import { createApi, deckStats, parseManaValue } from '../../plugins/mtg-card-viewer/core/api_handlers.mjs';
 import { buildTacticsGuide } from '../../plugins/mtg-card-viewer/core/tactics_guide.mjs';
+import { startHttp } from '../../plugins/mtg-card-viewer/server/http_server.mjs';
 import { CacheStore } from '../../plugins/mtg-card-viewer/core/cache_store.mjs';
 
 const asset = name => readFileSync(new URL('../../plugins/mtg-card-viewer/core/public/'+name, import.meta.url),'utf8');
@@ -110,7 +111,7 @@ function element(tag) {
 }
 
 const reply = data => ({ok:true,json:async()=>structuredClone(data)});
-async function startPanel(detail, { imageResponse, urlClass = URL, deckList = () => [deck], deckDetail = () => detail, host, singleton, events, health = assert.fail, search = '?deck=01&project=p', metaValue = 'p', viewerMode = 'mcp' } = {}) {
+async function startPanel(detail, { apply, printings = [], stock = {}, pageServer, imageResponse, urlClass = URL, deckList = () => [deck], deckDetail = () => detail, host, singleton, events, health = assert.fail, search = '?deck=01&project=p', metaValue = 'p', viewerMode = 'mcp' } = {}) {
   const nodes = new Map(), observed = new Set(), timers = [], calls = [], signals = [], pending = [];
   const listeners = new Map();
   const get = id => {
@@ -124,6 +125,7 @@ async function startPanel(detail, { imageResponse, urlClass = URL, deckList = ()
     .map(([,status,textContent]) => ({...element('button'),dataset:{status},textContent}));
   const modes = ['en','zh'].map(mode => ({...element('button'),dataset:{mode}}));
   const window = {__MTG_HOST__:host, addEventListener(){},matchMedia:()=>({matches:false,addEventListener(){}})};
+  if (pageServer) window.top = window;
   const context = { AbortController, Blob, URL:urlClass, URLSearchParams, window, history:{replaceState(){}},
     location:{search,href:'http://localhost/decks?deck=01&project=p',origin:'http://localhost'},
     document:{getElementById:get,documentElement:element('html'),createTextNode:textNode,createElement:element,
@@ -137,6 +139,14 @@ async function startPanel(detail, { imageResponse, urlClass = URL, deckList = ()
     setTimeout:(fn,ms)=>{timers.push({fn,ms});return timers.length;},clearTimeout(){},
     fetch:async (path,opts)=>{
       const u = new URL(path,'http://localhost'); calls.push(u);
+      if (u.pathname === '/api/decks/apply') {
+        assert.equal(opts.method,'POST');
+        assert.equal(opts.headers['X-Viewer-Token'],metaValue);
+        return apply(JSON.parse(opts.body));
+      }
+      if (u.pathname === '/api/card/printings') return reply({ printings });
+      if (u.pathname === '/api/stock') return reply(stock);
+      if (pageServer && ['/api/events','/api/viewer-page'].includes(u.pathname)) return pageServer(path, opts);
       if (u.pathname === '/api/health') return health(u.searchParams);
       if (u.pathname === '/api/events') { eventSignal = opts.signal; return events ? events(opts) : new Promise(()=>{}); }
       if (u.pathname === '/api/decks') return reply({decks:deckList(),vault_initialized:true});
@@ -1506,4 +1516,381 @@ for (const viewerMode of ['manual', 'manual-readonly']) test('独立套牌页可
   assert.equal(get('export-text').disabled, false);
   get('export-text').onclick();
   assert.match(get('export-preview').value, /Island/);
+});
+
+const revision = 'a'.repeat(64);
+const nextRevision = 'b'.repeat(64);
+const editable = (extra = {}) => ({
+  ...exportDetail([slot('Island','地牌',0,{ note:'原备注', ...extra })]), deck_edit_revision:revision,
+});
+const rejected = (status,error_code,details,error = '请求被拒') =>
+  ({ok:false,status,json:async () => ({error_code,error,details})});
+const preview = ({dry_run,...payload},summary = {},warnings = []) =>
+  reply({ normalized_payload:payload, summary, warnings });
+async function editPanel(detail = editable(), response = preview, options = {}) {
+  const requests = [];
+  const panel = await startPanel(detail, { ...options, apply(body) {
+    requests.push(body);
+    return response(body);
+  }});
+  const {get,context} = panel;
+  void context.openCard('Island');
+  get('edit-slot').click();
+  const change = (id,value) => {
+    const field = get('slot-' + id);
+    field.value = String(value);
+    return (field.oninput || field.onchange)();
+  };
+  return {...panel,requests,change};
+}
+
+test('调整槽位只对有修订号的本人套牌开放，旧库和只读面板说明原因', async () => {
+  for (const [extra,viewerMode,enabled,message] of [
+    [{},'mcp',true,''], [{deck:{...deck,is_owner_deck:0}},'mcp',false,''],
+    [{deck_edit_revision:null},'mcp',false,''],
+    [{migration_required:true},'mcp',false,'当前牌册数据库为旧版 Schema，请在终端执行迁移后再编辑'],
+    [{},'manual-readonly',false,'独立面板当前为只读模式，仅支持查看'],
+  ]) {
+    const {get,context} = await editPanel({...editable(),...extra},preview,{viewerMode});
+    assert.equal(get('edit-slot').hidden,!enabled);
+    assert.equal(Boolean(get('slot-edit-modal').open),enabled);
+    assert.equal(get('readonly-mode-banner').hidden,!message);
+    assert.equal(get('readonly-mode-banner').textContent,message);
+    if (enabled) {
+      get('slot-dismiss').click();
+      void context.openCard('Other');
+      assert.equal(get('edit-slot').hidden,true);
+    }
+  }
+});
+
+test('先预演、再按冻结的规范载荷写入，重新读取套牌与单卡', async () => {
+  const detail = editable({ physical_status:'proxy',qty:2 });
+  const version = {...printing('cmm','12',2),lang:'en',finish:'foil'};
+  const summary = {
+    binder_movements:[
+      {action:'take',binder_id:'b1',binder_name:'蓝本',page:2,pocket:3,qty:1,printing:version},
+      {action:'take',binder_id:null,qty:1,printing:null},
+    ],
+    printing_changes:[{before:[printing('abc','7')],after:[version]}],
+    proxy_updates:[{qty_before:1,qty_after:3}],
+  };
+  const {get,change,requests,calls,context} = await editPanel(detail, body => {
+    if (body.dry_run) return preview({...body,slot_note:body.slot_note.trim(),printing:{...body.printing,set_name:'Masters'}},
+      summary,['库存提醒']);
+    detail.deck_edit_revision = nextRevision;
+    Object.assign(detail.cards[0],{physical_status:'genuine',note:body.slot_note,printings:[version]});
+    return reply({deck_edit_revision:nextRevision});
+  }, { printings:[{...version,langs:['en'],finishes:['foil']}] });
+  assert.equal(get('slot-note').value,'原备注');
+  change('status','genuine');
+  assert.match(get('slot-print-hint').textContent,/严格按实物库存/);
+  change('print-mode','set'); await wait();
+  assert.equal(calls.find(u => u.pathname === '/api/card/printings').searchParams.get('name'),'Island');
+  change('printing',0); change('lang','en'); change('finish','foil');
+  assert.equal(get('slot-qty').disabled,true);
+  await get('slot-preview').click();
+  assert.deepEqual(requests[0], {op:'update_slot',deck_id:'01',role:'main',en_name:'Island',
+    status:'genuine',source:'binder',out_dest:'idle_proxy',printing:version,slot_note:'原备注',expected_revision:revision,dry_run:true});
+  for (const pattern of [/蓝本 P2-#3 · 取出 ×1/,/未入册牌仓/,/闲置代牌 · 1 → 3/,/ABC #7/,/CMM #12/,
+    /原有印次将被清除或替换/,/库存提醒/]) assert.match(get('slot-summary').textContent,pattern);
+  assert.equal(get('slot-confirm').disabled,false);
+  change('note',' 改过 ');
+  assert.equal(get('slot-summary').hidden,true);
+  assert.equal(get('slot-confirm').disabled,true);
+  await get('slot-confirm').click();
+  assert.equal(requests.length,1);
+  await get('slot-preview').click();
+  runInNewContext('data.deck_edit_revision = "c".repeat(64)',context);
+  await get('slot-confirm').click();
+  assert.deepEqual(requests[2],{...requests[0],slot_note:'改过',printing:{...version,set_name:'Masters'},dry_run:false,skip_enrich:true});
+  assert.equal(get('slot-edit-modal').open,false);
+  assert.equal(get('card-modal').open,true);
+  assert.equal(calls.filter(u => u.pathname === '/api/card').length,2);
+  assert.equal(calls.filter(u => u.pathname === '/api/deck').length,2);
+  assert.match(get('deck-status').textContent,/套牌已更新.*战术指导/);
+  get('edit-slot').click();
+  assert.equal(get('slot-status').value,'genuine');
+  assert.equal(get('slot-note').value,'改过');
+});
+
+test('同状态可部分指定印次或清空，未持有不提交印次，移除正版缺少原因时聚焦', async () => {
+  const {get,requests,change} = await editPanel(editable({qty:3}), body => body.out_dest === 'remove' && !body.reason
+    ? rejected(400,'REASON_REQUIRED') : preview(body), {printings:[printing('abc','1')]});
+  change('print-mode','set'); await wait(); change('printing',0); change('qty',2);
+  await get('slot-preview').click();
+  assert.equal(requests.at(-1).printing.qty,2);
+  change('print-mode','clear');
+  await get('slot-preview').click();
+  assert.equal(requests.at(-1).printing,null);
+  change('status','unowned'); change('dest','remove');
+  assert.ok(get('slot-print-mode').disabled && get('slot-reason').required);
+  await get('slot-preview').click();
+  assert.ok(!('printing' in requests.at(-1)));
+  assert.ok(get('slot-reason').focused);
+  assert.match(get('slot-feedback').textContent,/移除原因必填/);
+  change('reason','损坏'); await get('slot-preview').click();
+  assert.equal(requests.at(-1).reason,'损坏');
+  assert.equal(get('slot-confirm').disabled,false);
+});
+
+test('切换实体状态收起清除选项并恢复跟随来源，同状态允许清除', async () => {
+  const {get,requests,change} = await editPanel();
+  change('print-mode','clear');
+  change('status','proxy');
+  assert.ok(get('slot-clear').hidden && get('slot-clear').disabled);
+  assert.equal(get('slot-print-mode').value,'keep');
+  assert.match(get('slot-keep').textContent,/跟随来源/);
+  await get('slot-preview').click();
+  assert.ok(!Object.hasOwn(requests.at(-1),'printing'));
+  change('status','genuine');
+  assert.equal(get('slot-clear').hidden,false);
+  assert.equal(get('slot-clear').disabled,false);
+  change('print-mode','clear');
+  await get('slot-preview').click();
+  assert.equal(requests.at(-1).printing,null);
+});
+
+test('版本下拉合并槽位、现货、代牌和通用在途，提交保留库内前导零', async () => {
+  const exact = {...printing('cmm','0287'), lang:'fr', finish:'etched'};
+  const detail = editable({physical_status:'proxy',printings:[printing('cmm','001')]});
+  const {get,requests,change,calls} = await editPanel(detail,preview,{
+    printings:[{...printing('cmm','287'),langs:['en'],finishes:['foil']}],
+    stock:{binder_entries:[exact,{...exact,lang:'ja'}, {set_code:null,collector_number:null}],
+      idle_proxies:[{printings:[printing('cmm','001')]}],unbound_transit_printings:[printing('cmm','287')]},
+  });
+  change('status','genuine');
+  change('print-mode','set'); await wait();
+  assert.equal(calls.find(u => u.pathname === '/api/stock').searchParams.get('name'),'Island');
+  const options = get('slot-printing').children.slice(1);
+  assert.equal(options.length,3);
+  assert.ok(options.some(o => /#287.*通用在途/.test(o.textContent)));
+  assert.ok(options.some(o => /#001.*当前槽位.*闲置代牌/.test(o.textContent)));
+  const local = options.find(o => /#0287.*库内现货/.test(o.textContent));
+  change('printing',local.value);
+  for (const lang of ['fr','ja']) assert.ok(get('slot-lang').children.some(o => o.value === lang));
+  assert.ok(get('slot-finish').children.some(o => o.value === 'etched'));
+  change('lang','fr'); change('finish','etched');
+  await get('slot-preview').click();
+  assert.deepEqual(requests[0].printing,exact);
+  await get('slot-confirm').click();
+  assert.deepEqual(requests[1].printing,exact);
+});
+
+test('较早预演迟到不能替换新摘要或确认载荷', async () => {
+  let release;
+  const {get,requests,change} = await editPanel(editable(), body => body.slot_note === '原备注'
+    ? new Promise(resolve => { release = () => resolve(preview(body,{},['旧结果'])); })
+    : preview(body,{},['新结果']));
+  const old = get('slot-preview').click();
+  change('note','新备注'); await get('slot-preview').click();
+  release(); await old;
+  assert.match(get('slot-summary').textContent,/新结果/);
+  assert.doesNotMatch(get('slot-summary').textContent,/旧结果/);
+  await get('slot-confirm').click();
+  assert.equal(requests.at(-1).slot_note,'新备注');
+});
+
+test('到货只对唯一整槽订单开放，独立预演后只写该订单', async () => {
+  const order = {id:15,qty:2,note:'合单'};
+  for (const orders of [[order],[order,order],[{...order,qty:1}],[]]) {
+    const detail = editable({physical_status:'in_transit',qty:2,transit_orders:orders});
+    const {get,requests,change} = await editPanel(detail, body => preview(body, {
+      transit_updates:[{order_id:15,action:'arrived',qty_before:2,qty_after:2,note:'合单'}],
+    }));
+    assert.equal(get('slot-arrival').hidden,false);
+    change('status','proxy');
+    assert.equal(get('slot-dest').value,'');
+    assert.equal(get('slot-transit-warning').hidden,false);
+    await get('slot-preview').click();
+    assert.equal(requests.length,0);
+    if (orders.length !== 1 || orders[0].qty !== 2) {
+      assert.ok(get('slot-arrive').hidden);
+      assert.match(get('slot-order').textContent,/多笔或数量不匹配.*Agent 或 CLI/);
+      continue;
+    }
+    assert.equal(get('slot-arrive').hidden,false);
+    assert.match(get('slot-order').textContent,/#15.*合单/);
+    change('dest','binder'); await get('slot-preview').click();
+    assert.equal(requests[0].out_dest,'binder');
+    await get('slot-arrive').click();
+    assert.deepEqual(requests[1], {op:'transit_arrive',order_id:15,deck_id:'01',en_name:'Island',
+      role:'main',expected_revision:revision,dry_run:true});
+    assert.match(get('slot-summary').textContent,/#15.*到货.*2 → 2.*合单/);
+    await get('slot-confirm').click();
+    assert.deepEqual(requests[2],{...requests[1],dry_run:false,skip_enrich:true});
+  }
+});
+
+for (const code of ['VAULT_CONFLICT','EXTERNAL_DRIFT']) test('业务冲突保留表单和事件流，刷新后重新预演 · ' + code, async () => {
+  const detail = editable({physical_status:'unowned'});
+  const {get,change,requests,eventSignal,context} = await editPanel(detail, body => body.expected_revision === revision
+    ? rejected(409,code,{path:'deck.txt'}) : preview(body));
+  change('note','保留'); change('status','in_transit'); change('transit-note','订单说明');
+  await get('slot-preview').click();
+  assert.equal(runInNewContext('connection.conflict',context),false);
+  assert.equal(eventSignal.aborted,false);
+  assert.ok(get('slot-edit-modal').open);
+  assert.match(get('slot-feedback').textContent,code === 'EXTERNAL_DRIFT' ? /投影文件.*deck\.txt/ : /外部修改.*重新预演/);
+  assert.equal(get('slot-refresh').hidden,false);
+  detail.deck_edit_revision = nextRevision;
+  await get('slot-refresh').click();
+  assert.equal(get('slot-note').value,'保留');
+  assert.equal(get('slot-status').value,'in_transit');
+  assert.ok(get('slot-confirm').disabled);
+  await get('slot-preview').click();
+  assert.deepEqual(requests[1],{...requests[0],expected_revision:nextRevision});
+  assert.equal(requests[1].out_dest,null);
+  assert.equal(requests[1].transit_note,'订单说明');
+  assert.equal(get('slot-confirm').disabled,false);
+});
+
+test('无业务码的套牌 409 停止事件流并显示项目冲突', async () => {
+  const {get,eventSignal} = await editPanel(editable(), () => rejected(409));
+  await get('slot-preview').click();
+  assert.equal(get('conflict').hidden,false);
+  assert.equal(eventSignal.aborted,true);
+  assert.ok(get('slot-confirm').disabled);
+});
+
+test('多订单、印次不明确和版本库存不足在弹窗内展示', async () => {
+  const errors = [rejected(409,'TRANSIT_MULTI_ORDER',null,'多笔通用在途'),
+    rejected(409,'AMBIGUOUS_PRINTING',null,'需要指定印次'),
+    rejected(422,'PRINTING_STOCK_INSUFFICIENT',{available:0,required:2})];
+  const {get,eventSignal} = await editPanel(editable(), () => errors.shift());
+  for (const expected of [/多笔通用在途/,/需要指定印次/,/库存不足.*0.*2/]) {
+    await get('slot-preview').click();
+    assert.match(get('slot-feedback').textContent,expected);
+    assert.ok(get('slot-confirm').disabled);
+    assert.equal(eventSignal.aborted,false);
+  }
+});
+
+for (const [status,code] of [[403,'VIEWER_TOKEN_INVALID'],[504,'VAULT_WRITE_TIMEOUT']]) {
+  test('写入错误后阻止重复提交 · ' + code, async () => {
+    let reloads = 0;
+    const {get,change,requests} = await editPanel(editable(), body => body.dry_run ? preview(body) : rejected(status,code),
+      {host:{reload:() => reloads++}});
+    await get('slot-preview').click();
+    await get('slot-confirm').click();
+    assert.match(get('slot-feedback').textContent,status === 403 ? /令牌已失效/ : /可能已完成保存/);
+    change('note','保留草稿');
+    await get('slot-preview').click();
+    await get('slot-confirm').click();
+    assert.equal(requests.length,2);
+    assert.ok(get('slot-confirm').disabled);
+    if (status === 403) {
+      assert.equal(get('slot-reload').hidden,false);
+      get('slot-reload').click();
+      assert.equal(reloads,1);
+    } else {
+      await get('slot-refresh').click();
+      assert.ok(get('slot-confirm').disabled);
+      await get('slot-preview').click();
+      assert.equal(get('slot-confirm').disabled,false);
+    }
+  });
+}
+
+for (const event of ['deck_focus','command']) test('编辑阻止接管和同窗跳转，关闭后切换套牌 · ' + event, async () => {
+  let owner;
+  const busy = [];
+  const {get,context} = await editPanel(editable(),preview,{
+    singleton(options) {
+      owner = options;
+      return {isDormant:() => false,isTopLevel:() => true,windowTarget:k=>'test:'+k,
+        openPeer:()=>false,busyChanged:()=>busy.push(!owner.canYield())};
+    },
+    deckList:()=>[deck,{...deck,deck_id:'02'}],
+    deckDetail:id => ({...editable(),deck:{...deck,deck_id:id}}),
+  });
+  assert.equal(owner.canYield(),false);
+  const href = context.location.href;
+  get('nav-binders').onclick({button:0,preventDefault(){}});
+  assert.equal(context.location.href,href);
+  assert.match(get('slot-feedback').textContent,/请先完成或关闭/);
+  if (event === 'deck_focus') context.receiveEvent(event,{deck_id:'02',seq:1});
+  else owner.onCommand({action:'focus_deck',deckId:'02'});
+  await wait();
+  assert.equal(get('deck-select').value,'01');
+  get('slot-dismiss').click(); await wait();
+  assert.equal(get('deck-select').value,'02');
+  assert.equal(owner.canYield(),true);
+  assert.deepEqual(busy,[true,false]);
+});
+
+test('编辑中隐藏套牌页保持 SSE，其他页无法接管，关窗后释放连接', { timeout:5000 }, async t => {
+  const { server,baseUrl } = await startHttp({ projectId:'p',token:'p',
+    api:{routes:new Map(),eventSnapshot:()=>({}),onFocusChange:()=>()=>{}} });
+  t.after(() => server.close());
+  let stream, signal, busy;
+  const p = await startPanel(editable(),{ pageServer(path,opts) {
+    const response = fetch(new URL(path,baseUrl),opts);
+    if (opts.method === 'GET') { stream = response; signal = opts.signal; }
+    else busy = response;
+    return response;
+  }});
+  await stream;
+  void p.context.openCard('Island');
+  p.get('edit-slot').click();
+  assert.equal((await (await busy).json()).active,true);
+  p.setHidden(true);
+  assert.equal(signal.aborted,false);
+  const peer = await fetch(baseUrl + '/api/events?project=p&kind=decks&pageId=peer&claim=1',
+    {headers:{'X-Viewer-Token':'p'}});
+  assert.match(await peer.text(),/peer_dirty/);
+  assert.ok(p.get('slot-edit-modal').open);
+  assert.equal(signal.aborted,false);
+  p.get('slot-dismiss').click();
+  assert.equal(signal.aborted,true);
+  await busy;
+});
+
+test('编辑期间合并两页更新与可见性恢复，关闭调整后就刷新底层单卡', async () => {
+  const detail = editable();
+  const {get,context,calls,setHidden} = await editPanel(detail);
+  const reads = () => calls.filter(u => u.pathname === '/api/deck').length;
+  context.receiveEvent('deck_updated',{});
+  context.receiveEvent('binder_updated',{});
+  setHidden(true); setHidden(false);
+  detail.cards[0].note = '外部修改';
+  await wait();
+  assert.equal(reads(),1);
+  get('slot-dismiss').click(); await wait();
+  assert.equal(reads(),2);
+  assert.equal(get('card-modal').open,true);
+  get('edit-slot').click();
+  assert.equal(get('slot-note').value,'外部修改');
+  await get('slot-preview').click();
+  context.onSuspend();
+  assert.equal(get('slot-edit-modal').open,false);
+  assert.equal(get('slot-confirm').disabled,true);
+});
+
+test('写入中收到双页事件和聚焦命令，保存回读后才切换套牌', async () => {
+  let release, owner;
+  const busy = [];
+  const {get,requests,context,calls} = await editPanel(editable(),body => body.dry_run ? preview(body)
+    : new Promise(resolve => { release = () => resolve(reply({deck_edit_revision:nextRevision})); }), {
+    singleton(options) {
+      owner = options;
+      return {isDormant:()=>false,isTopLevel:()=>false,busyChanged:()=>busy.push(!owner.canYield())};
+    },
+    deckList:()=>[deck,{...deck,deck_id:'02'}],
+    deckDetail:id=>({...editable(),deck:{...deck,deck_id:id}}),
+  });
+  await get('slot-preview').click();
+  const saving = get('slot-confirm').click();
+  assert.ok(get('slot-confirm').disabled && get('slot-fields').disabled);
+  await get('slot-confirm').click();
+  get('slot-dismiss').click();
+  assert.equal(requests.length,2);
+  context.receiveEvent('deck_updated',{});
+  context.receiveEvent('binder_updated',{});
+  owner.onCommand({action:'focus_deck',deckId:'02'});
+  assert.equal(get('deck-select').value,'01');
+  release(); await saving; await wait();
+  assert.deepEqual(calls.filter(u=>u.pathname === '/api/deck').map(u=>u.searchParams.get('id')),['01','01','02']);
+  assert.equal(busy.at(-1),false);
+  assert.ok(busy.slice(0,-1).every(Boolean));
 });

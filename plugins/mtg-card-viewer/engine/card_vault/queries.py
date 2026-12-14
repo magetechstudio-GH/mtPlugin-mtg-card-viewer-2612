@@ -147,6 +147,15 @@ def slots(conn, did):
     return attach_slot_binder_entries(conn, cards)
 
 
+def deck_detail(conn, did):
+    cards = slots(conn, did)
+    for row in cards:
+        if row["physical_status"] == "in_transit":
+            row["transit_orders"] = rows(conn, """SELECT id, qty, note FROM in_transit_items
+                WHERE target_deck_id=? AND en_name=? AND status='ordered' ORDER BY id""", (did, row["en_name"]))
+    return cards
+
+
 def deck_diff(conn, did, file, other, paths):
     current = deck(conn, did)
 

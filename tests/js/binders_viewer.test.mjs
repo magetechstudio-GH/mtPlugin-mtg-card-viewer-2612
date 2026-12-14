@@ -1244,3 +1244,292 @@ for (const dirty of [false, true]) test('牌册弹窗被拦时顶栏、套牌池
     checkDraft();
   }
 });
+
+for (const dialog of [null,'entry-modal','binder-modal','slot-modal']) {
+  test('deck_updated 只更新套牌池并保留完整草稿 · ' + (dialog || '立即刷新'), async () => {
+    const state = deckSnapshot();
+    const p = await panel({state,skipSse:false});
+    p.find('+').click();
+    const draft = p.storage.get(storageKey);
+    p.change('binder-select','decks');
+    const reads = () => p.requests.filter(r => r.url.pathname === '/api/binder');
+    const start = reads().length;
+    if (dialog) p.get(dialog).showModal();
+    state.entries.at(-1).qty = 5;
+    state.deck_pool_revision = 'f'.repeat(64);
+    p.sendEvent('deck_updated',{deck_id:'2',revision:state.deck_pool_revision});
+    await wait();
+    if (dialog) {
+      assert.equal(reads().length,start);
+      p.get(dialog).close(); await wait();
+    }
+    assert.equal(reads().length,start+1);
+    assert.equal(reads().at(-1).url.searchParams.get('id'),'decks');
+    assert.match(p.get('shown').textContent,/总计 7 张/);
+    p.change('binder-select',bid);
+    assert.match(p.get('shown').textContent,/总计 7 张/);
+    assert.equal(p.storage.get(storageKey),draft);
+  });
+}
+
+test('迟到的完整快照不能覆盖较新的套牌池',async () => {
+  const state = deckSnapshot();
+  let hold = false, release;
+  const p = await panel({state,skipSse:false,id:'decks',readDetail(id) {
+    if (id === 'decks') return {...state,entries:state.entries.filter(e => e.entry_kind === 'deck')};
+    if (!hold) return state;
+    const old = structuredClone(state);
+    return new Promise(resolve => { release = () => resolve(old); });
+  }});
+  hold = true;
+  const old = p.ctx.reload();
+  await wait();
+  state.entries.at(-1).qty = 5;
+  state.deck_pool_revision = 'f'.repeat(64);
+  p.sendEvent('deck_updated',{deck_id:'2'});
+  await wait();
+  assert.match(p.get('shown').textContent,/总计 7 张/);
+  release(); await old;
+  assert.match(p.get('shown').textContent,/总计 7 张/);
+  assert.equal(runInNewContext('server.deck_pool_revision',p.ctx),state.deck_pool_revision);
+});
+
+test('完整读取发出后打开条目弹窗，窗内响应不落地，关窗补读最新牌册',async () => {
+  const state = snapshot(), reads = [];
+  let hold = false, release;
+  const p = await panel({state,readDetail(id) {
+    reads.push(id);
+    if (!hold) return state;
+    hold = false;
+    const captured = structuredClone(state);
+    return new Promise(resolve => { release = () => resolve(captured); });
+  }});
+  const start = reads.length;
+  state.entries[0].qty = 4;
+  state.state_revision = 'b'.repeat(64);
+  hold = true;
+  const reload = p.get('reload').click();
+  await wait();
+  p.find('编辑').click();
+  assert.ok(p.get('entry-modal').open);
+  release(); await reload;
+  assert.deepEqual(reads.slice(start),['all']);
+  assert.match(p.get('shown').textContent,/总计 6 张/);
+  state.entries[0].qty = 5;
+  state.state_revision = 'c'.repeat(64);
+  p.get('entry-modal').close(); await wait();
+  assert.deepEqual(reads.slice(start),['all','all']);
+  assert.equal(runInNewContext('server.state_revision',p.ctx),state.state_revision);
+  assert.match(p.get('shown').textContent,/总计 9 张/);
+});
+
+test('无草稿开窗收到双事件后提交条目，保留新草稿、显示冲突并只刷新套牌池',async () => {
+  const state = deckSnapshot(), original = state.state_revision;
+  const p = await panel({state,skipSse:false,id:'pool'});
+  const reads = () => p.requests.filter(r => r.url.pathname === '/api/binder').map(r => r.url.searchParams.get('id'));
+  const start = reads().length;
+  p.find('编辑').click();
+  assert.ok(p.get('entry-modal').open);
+  assert.equal(p.storage.has(storageKey),false);
+  state.entries.find(e => e.entry_id === 'be_ad').qty = 8;
+  state.entries.at(-1).qty = 5;
+  state.state_revision = 'b'.repeat(64);
+  state.deck_pool_revision = 'f'.repeat(64);
+  p.sendEvent('deck_updated',{deck_id:'2',revision:state.deck_pool_revision});
+  p.sendEvent('binder_updated',{revision:state.state_revision});
+  await wait();
+  assert.equal(reads().length,start);
+  p.change('qty',3);
+  p.submit('entry-form');
+  assert.equal(p.get('entry-modal').open,false);
+  const draft = p.storage.get(storageKey);
+  assert.equal(JSON.parse(draft).revision,original);
+  assert.deepEqual(p.items().map(i => i.op),[{op:'update_entry',entry_id:'be_ad',qty:3}]);
+  await wait();
+  assert.equal(p.storage.get(storageKey),draft);
+  assert.equal(p.get('external-update-banner').hidden,false);
+  assert.equal(runInNewContext('server.state_revision',p.ctx),original);
+  assert.match(p.get('shown').textContent,/总计 3 张/);
+  assert.equal(runInNewContext('server.deck_pool_revision',p.ctx),state.deck_pool_revision);
+  assert.deepEqual(reads().slice(start),['decks']);
+  p.change('binder-select','decks');
+  assert.match(p.get('shown').textContent,/总计 7 张/);
+});
+
+test('无草稿开窗时套牌取走最后一张现货，关窗合并双事件并完整刷新',async () => {
+  const state = deckSnapshot();
+  state.entries = state.entries.filter(e => e.entry_id !== 'be_ad');
+  const p = await panel({state,skipSse:false});
+  const reads = () => p.requests.filter(r => r.url.pathname === '/api/binder').map(r => r.url.searchParams.get('id'));
+  const start = reads().length;
+  p.get('edit-binder').click();
+  assert.ok(p.get('binder-modal').open);
+  assert.equal(p.storage.has(storageKey),false);
+  const last = state.entries.find(e => e.entry_id === 'be_ab');
+  state.entries = state.entries.filter(e => e !== last);
+  state.entries.push({...state.entries.at(-1),entry_id:'de_sol',en_name:last.en_name,physical_status:'genuine'});
+  state.state_revision = 'b'.repeat(64);
+  state.deck_pool_revision = 'f'.repeat(64);
+  p.sendEvent('deck_updated',{deck_id:'2'});
+  p.sendEvent('binder_updated',{revision:state.state_revision});
+  await wait();
+  assert.equal(reads().length,start);
+  assert.match(p.get('shown').textContent,/总计 6 张/);
+  p.get('binder-modal').close(); await wait();
+  assert.deepEqual(reads().slice(start),['all']);
+  assert.match(p.get('shown').textContent,/总计 5 张/);
+  assert.ok(!p.get('groups').textContent.includes('Sol Ring'));
+  p.change('binder-select','decks');
+  assert.match(p.get('groups').textContent,/Sol Ring/);
+  assert.equal(runInNewContext('server.state_revision',p.ctx),state.state_revision);
+});
+
+test('保存回读期间草稿已清空，双事件在保存结束后补读完整库存',async () => {
+  const state = deckSnapshot();
+  let hold = false, release;
+  const reads = [];
+  const p = await panel({state,skipSse:false,readDetail(id) {
+    reads.push(id);
+    if (!hold) return state;
+    hold = false;
+    const saved = structuredClone(state);
+    return new Promise(resolve => { release = () => resolve(saved); });
+  }});
+  p.find('+').click();
+  await p.get('draft-preview').click();
+  hold = true;
+  const save = p.get('confirm-save').click();
+  await wait();
+  assert.equal(p.storage.has(storageKey),false);
+  const start = reads.length;
+  state.entries = state.entries.filter(e => e.entry_id !== 'be_ab');
+  state.state_revision = 'b'.repeat(64);
+  state.deck_pool_revision = 'f'.repeat(64);
+  p.sendEvent('deck_updated',{deck_id:'2'});
+  p.sendEvent('binder_updated',{revision:state.state_revision});
+  await wait();
+  assert.equal(reads.length,start);
+  release(); await save; await wait();
+  assert.deepEqual(reads.slice(start),['all']);
+  assert.equal(runInNewContext('server.state_revision',p.ctx),state.state_revision);
+  assert.equal(runInNewContext('server.deck_pool_revision',p.ctx),state.deck_pool_revision);
+});
+
+test('保存忙态结束时补读套牌池',async () => {
+  let release;
+  const p = await panel({state:deckSnapshot(),skipSse:false,response:()=>new Promise(resolve => { release = resolve; })});
+  p.find('+').click();
+  const draft = p.storage.get(storageKey);
+  const preview = p.get('draft-preview').click();
+  const reads = () => p.requests.filter(r => r.url.pathname === '/api/binder' && r.url.searchParams.get('id') === 'decks');
+  p.sendEvent('deck_updated',{deck_id:'2'}); await wait();
+  assert.equal(reads().length,0);
+  release(reply({})); await preview; await wait();
+  assert.equal(reads().length,1);
+  assert.equal(p.storage.get(storageKey),draft);
+});
+
+for (const code of ['EXTERNAL_DRIFT',undefined]) test('牌册写路径按业务码分流 409 · ' + (code || '项目冲突'),async () => {
+  const p = await panel({skipSse:false,response:()=>reply({error:'保存失败',error_code:code},409)});
+  p.find('+').click();
+  const draft = p.storage.get(storageKey);
+  await p.get('draft-preview').click();
+  assert.equal(p.get('conflict').hidden,Boolean(code));
+  assert.equal(runInNewContext('connection.conflict',p.ctx),!code);
+  assert.equal(p.storage.get(storageKey),draft);
+  if (code) {
+    p.sendEvent('binder_updated',{revision:'b'.repeat(64)}); await wait();
+    assert.equal(p.get('external-update-banner').hidden,false);
+  }
+});
+
+test('修订号未变化时窗内拦下完整读取，提交草稿不误报外部冲突',async () => {
+  const state = snapshot();
+  let hold = false, release;
+  const p = await panel({state,readDetail() {
+    if (!hold) return state;
+    hold = false;
+    const captured = structuredClone(state);
+    return new Promise(resolve => { release = () => resolve(captured); });
+  }});
+  hold = true;
+  const reload = p.get('reload').click();
+  await wait();
+  p.find('编辑').click();
+  assert.ok(p.get('entry-modal').open);
+  release(); await reload;
+  p.change('qty',3);
+  p.submit('entry-form');
+  await wait();
+  assert.equal(p.get('external-update-banner').hidden,true);
+  assert.equal(p.storage.has(storageKey),true);
+});
+
+test('禁用 SSE 时窗内轮询仅见套牌池变化，提交草稿关窗后仍补刷套牌池',async () => {
+  const state = deckSnapshot();
+  const p = await panel({state,skipSse:true,id:'pool'});
+  p.find('编辑').click();
+  assert.ok(p.get('entry-modal').open);
+  state.entries.at(-1).qty = 5;
+  state.deck_pool_revision = 'f'.repeat(64);
+  await runInNewContext('poll()',p.ctx);
+  p.change('qty',3);
+  p.submit('entry-form');
+  await wait();
+  assert.equal(p.get('external-update-banner').hidden,true);
+  assert.equal(runInNewContext('server.deck_pool_revision',p.ctx),state.deck_pool_revision);
+  p.change('binder-select','decks');
+  assert.match(p.get('shown').textContent,/总计 7 张/);
+});
+
+test('带草稿重开首次读取返回前收到休眠，休眠补偿读取仍加载快照并保留预演能力',async () => {
+  const state = snapshot(), storage = new Map();
+  storage.set(storageKey,JSON.stringify({
+    revision:state.state_revision,
+    items:[{id:'1',op:{op:'update_entry',entry_id:'be_ab',qty:3},base:{qty:2}}],
+  }));
+  let calls = 0, releaseFirst;
+  const p = await panel({state,storage,skipSse:false,readDetail() {
+    calls++;
+    if (calls === 1) return new Promise(resolve => { releaseFirst = () => resolve(structuredClone(state)); });
+    return structuredClone(state);
+  }});
+  // Wait for first read to be in flight, then trigger dormant takeover before it resolves.
+  await wait();
+  p.sendEvent('superseded',{reason:'superseded_dirty'});
+  await wait();
+  releaseFirst?.();
+  await wait();
+  assert.equal(runInNewContext('server.state_revision',p.ctx),state.state_revision);
+  assert.equal(p.get('draft-preview').disabled,false);
+});
+
+test('带草稿首次读取在途时收到套牌池更新与同版本事件，不取消首读且完成后补刷套牌池',async () => {
+  const state = deckSnapshot(), storage = new Map();
+  storage.set(storageKey,JSON.stringify({
+    revision:state.state_revision,
+    items:[{id:'1',op:{op:'update_entry',entry_id:'be_ab',qty:3},base:{qty:2}}],
+  }));
+  let calls = 0, releaseFirst;
+  const p = await panel({state,storage,skipSse:false,readDetail(id) {
+    calls++;
+    if (calls === 1 && id === 'all') {
+      const captured = structuredClone(state);
+      return new Promise(resolve => { releaseFirst = () => resolve(captured); });
+    }
+    return structuredClone(state);
+  }});
+  await wait();
+  state.entries.at(-1).qty = 5;
+  state.deck_pool_revision = 'f'.repeat(64);
+  p.sendEvent('deck_updated',{deck_id:'2',revision:state.deck_pool_revision});
+  p.sendEvent('binder_updated',{revision:state.state_revision});
+  await wait();
+  assert.equal(p.get('external-update-banner').hidden,true);
+  releaseFirst();
+  await wait();
+  assert.equal(runInNewContext('server.state_revision',p.ctx),state.state_revision);
+  assert.equal(runInNewContext('server.deck_pool_revision',p.ctx),state.deck_pool_revision);
+  assert.equal(p.get('draft-preview').disabled,false);
+  assert.equal(p.get('external-update-banner').hidden,true);
+});

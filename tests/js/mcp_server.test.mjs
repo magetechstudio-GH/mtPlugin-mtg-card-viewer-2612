@@ -916,9 +916,11 @@ test('独立只读模式三页可看，预演和正式写入均被拒绝', async
   assert.match(panel.output, /独立面板 · 只读/);
   const changes = createBinder((await panel.read('/api/binders')).state_revision, '禁止写入');
   for (const dry_run of [true, false]) {
-    const res = await panel.apply({ ...changes, dry_run });
-    assert.equal(res.status, 403);
-    assert.equal((await res.json()).error_code, 'READ_ONLY_MODE');
+    for (const res of [await panel.apply({ ...changes, dry_run }),
+      await panel.post('/api/decks/apply', { ...editSlot('a'.repeat(64), '只读'), dry_run })]) {
+      assert.equal(res.status, 403);
+      assert.equal((await res.json()).error_code, 'READ_ONLY_MODE');
+    }
   }
   assert.deepEqual(engine('binder', 'list').binders, []);
 });
@@ -970,14 +972,36 @@ test('独立入口拒绝省略项目目录和占用对话首选端口', t => {
   }
 });
 
-test('独立面板收到进程组 SIGINT 后拒绝未读完的写入，重复信号仍等待首笔落盘',
+function checkDeckAudit(engine, agent, reason) {
+  const rows = engine('history').filter(row => row.command === 'deck apply');
+  assert.equal(new Set(rows.map(row => row.tx_id)).size, 1);
+  assert.ok(rows.some(row => row.entity_type === 'deck_cards'));
+  for (const row of rows) {
+    assert.equal(row.agent, agent);
+    assert.equal(row.reason, reason);
+  }
+}
+
+function importTestDeck(f, engine) {
+  const list = join(f.tmp, 'deck.txt');
+  writeFileSync(list, '99 Forest\n1 Sol Ring\n');
+  engine('deck', 'import', '01', list, '--owner', '--default-source', 'unowned');
+}
+
+const editSlot = (expected_revision, slot_note) => ({ expected_revision, slot_note, op: 'update_slot',
+  deck_id: '01', en_name: 'Sol Ring', role: 'commander' });
+
+for (const kind of ['binder', 'deck']) test(kind + ' 独立面板收到进程组 SIGINT 后拒绝未读完的写入，重复信号仍等待首笔落盘',
   { skip: process.platform === 'win32', timeout: 15000 }, async t => {
   const f = fixture(t);
   const engine = initVault(f.repo);
+  const isDeck = kind === 'deck';
+  if (isDeck) importTestDeck(f, engine);
+  const endpoint = isDeck ? '/api/decks/apply' : '/api/binders/apply';
   const release = join(f.tmp, 'release');
   writeFileSync(join(f.tmp, 'sitecustomize.py'), `
 import pathlib, sys, time
-if 'binder' in sys.argv and 'apply' in sys.argv:
+if '${kind}' in sys.argv and 'apply' in sys.argv:
     base = pathlib.Path(__file__).parent
     with (base / 'started').open('a') as out:
         out.write('1')
@@ -990,13 +1014,15 @@ if 'binder' in sys.argv and 'apply' in sys.argv:
   const panel = await launchManual(t, f, { detached: true });
   const { child, url, headers, exited } = panel;
   const events = await panel.get('/api/events');
-  const { state_revision } = await panel.read('/api/binders');
-  const first = panel.apply(createBinder(state_revision, '首笔保存'));
+  const revision = isDeck ? (await panel.read('/api/deck?id=01')).deck_edit_revision
+    : (await panel.read('/api/binders')).state_revision;
+  const changes = isDeck ? editSlot : createBinder;
+  const first = panel.post(endpoint, changes(revision, '首笔保存'));
   try {
     await waitForFile(join(f.tmp, 'started'));
     // 收到 100 Continue 才发信号，证明第二笔已进入 HTTP 服务，正文留到关停后补齐。
-    const body = JSON.stringify(createBinder(state_revision, '第二笔保存'));
-    const second = request(new URL('/api/binders/apply', url), { method: 'POST',
+    const body = JSON.stringify(changes(revision, '第二笔保存'));
+    const second = request(new URL(endpoint, url), { method: 'POST',
       headers: { ...headers, Expect: '100-continue', 'Content-Length': Buffer.byteLength(body) } });
     const accepted = once(second, 'continue');
     const response = once(second, 'response');
@@ -1021,11 +1047,20 @@ if 'binder' in sys.argv and 'apply' in sys.argv:
   }
   const receipt = await first;
   assert.equal(receipt.status, 200);
-  assert.ok((await receipt.json()).binder_id_map.tmp_bd_test);
+  const saved = await receipt.json();
   assert.deepEqual(await exited, [130, null]);
   assert.equal(readFileSync(join(f.tmp, 'started'), 'utf8'), '1');
-  assert.deepEqual(engine('binder', 'list').binders.map(row => row.name), ['首笔保存']);
-  assert.ok(engine('history').some(row => row.agent === 'manual-binders-ui'));
+  if (isDeck) {
+    const deck = engine('deck', 'show', '--by-id', '01');
+    assert.equal(deck.deck_edit_revision, saved.deck_edit_revision);
+    assert.equal(deck.cards.find(c => c.en_name === 'Sol Ring').note, '首笔保存');
+    assert.equal(engine('binder', 'list').state_revision, saved.binder_state_revision);
+    checkDeckAudit(engine, 'manual-decks-ui', '独立面板修改套牌');
+  } else {
+    assert.ok(saved.binder_id_map.tmp_bd_test);
+    assert.deepEqual(engine('binder', 'list').binders.map(row => row.name), ['首笔保存']);
+    assert.ok(engine('history').some(row => row.agent === 'manual-binders-ui'));
+  }
   assert.deepEqual(engine('audit', '--check-projections').errors, []);
 });
 
@@ -1059,5 +1094,33 @@ test('独立面板与 MCP 同项目并行时拒绝旧修订号，重读后可保
   const history = engine('history');
   assert.ok(history.some(row => row.agent === 'binders-ui' && row.reason === '牌册页面保存修改'));
   assert.ok(history.some(row => row.agent === 'manual-binders-ui' && row.reason === '独立面板保存修改'));
+  assert.deepEqual(engine('audit', '--check-projections').errors, []);
+});
+
+test('独立面板与 MCP 同修订号并发写套牌，仅一方落盘，另一方收到 409', { timeout: 15000 }, async t => {
+  const f = fixture(t);
+  const engine = initVault(f.repo);
+  importTestDeck(f, engine);
+  const manual = await launchManual(t, f);
+  const client = openClient(t, { cwd: f.tmp, env: { ...f.env, WORKBUDDY_WORKSPACE_DIR: f.repo } });
+  await client.init();
+  const status = await client.call('mtg_open_viewer');
+  assert.equal(status.project_id, f.project);
+  const mcp = await panelApi(new URL(status.base_url));
+  const panels = [manual, mcp], notes = ['独立面板备注', '对话备注'];
+  const read = panel => panel.read('/api/deck?id=01');
+  const [a, b] = await Promise.all(panels.map(read));
+  assert.equal(a.can_edit, true);
+  assert.equal(a.deck_edit_revision, b.deck_edit_revision);
+  const responses = await Promise.all(panels.map((panel, i) =>
+    panel.post('/api/decks/apply', editSlot(a.deck_edit_revision, notes[i]))));
+  const results = await Promise.all(responses.map(res => res.json()));
+  assert.deepEqual(responses.map(r => r.status).sort(), [200, 409], JSON.stringify(results));
+  const winner = responses.findIndex(r => r.status === 200);
+  assert.equal(results[1 - winner].error_code, 'VAULT_CONFLICT');
+  const latest = await read(panels[1 - winner]);
+  assert.equal(latest.deck_edit_revision, results[winner].deck_edit_revision);
+  assert.equal(latest.cards.find(c => c.en_name === 'Sol Ring').note, notes[winner]);
+  checkDeckAudit(engine, ['manual-decks-ui', 'decks-ui'][winner], ['独立面板修改套牌', '套牌页面保存修改'][winner]);
   assert.deepEqual(engine('audit', '--check-projections').errors, []);
 });

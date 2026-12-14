@@ -173,3 +173,28 @@ dialog::backdrop { background:#071613bb }
 .singleton-dormant button { color:var(--dv-accent) }
 
 #conflict, .notice.server-offline { padding:.7rem; background:#8c2028; color:white; font-weight:bold }
+
+#slot-edit-modal { width:min(35rem,94vw); max-height:92dvh; overflow-wrap:anywhere }
+#slot-edit-modal[open] { display:flex; flex-direction:column }
+#slot-edit-modal > header, .slot-actions { flex:none }
+#slot-heading { margin:0 auto 0 0; font-size:1.12rem }
+.slot-body, .slot-grid { display:grid; gap:.8rem }
+.slot-body { padding:1rem 1.2rem; overflow-y:auto; grid-template-columns:minmax(0,1fr) }
+.slot-grid { grid-template-columns:repeat(2,minmax(0,1fr)) }
+.slot-wide { grid-column:1/-1 }
+.slot-body fieldset { min-width:0; margin:0; padding:.8rem; border:1px solid var(--dv-line); border-radius:10px }
+.slot-body legend, #slot-context { font-weight:650 }
+.slot-body label { display:grid; gap:.25rem; min-width:0; font-size:.92rem }
+.slot-body input, .slot-body select { width:100%; min-width:0 }
+.slot-body p, .slot-body h3, #slot-feedback { margin:0 }
+.slot-body p:empty, #slot-feedback:empty { display:none }
+.slot-notice { background:var(--dv-tint); padding:.8rem 1rem; border-radius:10px; display:grid; gap:.4rem }
+.slot-notice h3 { font-size:1rem; color:var(--dv-accent) }
+#slot-print-hint, #slot-print-status { color:var(--dv-muted); font-size:.89rem }
+.slot-warning, #slot-feedback { border-left:4px solid #cd8135; padding-left:.6rem; font-weight:600 }
+.slot-actions { padding:.8rem 1.2rem; background:var(--dv-panel); border-top:1px solid var(--dv-line) }
+.slot-actions .bar { justify-content:flex-end }
+#slot-feedback { margin-bottom:.6rem }
+.slot-primary:not(:disabled) { color:var(--dv-panel); background:var(--dv-accent); font-weight:650 }
+#slot-arrive { justify-self:start }
+@media (max-width:430px) { .slot-grid { grid-template-columns:minmax(0,1fr) } }

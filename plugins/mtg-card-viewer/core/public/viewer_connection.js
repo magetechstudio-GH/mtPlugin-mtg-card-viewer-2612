@@ -4,6 +4,8 @@
 window.createViewerConnection = function ({
   project, host, meta, manual, preserveDraft, inactive, stop, recover, onEvent, onStreamState, eventQuery, keepAliveWhenHidden,
 }) {
+  const businessConflictPaths = new Set(['/api/binders/apply', '/api/decks/apply']);
+  const businessConflictResponses = new WeakSet();
   const usesCustomTransport = Boolean(host.symbolFetch || host.imageFetch || host.fetch);
   const offlineNotice = document.getElementById('server-offline');
   let serverOffline = false, conflict = false;
@@ -48,7 +50,10 @@ window.createViewerConnection = function ({
     let response;
     try { response = await transport(url, options); }
     catch (error) { networkFailure(error, signal); }
-    if (!signal?.aborted && response.status === 409 && path !== '/api/binders/apply') showConflict();
+    if (!signal?.aborted && response.status === 409) {
+      if (businessConflictPaths.has(path)) businessConflictResponses.add(response);
+      else showConflict();
+    }
     return response;
   }
   async function requestSymbol(code, { signal, refresh = false, retry = 0 } = {}) {
@@ -76,11 +81,14 @@ window.createViewerConnection = function ({
     return part;
   }
   async function readJson(response, signal) {
-    try { return await response.json(); }
+    let data;
+    try { data = await response.json(); }
     catch (error) {
       if (error?.name === 'TypeError') networkFailure(error, signal);
       throw error;
     }
+    if (businessConflictResponses.has(response) && !signal?.aborted && !data?.error_code) showConflict();
+    return data;
   }
   async function connected(signal) {
     if (signal.aborted || conflict || inactive()) return false;
