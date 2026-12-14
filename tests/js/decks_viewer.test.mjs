@@ -91,6 +91,10 @@ test('两种主题真实文字色对比度、CSP 和浮窗边界', () => {
   assert.match(html,/default-src 'self'/);
   assert.doesNotMatch(script+html+asset('card_detail.js'),/innerHTML|本对话提及|粘贴提牌/);
   assert.match(html,/<dialog id="card-modal"/); assert.match(html,/<dialog id="lightbox"/);
+  assert.match(html,/<button id="export-text" type="button" disabled>导出牌表<\/button>\s*<button id="reload"/);
+  assert.match(html,/<dialog id="export-modal" aria-labelledby="export-heading">/);
+  assert.match(html,/<textarea id="export-preview" readonly spellcheck="false"/);
+  assert.match(html,/id="export-status" role="status" aria-live="polite"/);
 });
 
 function element(tag) {
@@ -156,10 +160,277 @@ async function startPanel(detail, { imageResponse, urlClass = URL, deckList = ()
     eventQuery: () => ({}), receive: () => false, ...singleton(options),
   });
   runInNewContext(script,context);
+  const exportDisabledAtStart = get('export-text').disabled;
   await wait();
-  return {context,get,observed,timers,calls,signals,pending,seen,modes,filters,statusFilters,eventSignal,
+  return {context,get,observed,timers,calls,signals,pending,seen,modes,filters,statusFilters,eventSignal,listeners,exportDisabledAtStart,
     setHidden(hidden) { context.document.hidden = hidden; listeners.get('visibilitychange')(); }};
 }
+
+const printing = (set_code, collector_number, qty = 1) => ({ set_code, collector_number, qty });
+const exportDetail = (cards = [slot('Island','地牌',0)], info = deck) => ({ deck:info, cards, stats:deckStats(cards), tactics:[] });
+
+test('导出先按英文名小写码点排列主牌，再按槽位合并印次、封顶、补余量，主将保持原序', async () => {
+  const {context} = await startPanel(exportDetail());
+  const cards = [
+    slot('Zed','主将',3,{role:'commander',printings:[printing('cmm','123★')]}),
+    slot('Ángel','生物',2),
+    slot(' Island ','地牌',0,{qty:5.5,printings:[
+      printing(' und ',' 90 '), printing('UNF','236'), printing('UND','90','1.9'), printing('und','410a'),
+    ]}),
+    slot('Isle','地牌',0,{qty:2,printings:[printing('A-1','2'),printing('CMM','3',5),printing('UND','4')]}),
+    slot('alpha','神器',1), slot('Alpha','主将',1,{role:'commander'}),
+    null, slot('   ','神器',1), slot('Zero','地牌',0,{qty:0}), slot('Bad','地牌',0,{qty:-1}),
+    slot('Other','神器',1,{role:'sideboard'}),
+  ];
+  const result = context.formatDeckExport(cards);
+  assert.equal(result.totalCards,11);
+  assert.equal(result.text,[
+    '1 alpha','2 Island (UND) 90','1 Island (UNF) 236','1 Island (UND) 410a','1 Island',
+    '1 Isle (A-1) 2','1 Isle (CMM) 3','1 Ángel','','1 Zed (CMM) 123★','1 Alpha',
+  ].join('\n'));
+  assert.equal(context.formatDeckExport(cards.slice(0,1)).text,'1 Zed (CMM) 123★');
+  assert.equal(context.formatDeckExport(cards.slice(1,2)).text,'1 Ángel');
+  assert.equal(context.formatDeckExport(null).text,'');
+});
+
+test('未持有、牌友、旧编号和非法印次均不输出版本，只有合法分配消耗张数', async () => {
+  const {context} = await startPanel(exportDetail());
+  const invalid = [
+    ...['123','ABCDEFGHIJK','A!','A'].map(set => printing(set,'1')),
+    ...['','1*','1#','1 2','[1]','1/2','1\\2','(1)','1|2','1'.repeat(33)].map(cn => printing('CMM',cn)),
+    printing('CMM','2',0), printing('CMM','3',-1), null,
+  ];
+  const old = {collector_number:'UND 90',printings:[printing('UND','90')]};
+  const cards = [
+    slot('A','地牌',0,{...old,physical_status:'unowned'}),
+    slot('B','地牌',0,{...old,physical_status:'untracked'}),
+    slot('C','地牌',0,{...old,printings:undefined}),
+    slot('D','地牌',0,{qty:3,printings:invalid}),
+    slot('E','地牌',0,{qty:4,printings:[...invalid,printing('CMM','123★',2)]}),
+  ];
+  assert.equal(context.formatDeckExport(cards).text,'1 A\n1 B\n1 C\n3 D\n2 E (CMM) 123★\n2 E');
+});
+
+test('每种筛选只影响页面，导出始终保留完整套牌并提示忽略筛选', async () => {
+  const cards = [slot('Island','地牌',0,{qty:2}),slot('Ring','神器',1,{physical_status:'proxy',is_game_changer:1,color_identity:'U'})];
+  const {get,filters,statusFilters} = await startPanel(exportDetail(cards));
+  const open = () => {
+    get('export-text').click();
+    assert.equal(get('export-preview').value,'2 Island\n1 Ring');
+    assert.equal(get('export-meta').textContent,'测试套牌 · 3 张');
+    assert.equal(get('export-copy').disabled,false);
+    assert.equal(get('export-download').disabled,false);
+  };
+  open();
+  assert.match(get('export-hint').textContent,/^导出当前完整套牌/);
+  get('export-dismiss').click();
+  for (const apply of [
+    () => { get('search').value = 'Island'; get('search').oninput(); },
+    () => { get('category').value = '神器'; get('category').onchange(); },
+    () => { get('color').value = 'U'; get('color').onchange(); },
+    () => filters.find(b=>b.dataset.filter === 'gc').onclick(),
+    () => statusFilters.find(b=>b.dataset.status === 'proxy').onclick(),
+    () => get('curve').children[1].click(),
+  ]) {
+    apply();
+    assert.notEqual(get('shown').textContent,'3 张');
+    open();
+    assert.match(get('export-hint').textContent,/已忽略当前页面筛选/);
+    get('export-dismiss').click();
+    get('clear').click();
+  }
+});
+
+test('零张套牌允许预览，禁用复制与下载', async () => {
+  const {get} = await startPanel(exportDetail([]));
+  assert.equal(get('export-text').disabled,false);
+  get('export-text').click();
+  assert.ok(get('export-modal').open);
+  assert.equal(get('export-meta').textContent,'测试套牌 · 0 张');
+  assert.equal(get('export-preview').value,'');
+  assert.ok(get('export-copy').disabled && get('export-download').disabled);
+  assert.equal(get('export-status').textContent,'当前套牌无可导出牌张');
+});
+
+function observeDownloads(context) {
+  const blobs = [], revoked = [], links = [];
+  context.URL = class extends URL {
+    static createObjectURL(blob) { return 'blob:export-' + blobs.push(blob); }
+    static revokeObjectURL(url) { revoked.push(url); }
+  };
+  context.document.createElement = tag => {
+    const node = element(tag);
+    if (tag === 'a') node.click = () => links.push(node);
+    return node;
+  };
+  return {blobs,revoked,links};
+}
+
+test('预览、复制和下载共用打开时的快照，无 body 也可下载，定时恢复按钮并释放 URL', async () => {
+  const cards = [slot('Ring','神器',1,{printings:[printing('cmm','123★')]})];
+  const {context,get,timers} = await startPanel(exportDetail(cards,{...deck,repo_txt_file:'../dir\\My:*?Deck/'}));
+  const {blobs,revoked,links} = observeDownloads(context);
+  const copied = [];
+  context.navigator = {clipboard:{writeText:async text=>copied.push(text)}};
+  get('export-text').click();
+  runInNewContext("data.cards[0].qty = 3; data.cards[0].printings = []; data.deck.repo_txt_file = 'changed.txt'",context);
+  const expected = '1 Ring (CMM) 123★';
+  assert.equal(get('export-preview').value,expected);
+  await get('export-copy').click();
+  assert.deepEqual(copied,[expected]);
+  assert.equal(get('export-copy').textContent,'已复制');
+  assert.equal(get('export-status').textContent,'已复制到剪贴板');
+  timers.find(t=>t.ms === 1500).fn();
+  assert.equal(get('export-copy').textContent,'一键复制');
+  get('export-download').click();
+  assert.equal(links[0].href,'blob:export-1');
+  assert.equal(links[0].download,'My_Deck.txt');
+  assert.equal(links[0].hidden,true);
+  assert.equal(blobs[0].type,'text/plain;charset=utf-8');
+  assert.equal(await blobs[0].text(),expected + '\n');
+  assert.match(get('export-status').textContent,/已开始下载 My_Deck\.txt（如未开始下载，请使用一键复制或大屏打开）/);
+  assert.deepEqual(revoked,[]);
+  timers.find(t=>t.ms === 1000).fn();
+  assert.deepEqual(revoked,['blob:export-1']);
+  get('export-dismiss').click();
+  get('export-text').click();
+  assert.equal(get('export-preview').value,'3 Ring');
+});
+
+test('导出文件名只取末段，清理非法字符，保留已有扩展名，空名和全点回退', async () => {
+  const {context} = await startPanel(exportDetail());
+  for (const [repo_txt_file,deck_id,expected] of [
+    ['../../folder\\ A.TXT //','01','A.TXT'], ['dir/B"<>|\x01C','01','B_C.txt'],
+    ['','demo','demo.txt'], ['../..','id/?:**2','id_2.txt'], [' . ','...','deck.txt'],
+    ['///','   ','deck.txt'], [undefined,undefined,'deck.txt'],
+  ]) assert.equal(context.exportFilename({repo_txt_file,deck_id}),expected);
+});
+
+test('复制失败在弹窗内全选，兼容复制只在返回 true 时成功', async () => {
+  const {context,get} = await startPanel(exportDetail());
+  const preview = get('export-preview'), commands = [];
+  preview.select = () => { preview.selected = true; };
+  get('export-text').click();
+  for (const success of [true,false]) {
+    preview.focused = preview.selected = false;
+    context.navigator = success ? {} : {clipboard:{writeText:async()=>{ throw Error('denied'); }}};
+    context.document.execCommand = command => {
+      commands.push([command,preview.focused,preview.selected]);
+      return success;
+    };
+    await get('export-copy').click();
+    assert.equal(get('export-copy').textContent,success ? '已复制' : '一键复制');
+    assert.equal(get('export-status').textContent,success ? '已复制到剪贴板' : '剪贴板不可用，已全选文本请手动复制');
+  }
+  assert.deepEqual(commands,[['copy',true,true],['copy',true,true]]);
+});
+
+test('重开导出弹窗后，旧复制成功、失败与计时器均不干扰新弹窗', async () => {
+  const {context,get,timers} = await startPanel(exportDetail());
+  const open = get('export-text'), copy = get('export-copy'), modal = get('export-modal');
+  let resolve, reject, fallback = 0;
+  context.document.execCommand = () => { fallback++; return true; };
+  context.navigator = {clipboard:{writeText:async()=>{}}};
+  open.click();
+  await copy.click();
+  const oldTimer = timers.find(t=>t.ms === 1500);
+  context.navigator.clipboard.writeText = () => new Promise(r=>{ resolve = r; });
+  const staleSuccess = copy.click();
+  context.navigator.clipboard.writeText = () => new Promise((_,r)=>{ reject = r; });
+  const staleFailure = copy.click();
+  modal.close();
+  open.click();
+  modal.onclose(); // 上次关闭事件到达时，弹窗已再次打开。
+  resolve(); reject(Error('denied'));
+  await Promise.all([staleSuccess,staleFailure]);
+  assert.equal(fallback,0);
+  assert.ok(!get('export-preview').focused);
+  assert.equal(copy.textContent,'一键复制');
+  assert.equal(get('export-status').textContent,'');
+  context.navigator.clipboard.writeText = async()=>{};
+  await copy.click();
+  oldTimer.fn();
+  assert.equal(copy.textContent,'已复制');
+});
+
+test('下载接口缺失或点击抛错时提示替代操作，立即移除链接和回收 URL', async () => {
+  const {context,get} = await startPanel(exportDetail());
+  get('export-text').click();
+  const message = '当前环境不支持直接下载，请使用一键复制或大屏打开';
+  context.URL = class extends URL { static createObjectURL = undefined; };
+  get('export-download').click();
+  assert.equal(get('export-status').textContent,message);
+  const {revoked} = observeDownloads(context);
+  context.document.body = element('body');
+  context.document.createElement = tag => ({...element(tag),click() { throw Error('blocked'); }});
+  get('export-status').textContent = '';
+  get('export-download').click();
+  assert.equal(get('export-status').textContent,message);
+  assert.equal(context.document.body.children.length,0);
+  assert.deepEqual(revoked,['blob:export-1']);
+});
+
+test('导出预览拦住搜索快捷键，连续牌册更新在关闭后只刷新一次', async () => {
+  const detail = exportDetail();
+  const {context,get,calls,listeners} = await startPanel(detail);
+  const count = () => calls.filter(u=>u.pathname === '/api/deck').length;
+  const slash = () => listeners.get('keydown')({key:'/',target:{closest:()=>null},preventDefault(){}});
+  get('export-text').click();
+  slash();
+  assert.ok(!get('search').focused);
+  detail.cards[0].qty = 2;
+  context.receiveEvent('binder_updated',{});
+  context.receiveEvent('binder_updated',{});
+  const modal = get('export-modal');
+  modal.onclick({target:get('export-preview')});
+  assert.ok(modal.open);
+  assert.equal(count(),1);
+  modal.onclick({target:modal});
+  await wait();
+  assert.equal(count(),2);
+  slash();
+  assert.ok(get('search').focused);
+  get('export-text').click();
+  assert.equal(get('export-preview').value,'2 Island');
+});
+
+test('初始、切换、空列表与休眠禁用导出，切换与休眠关闭预览并回收待释放的下载', async () => {
+  let decks = [deck,{...deck,deck_id:'02'}];
+  const {context,get,exportDisabledAtStart} = await startPanel(null,{
+    deckList:()=>decks, deckDetail:id=>exportDetail(undefined,decks.find(d=>d.deck_id === id)),
+  });
+  const {revoked} = observeDownloads(context);
+  const button = get('export-text'), modal = get('export-modal');
+  assert.equal(exportDisabledAtStart,true);
+  assert.equal(button.disabled,false);
+  button.click();
+  get('export-download').click();
+  context.receiveEvent('binder_updated',{});
+  const switching = context.switchToDeck('02');
+  assert.equal(modal.open,false);
+  assert.equal(button.disabled,true);
+  assert.deepEqual(revoked,['blob:export-1']);
+  await switching;
+  assert.equal(button.disabled,false);
+  button.click();
+  decks = [];
+  await get('reload').click();
+  assert.equal(button.disabled,true);
+  assert.equal(modal.open,false);
+  button.click();
+  assert.equal(modal.open,false);
+  decks = [deck];
+  await get('reload').click();
+  assert.equal(button.disabled,false);
+  button.click();
+  get('export-download').click();
+  get('export-download').click();
+  context.onSuspend();
+  assert.equal(button.disabled,true);
+  assert.equal(modal.open,false);
+  assert.deepEqual(revoked,['blob:export-1','blob:export-2','blob:export-3']);
+  assert.equal(runInNewContext('pendingBlobUrls.size',context),0);
+});
 
 test('未持有按张数统计、筛选和分组，两种卡表视图均显示槽位备注', async () => {
   const cards = [slot('Planned','地牌',0,{qty:3,physical_status:'unowned',collector_number:'CMM 123',note:'待购'}),slot('Owned','神器',1)];
