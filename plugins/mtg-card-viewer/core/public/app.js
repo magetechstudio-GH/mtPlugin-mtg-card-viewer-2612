@@ -187,24 +187,19 @@ function deckLink(id, label) {
   const { href, external } = resolveDeckLink(id);
   if (!href) return el('span', label);
   const link = el('a', label, 'deck-link');
-  link.href = href;
-  if (external) {
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
-    link.title = '在浏览器套牌页打开';
-  } else if (host.inPlaceNav) {
-    link.target = '_self';
-    link.title = '在套牌页打开';
-  } else if (singleton && !singleton.isTopLevel()) {
-    link.target = '_self';
-    link.title = '在套牌页打开';
+  if (window.MTGViewerSingleton) {
+    window.MTGViewerSingleton.wirePeerTarget(link, 'decks', {
+      href, external, controller: singleton, inPlace: Boolean(host.inPlaceNav),
+      command: { action: 'focus_deck', deckId: id }, title: '在套牌页打开', externalTitle: '在浏览器套牌页打开',
+    });
   } else {
-    link.target = singleton?.isTopLevel() ? singleton.windowTarget('decks') : '_blank';
+    link.href = href;
     link.title = '在套牌页打开';
-    link.onclick = e => {
-      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
-      if (singleton?.openPeer('decks', href, { action: 'focus_deck', deckId: id })) e.preventDefault();
-    };
+    link.target = host.inPlaceNav ? '_self' : '_blank';
+    if (!host.inPlaceNav) {
+      link.rel = 'noopener noreferrer';
+      link.onclick = () => true; // Leave navigation to the native link without the singleton script.
+    }
   }
   return link;
 }

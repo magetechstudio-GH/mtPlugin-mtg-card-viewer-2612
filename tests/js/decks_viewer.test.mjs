@@ -944,8 +944,13 @@ test('弹窗直达单卡页，保留修饰键、拦截回退和外链；休眠�
   const event = { button: 0, preventDefault() { this.defaultPrevented = true; } };
   link.onclick({ ...event, ctrlKey: true });
   assert.equal(opened.length, 0);
+  const original = context.location.href;
   link.onclick(event);
-  assert.ok(modal.open && !event.defaultPrevented);
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(modal.open, true);
+  assert.equal(context.location.href, 'http://localhost/?card=A+%26+B&project=p');
+  context.location.href = original;
+  event.defaultPrevented = false;
   allowed = true;
   const href = link.href;
   link.onclick(event);

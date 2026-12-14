@@ -110,29 +110,11 @@ function pumpImages() {
 function deckLink(id, label) {
   if (!/^[A-Za-z0-9_]{1,32}$/.test(String(id))) return el('span', label);
   const link = el('a', label, 'deck-link');
-  const sameOrigin = '/decks?' + new URLSearchParams({ deck:id, ...(project && {project}) });
-  if (host.inPlaceNav) {
-    link.href = sameOrigin;
-    link.target = '_self';
-    return link;
-  }
-  const urls = window.MTGViewerSingleton.parseLoopbackBrowserUrls(host.browserUrl || meta('viewer-browser-url'));
-  link.href = urls ? urls.decksUrl(String(id)) : sameOrigin;
-  if (urls) {
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
-    return link;
-  }
-  if (singleton && !singleton.isTopLevel()) {
-    link.target = '_self';
-    return link;
-  }
-  link.target = singleton ? singleton.windowTarget('decks') : '_blank';
-  link.rel = 'noopener noreferrer';
-  link.onclick = e => {
-    if (!e.defaultPrevented && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0 &&
-        singleton?.openPeer('decks', link.href, {action:'focus_deck', deckId:String(id)})) e.preventDefault();
-  };
+  const urls = !peerOptions.inPlace && window.MTGViewerSingleton.parseLoopbackBrowserUrls(peerOptions.browserUrl);
+  const href = urls ? urls.decksUrl(String(id)) : '/decks?' + new URLSearchParams({ deck: id, ...(project && { project }) });
+  window.MTGViewerSingleton.wirePeerTarget(link, 'decks', {
+    ...peerOptions, href, external: Boolean(urls), command: { action: 'focus_deck', deckId: String(id) },
+  });
   return link;
 }
 
@@ -144,50 +126,8 @@ function wireBinderLink(link, entry) {
   };
 }
 
-function resolveCardLink(cardName) {
-  const raw = String(cardName || '');
-  const name = raw.trim();
-  if (!name || name.length > 200 || /[\r\n\t\0]/.test(raw)) return null;
-  const loopback = !host.inPlaceNav && window.MTGViewerSingleton?.parseLoopbackBrowserUrls(host.browserUrl || meta('viewer-browser-url'));
-  if (loopback) return { href: loopback.cardUrl(name), external: true };
-  return { href: '/?' + new URLSearchParams({ card: name, ...(project && { project }) }), external: false };
-}
 function syncSingleLink(cardName) {
-  const link = $('open-single');
-  if (!link) return;
-  const target = resolveCardLink(cardName);
-  link.onclick = null;
-  link.hidden = !target;
-  if (!target) { link.removeAttribute('href'); return; }
-  link.href = target.href;
-  if (target.external) {
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
-    link.title = '在浏览器单卡页打开';
-    return;
-  }
-  if (host.inPlaceNav) {
-    link.target = '_self';
-    link.removeAttribute('rel');
-    link.title = '在单卡页打开';
-    return;
-  }
-  if (singleton && !singleton.isTopLevel()) {
-    link.target = '_self';
-    link.removeAttribute('rel');
-    link.title = '在单卡页打开';
-    return;
-  }
-  link.target = singleton?.isTopLevel() ? singleton.windowTarget('card') : '_blank';
-  link.removeAttribute('rel');
-  link.title = '在单卡页打开';
-  link.onclick = e => {
-    if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
-    if (singleton?.openPeer('card', target.href, { action: 'focus_card', card: String(cardName).trim() })) {
-      e.preventDefault();
-      modal.close();
-    }
-  };
+  window.MTGViewerSingleton.wireCardLink($('open-single'), cardName, { ...peerOptions, onOpened: () => modal.close() });
 }
 
 let navigation = [];
@@ -1348,9 +1288,16 @@ const singleton = window.MTGViewerSingleton.createController({
     render();
   }
 });
-for (const kind of ['card','decks']) window.MTGViewerSingleton.wirePeerLink($('nav-'+kind),kind,{
-  project,controller:singleton,browserUrl:host.browserUrl || meta('viewer-browser-url'),inPlace:Boolean(host.inPlaceNav)
-});
+const peerOptions = {
+  project, controller: singleton, browserUrl: host.browserUrl || meta('viewer-browser-url'), inPlace: Boolean(host.inPlaceNav),
+  canNavigateSameWindow: () => !hasDirtyDraft(),
+  onSameWindowBlocked() {
+    const msg = '请先保存或放弃牌册草稿，再切换页面。';
+    $('binder-status').textContent = msg;
+    if (modal.open) $('status').textContent = msg;
+  },
+};
+for (const kind of ['card', 'decks']) window.MTGViewerSingleton.wirePeerLink($('nav-' + kind), kind, peerOptions);
 $('singleton-reclaim').onclick = () => singleton.reclaim();
 if (manualReadOnly) {
   syncSaveControls();
