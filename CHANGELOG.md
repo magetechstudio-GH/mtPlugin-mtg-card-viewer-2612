@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.4] - 2026-12-15
+
+- Add single-transaction, preview-then-commit deck slot editing (`调整槽位`) and explicit single-order transit arrival confirmation (`确认在途到货`) to the `/decks` card modal, shared by both the WorkBuddy conversation viewer and standalone `manual_viewer.mjs` with full write authentication, read-only enforcement, and graceful shutdown draining (#62, #54).
+- Add `deck apply --payload-stdin [--dry-run]` (`deck_edits.py`) with a 12-table cross-inventory `deck_edit_revision` check computed post-rollup and post-validation, strict physical printing stock verification and mixed-printing conservation on whole-slot returns, mandatory business `reason` enforcement for genuine card removal, structured error `details` propagation, non-destructive business `409` handling in `viewer_connection.js`, and dual `deck_updated` + `binder_updated` SSE refresh that preserves unsaved `/binders` drafts while updating the deck pool.
+
 ## [1.7.3] - 2026-12-14
 
 - Fix unresponsive cross-page navigation links (top-bar tabs, asset deck/binder links, and card modal links) in popup-blocking top-level WebViews such as the WorkBuddy preview pane while keeping three-tab coexistence in desktop browsers (#60, #54).
