@@ -11,6 +11,13 @@ const hints = { owned:'已持有', proxy_or_transit:'代牌/在途', precon_mayb
 const host = window.__MTG_HOST__ || {};
 const params = key => new URLSearchParams(location.search).get(key) || new URLSearchParams(host.search).get(key);
 const meta = name => document.querySelector('meta[name="' + name + '"]')?.content || '';
+const manual = meta('viewer-mode') === 'manual';
+if (manual) {
+  for (const id of ['nav-decks', 'nav-binders', 'paste', 'conversation']) $(id).hidden = true;
+  $('card-tab').textContent = '独立查牌 · 只读';
+  $('server-offline').textContent = '独立查牌服务已断开。请在终端用原命令重新启动，本页会自动重连。';
+  $('conflict').textContent = '此地址现在属于另一项目，请核对终端显示的查牌链接。';
+}
 const project = params('project') || meta('viewer-project');
 const connection = window.createViewerConnection({
   project, host, meta, inactive: () => suspended || singleton?.isDormant(),
@@ -115,12 +122,13 @@ function receiveEvent(event, data) {
 }
 function schedulePoll() {
   clearTimeout(timer);
-  if ((connection.streamConnected && !pollRetryDelay) || connection.conflict || connection.offline ||
+  if (manual || (connection.streamConnected && !pollRetryDelay) || connection.conflict || connection.offline ||
       document.hidden || suspended || singleton?.isDormant()) return;
   timer = setTimeout(poll, pollRetryDelay || pollInterval);
 }
 
 async function poll(listOnly = false) {
+  if (manual) return;
   if (suspended || connection.conflict || connection.offline) return;
   clearTimeout(timer);
   const seq = ++pollSeq;
@@ -175,6 +183,7 @@ function resolveDeckLink(deckId) {
 }
 
 function deckLink(id, label) {
+  if (manual) return el('span', label);
   const { href, external } = resolveDeckLink(id);
   if (!href) return el('span', label);
   const link = el('a', label, 'deck-link');
@@ -357,7 +366,7 @@ function onResume() {
   void poll();
 }
 const singleton = window.MTGViewerSingleton?.createController({
-  kind: 'card', scope: project || 'default', onSuspend, onResume, reportPageState: connection.reportPageState,
+  kind: 'card', scope: manual ? 'manual:' + project : project || 'default', onSuspend, onResume, reportPageState: connection.reportPageState,
   onCommand(cmd) { if (cmd?.action === 'focus_card' && cmd.card) void selectCard(cmd.card, true); },
   onDormantChange(dormant) {
     const notice = $('singleton-dormant');
@@ -383,6 +392,11 @@ function syncWideLink(cardName = selected) {
   link.hidden = false;
 }
 function wireLink(link, kind, binderId) {
+  if (manual) {
+    link.removeAttribute('href');
+    link.className = '';
+    return;
+  }
   window.MTGViewerSingleton?.wirePeerLink(link, kind, { project, controller: singleton,
     browserUrl: host.browserUrl || meta('viewer-browser-url'), binderId, inPlace: Boolean(host.inPlaceNav) });
 }

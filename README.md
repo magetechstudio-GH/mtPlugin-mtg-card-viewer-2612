@@ -2,6 +2,14 @@
 
 面向 **WorkBuddy**（Agent Plugins 1.0.0）的万智牌（Magic: The Gathering）查牌、官方裁定译文与项目内指挥官牌册管理插件。
 
+**需要在对话结束后继续查牌？** 在仓库或市场压缩包解压后的根目录，用 Node.js 20+ 启动独立只读面板。把引号中的内容换成实际项目绝对路径。
+
+```sh
+node plugins/mtg-card-viewer/server/manual_viewer.mjs --repo-dir "项目绝对路径"
+```
+
+打开并收藏终端输出的链接。保持终端运行即可关闭 WorkBuddy，按 Ctrl+C 停止查牌。原对话链接仍由 WorkBuddy 管理。详见[独立查牌与端口设置](docs/INSTALL.md#独立查牌)。
+
 v1.5.0 中，单卡页 `/`、套牌页 `/decks`、牌册页 `/binders` 在同一浏览器来源和项目下各保留一个活跃页面。点击牌张可以预览或跳转单卡页。再次打开已有草稿的牌册时，原标签页保留草稿并接收定位指令。
 
 使用 `mtg_list_binders` 查询牌册目录，再用 `mtg_open_binder_viewer` 传入 `binder_id` 打开指定牌册，也可传 `pool`（未入册牌仓）、`decks`（套牌池）或 `all`（全部馆藏）。在文字列表、卡图网格或实体页格中按标识色、法术力值、类别和印刷版本筛选。一个格位可混放多条牌张并调整顺序。

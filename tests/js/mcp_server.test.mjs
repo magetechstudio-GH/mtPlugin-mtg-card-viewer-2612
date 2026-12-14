@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:net';
 import { once } from 'node:events';
 import { existsSync,statSync,mkdirSync,mkdtempSync,writeFileSync,readFileSync,realpathSync,rmSync,symlinkSync } from 'node:fs';
@@ -795,4 +795,80 @@ if 'binder' in sys.argv and 'apply' in sys.argv:
   if (timeout) assert.ok(existsSync(finished));
   assert.deepEqual(engine('binder', 'list').data.binders.map(row => row.name), ['关停测试册']);
   assert.equal(lifecycle(env).filter(row => row.event === 'stdin_close').length, trigger === 'stdin' ? 1 : 0);
+});
+
+const manualEntry = fileURLToPath(new URL('../../plugins/mtg-card-viewer/server/manual_viewer.mjs', import.meta.url));
+test('独立查牌与对话服务共存，宿主退出后仍能搜索和读卡，重启沿用原链接', { timeout: 15000 }, async t => {
+  const { tmp, repo, env, project } = fixture(t);
+  const args = ['--import', 'data:text/javascript,' + encodeURIComponent("globalThis.fetch = async () => { throw Error('offline'); };"),
+    manualEntry, '--repo-dir', repo];
+  const opts = { cwd: tmp, env: { ...process.env, ...env, WORKBUDDY_WORKSPACE_DIR: tmp } };
+  async function launch() {
+    const child = spawn(process.execPath, args, { ...opts, stdio: ['ignore', 'pipe', 'pipe'] });
+    const exited = once(child, 'exit');
+    const stop = async () => {
+      if (child.exitCode === null && !child.signalCode) child.kill('SIGTERM');
+      await exited;
+    };
+    t.after(stop);
+    let errors = '';
+    child.stderr.on('data', part => { errors += part; });
+    let text = '';
+    for await (const part of child.stdout) {
+      text += part;
+      if (text.endsWith('\n') && text.includes('http://')) break;
+    }
+    const url = new URL(assertUrl(text, errors));
+    assert.equal(url.hostname, '127.0.0.1');
+    assert.equal(url.searchParams.get('project'), project);
+    assert.equal(Number(url.port), preferredPort(project) - 1000);
+    return { url, stop };
+  }
+  function assertUrl(text, errors) {
+    const match = text.match(/http:\/\/127\.0\.0\.1:\d+\/\?project=[a-f0-9]+/);
+    assert.ok(match, errors || text);
+    return match[0];
+  }
+  const manual = await launch();
+  const { url } = manual;
+  const html = await (await fetch(url)).text();
+  assert.match(html, /name="viewer-mode" content="manual"/);
+  const headers = { 'X-Viewer-Token': await tokenFrom(url), 'Content-Type': 'application/json' };
+  const get = path => fetch(new URL(path, url), { headers });
+  const mcp = openClient(t, { cwd: tmp, env: { ...env, WORKBUDDY_WORKSPACE_DIR: repo } });
+  await mcp.init();
+  const status = await mcp.call('mtg_open_viewer');
+  assert.equal(status.project_id, project);
+  assert.notEqual(status.base_url, url.origin);
+  assert.notEqual(await tokenFrom(status.base_url), headers['X-Viewer-Token']);
+  const events = await get('/api/events');
+  assert.equal(events.status, 200);
+  mcp.proc.stdin.end();
+  assert.deepEqual(await mcp.exit, [0, null]);
+  assert.equal((await (await get('/api/health')).json()).translator_configured, false);
+  assert.equal((await (await get('/api/search?q=Sol+Ring')).json()).results[0].en_name, 'Sol Ring');
+  assert.equal((await (await get('/api/card?name=Sol+Ring')).json()).card.id, id);
+  assert.equal((await get('/?project=wrong')).status, 409);
+  for (const path of ['/binders', '/decks', '/api/conversation-cards']) assert.equal((await get(path)).status, 403);
+  for (const path of ['/api/binders/apply', '/api/mentions/extract']) {
+    assert.equal((await fetch(new URL(path, url), { method: 'POST', headers, body: '{}' })).status, 403);
+  }
+  const duplicate = spawnSync(process.execPath, [...args, '--port', url.port], { ...opts, timeout: 3000 });
+  assert.equal(duplicate.status, 1);
+  assert.match(String(duplicate.stderr), /已占用/);
+  await manual.stop();
+  await events.body.cancel();
+  const next = await launch();
+  assert.equal(next.url.href, url.href);
+  assert.notEqual(await tokenFrom(url), headers['X-Viewer-Token']);
+});
+
+test('独立入口拒绝省略项目目录和占用对话首选端口', t => {
+  const { tmp, repo, env } = fixture(t);
+  for (const args of [[], ['--repo-dir', repo, '--port', '48530']]) {
+    const result = spawnSync(process.execPath, [manualEntry, ...args],
+      { cwd: repo, env: { ...process.env, ...env, WORKBUDDY_WORKSPACE_DIR: tmp }, timeout: 3000 });
+    assert.equal(result.status, 1);
+    assert.match(String(result.stderr), /项目绝对目录|对话服务/);
+  }
 });

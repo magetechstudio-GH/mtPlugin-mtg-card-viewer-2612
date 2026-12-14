@@ -6,6 +6,9 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { binderBodyLimit, tokenMatches } from '../core/binder_payload.mjs';
 
 const pages = new Map([['/', '/index.html'], ['/decks', '/decks.html'], ['/binders', '/binders.html']]);
+// The manual service exposes card reads and its own tab registration only.
+const manualReads = new Set(['/', '/favicon.ico', '/api/health', '/api/events', '/api/search', '/api/card',
+  '/api/stock', '/api/rulings', '/api/image', '/api/symbol']);
 const csp = "default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'none'";
 const assets = new Map([['/styles.css', 'text/css'], ['/app.js', 'application/javascript'],
   ['/mana_symbols.js', 'application/javascript'], ['/card_detail.js', 'application/javascript'],
@@ -115,9 +118,10 @@ class ViewerServer extends Server {
 }
 
 export async function startHttp({ projectId, api, token = randomBytes(32).toString('hex'),
-  allowedOrigins = process.env.WORKBUDDY_ALLOWED_ORIGINS || '', onError,
+  manualPort, allowedOrigins = process.env.WORKBUDDY_ALLOWED_ORIGINS || '', onError,
   portRetryDelaysMs = [50, 100, 200, 350], closeGraceMs = 150, signal, onDrainWrites }) {
-  const origins = new Set(allowedOrigins.split(',').map(s => s.trim()).filter(s => s && s !== 'null' && s !== '*'));
+  const manual = manualPort !== undefined;
+  const origins = new Set((manual ? '' : allowedOrigins).split(',').map(s => s.trim()).filter(s => s && s !== 'null' && s !== '*'));
   let boundPort = 0;
   const active = new Map();
   function verifyWriteRequest(req, port) {
@@ -147,12 +151,17 @@ export async function startHttp({ projectId, api, token = randomBytes(32).toStri
     }
     const url = new URL(req.url, 'http://127.0.0.1');
     const path = url.pathname;
+    if (manual && !(req.method === 'GET' && (manualReads.has(path) || assets.has(path))) &&
+        !(req.method === 'POST' && path === '/api/viewer-page')) {
+      return json(403, { error: '独立面板仅支持只读查牌' });
+    }
     if (url.searchParams.getAll('project').some(id => id !== projectId)) {
       if (pages.has(path)) return send(409, 'text/html; charset=utf-8', '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><h1>' + conflict + '</h1></html>');
       return json(409, { error: conflict });
     }
     if (req.method === 'GET' && pages.has(path)) {
       let html = readFileSync(asset(pages.get(path)), 'utf8')
+        .replace('name="viewer-mode" content=""', 'name="viewer-mode" content="' + (manual ? 'manual' : 'mcp') + '"')
         .replace('name="viewer-token" content=""', 'name="viewer-token" content="' + token + '"')
         .replace('name="viewer-project" content=""', 'name="viewer-project" content="' + projectId + '"');
       for (const name of assets.keys()) {
@@ -328,7 +337,7 @@ export async function startHttp({ projectId, api, token = randomBytes(32).toStri
   const server = new ViewerServer((req, res) => {
     handle(req, res).catch(error => sendError(res, error));
   }, closeGraceMs, onDrainWrites);
-  const preferred = preferredPort(projectId);
+  const preferred = manual ? manualPort : preferredPort(projectId);
   let portFallback = false;
   async function bind(port) {
     if (signal?.aborted) throw abortError();
@@ -342,7 +351,7 @@ export async function startHttp({ projectId, api, token = randomBytes(32).toStri
   for (let attempt = 0; ; attempt++) {
     try { await bind(preferred); break; }
     catch (error) {
-      if (error.code !== 'EADDRINUSE') throw error;
+      if (manual || error.code !== 'EADDRINUSE') throw error;
       if (signal?.aborted) throw abortError();
       if (attempt === portRetryDelaysMs.length) {
         portFallback = true;

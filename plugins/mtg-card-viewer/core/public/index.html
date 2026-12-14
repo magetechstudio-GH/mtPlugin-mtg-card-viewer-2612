@@ -5,6 +5,7 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-src 'none'; child-src 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>MTG 查牌</title>
+  <meta name="viewer-mode" content="">
   <meta name="viewer-token" content="">
   <meta name="viewer-browser-url" content="">
   <meta name="viewer-project" content="">
@@ -19,7 +20,7 @@
   <header>
     <p id="conflict" role="alert" hidden>该链接属于另一项目，请在当前对话重新打开</p>
     <div class="bar">
-      <nav class="nav-tabs" aria-label="页面切换"><span class="nav-tab" aria-current="page">单卡</span><a id="nav-decks" class="nav-tab" href="/decks">套牌</a><a id="nav-binders" class="nav-tab" href="/binders">牌册</a></nav>
+      <nav class="nav-tabs" aria-label="页面切换"><span id="card-tab" class="nav-tab" aria-current="page">单卡</span><a id="nav-decks" class="nav-tab" href="/decks">套牌</a><a id="nav-binders" class="nav-tab" href="/binders">牌册</a></nav>
       <input id="search" type="search" autocomplete="off" placeholder="搜中 / 英文牌名（/）" aria-label="搜索中英牌名" role="combobox" aria-autocomplete="list" aria-controls="suggestions" aria-expanded="false">
       <button id="refresh">刷新</button>
       <button id="theme">切换主题</button>

@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.0] - 2026-12-14
+
+- Add an optional foreground viewer for issue #52. Run `node plugins/mtg-card-viewer/server/manual_viewer.mjs --repo-dir "<absolute project path>"` from the marketplace root. The read-only card page stays available when WorkBuddy or its MCP process exits. Bookmark the printed URL and use Ctrl+C to stop.
+- Keep the manual viewer on a separate fixed loopback port. It shares card lookup code with the conversation viewer but has no binder writes, conversation sync or paid translation calls.
+
 ## [1.6.3] - 2026-12-13
 
 - Unify session mentions and focus state (card, deck, binder) into one incremental-merge session file so concurrent viewer processes in the same conversation no longer overwrite each other's mentions; emit an initial SSE `snapshot` plus `mentions_changed` events across `/`, `/decks`, and `/binders` via shared `viewer_connection.js` so disconnects never lose focus updates and healthy SSE stops unnecessary polling (#45).

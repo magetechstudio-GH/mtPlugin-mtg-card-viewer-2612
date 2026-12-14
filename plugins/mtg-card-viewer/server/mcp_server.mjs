@@ -1,16 +1,13 @@
 console.log = console.info = console.error.bind(console);
 const { connectStdio, RpcError } = await import('./mcp_transport.mjs');
-const { createHash, randomBytes } = await import('node:crypto');
+const { createHash } = await import('node:crypto');
 const { appendFileSync, chmodSync, existsSync, mkdirSync, realpathSync, renameSync, statSync } = await import('node:fs');
 const { fileURLToPath } = await import('node:url');
 const { join, isAbsolute } = await import('node:path');
-const { CacheStore, cacheDirectory } = await import('../core/cache_store.mjs');
-const { VaultClient, buildWriteCommandPrefixes, validBinderScope, validDeckId } = await import('../core/vault_client.mjs');
-const { Translator } = await import('../core/translator.mjs');
-const { ScryfallClient } = await import('../core/scryfall_client.mjs');
-const { createApi } = await import('../core/api_handlers.mjs');
+const { cacheDirectory } = await import('../core/cache_store.mjs');
+const { buildWriteCommandPrefixes, validBinderScope, validDeckId } = await import('../core/vault_client.mjs');
+const { createViewerSession } = await import('./viewer_session.mjs');
 const { startHttp } = await import('./http_server.mjs');
-const { SessionMentions } = await import('./session_mentions.mjs');
 const { PLUGIN_VERSION } = await import('../core/version.mjs');
 
 if (Number(process.versions.node.split('.')[0]) < 20) throw new Error('需要 Node 20 或更高版本');
@@ -195,25 +192,12 @@ async function bindSession(explicit, request, { warm = false } = {}) {
     }
     throw new RpcError(-32602, '必须先设定一个工作区/项目目录并与用户确认；请在首次调用传入存在的项目绝对目录 repo_dir');
   }
-  const projectId = createHash('sha256').update(repoDir).digest('hex').slice(0,12);
-  const store = new CacheStore();
-  store.scanCards();
-  const vault = new VaultClient(repoDir);
   let sessionId = process.env.CODEBUDDY_SESSION_ID?.trim() || process.env.CLAUDE_SESSION_ID?.trim() || undefined;
   if (sessionId && !/^[a-zA-Z0-9._-]{1,246}$/.test(sessionId)) {
     // Keep unsafe IDs distinct and leave room for the session filename suffix.
     sessionId = '~' + createHash('sha256').update(sessionId).digest('hex');
   }
-  const mentions = new SessionMentions(cacheDirectory(), projectId, sessionId);
-  const scryfall = new ScryfallClient(store);
-  const token = randomBytes(32).toString('hex');
-  const session = { repoDir, projectId, source, store, vault, scryfall, token, http: null, httpJob: null, httpGen: 0,
-    ensureRefreshed() {
-      return vault.checkInitialized() ? vault.refresh() : false;
-    },
-  };
-  session.api = createApi({ writeToken: token, store, vault, scryfall, session: mentions,
-    translator: new Translator(store), projectId, ensureReady: session.ensureRefreshed });
+  const session = { ...createViewerSession(repoDir, { sessionId }), source, http: null, httpJob: null, httpGen: 0 };
   boundSession = session;
   await bindHttp(session);
   return session;
