@@ -129,7 +129,12 @@
       try {
         winLoc = win.location;
         ({ origin, pathname, href } = winLoc);
-        if (origin === 'null' ? pathname !== 'blank' && href !== 'about:blank' : origin && origin !== location.origin) {
+        if (typeof origin !== 'string') return failOpen('blocked');
+        if (origin === 'null') {
+          if (pathname !== 'blank' && href !== 'about:blank') return failOpen('cross_origin');
+        } else if (origin === '') {
+          if (href !== 'about:blank') return failOpen('cross_origin');
+        } else if (origin !== location.origin) {
           return failOpen('cross_origin');
         }
       } catch (err) {
@@ -190,7 +195,10 @@
       if (!resolved) return;
       // The noopener feature would return null even when the new window opened.
       const alt = attempt(() => window.open(resolved.href, '_blank'));
-      if (alt && attempt(() => !alt.closed)) {
+      const altReady = alt && typeof alt === 'object' &&
+        attempt(() => alt.closed === false && typeof alt.focus === 'function' &&
+          typeof alt.location === 'object' && alt.location !== null) === true;
+      if (altReady) {
         attempt(() => { alt.opener = null; });
         attempt(() => alt.focus());
         onOpened?.();

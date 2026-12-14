@@ -794,10 +794,27 @@ function deckLink(id, label) {
 }
 
 function syncSingleLink(cardName) {
-  window.MTGViewerSingleton.wireCardLink($('open-single'), cardName, {
-    project, controller: singleton, browserUrl: host.browserUrl || meta('viewer-browser-url'),
-    inPlace: Boolean(host.inPlaceNav), onOpened: () => modal.close(),
-  });
+  const link = $('open-single');
+  if (typeof window.MTGViewerSingleton?.wireCardLink === 'function') {
+    window.MTGViewerSingleton.wireCardLink(link, cardName, {
+      project, controller: singleton, browserUrl: host.browserUrl || meta('viewer-browser-url'),
+      inPlace: Boolean(host.inPlaceNav), onOpened: () => modal.close(),
+    });
+    return;
+  }
+  const name = typeof cardName === 'string' && !/[\r\n\t\0]/.test(cardName) ? cardName.trim() : '';
+  link.onclick = null;
+  link.hidden = !name || name.length > 200;
+  if (link.hidden) { link.removeAttribute('href'); return; }
+  link.href = '/?' + new URLSearchParams({ card: name, ...(project && { project }) });
+  link.title = '在单卡页打开';
+  if (host.inPlaceNav) {
+    link.target = '_self';
+    link.removeAttribute('rel');
+  } else {
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+  }
 }
 
 let navigation = [];

@@ -155,7 +155,7 @@ async function startPanel(detail, { imageResponse, urlClass = URL, deckList = ()
   runInNewContext(asset('mana_symbols.js'), context);
   runInNewContext(asset('card_detail.js'), context);
   runInNewContext(asset('viewer_connection.js'), context);
-  runInNewContext(asset('viewer_singleton.js'), context);
+  if (singleton !== false) runInNewContext(asset('viewer_singleton.js'), context);
   if (singleton) window.MTGViewerSingleton.createController = options => ({
     eventQuery: () => ({}), receive: () => false, ...singleton(options),
   });
@@ -911,6 +911,31 @@ test('资产弹窗导航保留修饰键，区分当前、已加载、刷新后�
     assert.equal(link(2).href, '/decks?deck=2&project=p');
   }
   assert.match(asset('decks.css'), /\.asset a\.deck-link\s*\{[^}]*color:var\(--dv-accent\)/);
+});
+
+test('未加载单例脚本时套牌弹窗仍可打开，单卡链接按宿主设置使用原生导航', async () => {
+  const detail = exportDetail([slot('Sol Ring', '神器', 1)]);
+  for (const inPlaceNav of [false, true]) {
+    const { context, get, pending } = await startPanel(detail, { singleton: false, host: { inPlaceNav } });
+    assert.equal(context.window.MTGViewerSingleton, undefined);
+    const opening = context.openCard('Sol Ring');
+    pending[0]?.(reply({ card: { id, en_name: 'Sol Ring', faces: [{ name: 'Sol Ring' }] }, vault: {} }));
+    await opening;
+    const link = get('open-single');
+    assert.equal(get('card-modal').open, true);
+    assert.equal(link.hidden, false);
+    assert.equal(link.href, '/?card=Sol+Ring&project=p');
+    assert.equal(link.title, '在单卡页打开');
+    assert.equal(link.target, inPlaceNav ? '_self' : '_blank');
+    assert.equal(link.rel, inPlaceNav ? undefined : 'noopener noreferrer');
+    assert.equal(link.onclick, null);
+    for (const invalid of [null, '   ', 'a\tb', 'x'.repeat(201)]) {
+      context.syncSingleLink(invalid);
+      assert.equal(link.hidden, true);
+      assert.equal(link.href, undefined);
+      assert.equal(link.onclick, null);
+    }
+  }
 });
 
 test('弹窗直达单卡页，保留修饰键、拦截回退和外链；休眠关闭弹窗并停止图片与 SSE', async () => {

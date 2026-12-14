@@ -187,13 +187,16 @@ test('命名页就绪时原地聚焦，未就绪或拒收时才导航，跨源�
   assert.ok(click());
   win = { location: { origin: 'null', href: 'about:blank', replace } };
   assert.ok(click());
+  win = { location: { origin: '', href: 'about:blank', replace } };
+  assert.ok(click());
   for (win of [{ location: { origin: 'https://foreign.example', replace } },
+    { location: { origin: '', href: '/decks', replace } },
     { location: { origin: 'null', pathname: '/decks', replace } },
     { get location() { throw new DOMException('denied', 'SecurityError'); } },
     { location: { origin, get href() { throw new DOMException('denied', 'SecurityError'); }, replace } }, null]) {
     assert.equal(click(), false);
   }
-  assert.deepEqual(visits, [url, url, url]);
+  assert.deepEqual(visits, [url, url, url, url]);
 });
 
 test('无焦点指令的链接只聚焦就绪的同源命名页', () => {
@@ -277,9 +280,10 @@ test('命名窗口不可用时阻止原生导航，同源回退兼容有无 loca
   const blocked = [
     () => null, () => ({ closed: true }), () => ({}), () => ({ location: {} }),
     () => { throw new DOMException('denied', 'SecurityError'); },
-    () => ({ location: { replace() { throw Error('denied'); } } }),
+    () => ({ location: { replace() {} } }),
+    () => ({ location: { origin: 'null', href: 'about:blank', replace() { throw Error('denied'); } } }),
     () => {
-      const win = { location: { replace() { win.closed = true; } } };
+      const win = { location: { origin: 'null', href: 'about:blank', replace() { win.closed = true; } } };
       return win;
     },
   ];
@@ -326,7 +330,7 @@ test('跨源同名窗口不写入不聚焦，包装后的 openPeer 仍优先另�
       },
       focus() { touched.push('focus'); },
     };
-    const alt = { opener: page.window, focus() { page.trace.push('focus'); } };
+    const alt = { closed: false, location: { origin }, opener: page.window, focus() { page.trace.push('focus'); } };
     page.window.open = (...args) => { calls.push(args); return args[1] === '_blank' ? alt : foreign; };
     const original = page.controller.openPeer;
     page.controller.openPeer = (...args) => { page.trace.push(args); return original(...args); };
@@ -342,7 +346,10 @@ test('跨源同名窗口不写入不聚焦，包装后的 openPeer 仍优先另�
 });
 
 test('跨源冲突且无名窗口也被拦时才尝试同窗跳转，草稿可阻止跳转', () => {
-  for (const fallback of [() => null, () => ({ closed: true }), () => { throw Error('denied'); }]) {
+  for (const fallback of [
+    () => null, () => ({ closed: true }), () => { throw Error('denied'); },
+    () => ({}), () => ({ closed: false }), () => ({ focus() {} }),
+  ]) {
     const page = panel(), calls = [];
     page.window.open = (...args) => {
       calls.push(args);
