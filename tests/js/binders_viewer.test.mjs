@@ -43,7 +43,7 @@ function element(tag) {
   });
 }
 const reply = (data,status = 200) => ({ok:status < 400,status,json:async () => structuredClone(data)});
-async function panel({state = snapshot(),storage = new Map(),id = bid,loopback = '',response,binderServer,readDetail,cardDetail,cardResponse,cardVault = {found:false},rulingsResponse = assert.fail,health = assert.fail,skipSse = true,framed = false,historyState,viewerPageResponse} = {}) {
+async function panel({viewerMode = 'mcp',state = snapshot(),storage = new Map(),id = bid,loopback = '',response,binderServer,readDetail,cardDetail,cardResponse,cardVault = {found:false},rulingsResponse = assert.fail,health = assert.fail,skipSse = true,framed = false,historyState,viewerPageResponse} = {}) {
   const nodes = new Map();
   for (const [tagMarkup, tag, id] of html.matchAll(/<(\w+)\b[^>]*\bid="([^"]+)"[^>]*>/g)) {
     const node = element(tag);
@@ -64,7 +64,7 @@ async function panel({state = snapshot(),storage = new Map(),id = bid,loopback =
   const location = new URL('http://localhost/binders?project=p'+(id ? '&binder='+id : ''));
   const document = {documentElement:element('html'),createElement:element,createTextNode:textNode,getElementById:get,
     addEventListener(k,fn) { listeners.set(k,fn); },
-    querySelector:q => q === 'dialog[open]' ? [...nodes.values()].find(n => n.tag === 'dialog' && n.open) : q.startsWith('meta') ? {content:q.includes('viewer-token') ? token : q.includes('viewer-project') ? 'p' : ''} : docNodes.get(q),
+    querySelector:q => q === 'dialog[open]' ? [...nodes.values()].find(n => n.tag === 'dialog' && n.open) : q.startsWith('meta') ? {content:q.includes('viewer-mode') ? viewerMode : q.includes('viewer-token') ? token : q.includes('viewer-project') ? 'p' : ''} : docNodes.get(q),
     querySelectorAll:q => q === '[data-mode]' ? modes : q === '[data-close]' ? modalClose : []};
   window.top = framed ? {} : window;
   window.document = document;
@@ -1155,4 +1155,37 @@ test('顶层页未开 inPlaceNav 时套牌链接仍走单例窗口目标', async
 test('断连横幅说明如何唤醒服务及在端口变化后打开面板', () => {
   assert.equal(html.match(/<section id="server-offline"[^>]*>([^<]+)<\/section>/)?.[1],
     '本地查牌服务已断开，正在尝试自动重连（未保存草稿已保留）。刷新浏览器无法唤醒已退出的服务，请在对话中调用一次查牌或牌册状态工具。原端口恢复后本页将自动重连；若端口已更换，请使用工具返回的新面板链接。');
+});
+
+test('独立牌册页支持草稿预演，失效令牌提示刷新并保留草稿', async () => {
+  const p = await panel({ viewerMode: 'manual', response: body => body.dry_run ? reply({}) :
+    reply({ error_code: 'VIEWER_TOKEN_INVALID' }, 403) });
+  assert.equal(p.owner.scope, 'manual:p');
+  assert.equal(p.ctx.document.title, '我的牌册 · 独立面板');
+  assert.match(p.get('server-offline').textContent, /独立面板.*未保存草稿已保留.*终端用原命令/);
+  assert.match(p.get('conflict').textContent, /终端显示的面板链接/);
+  assert.equal(p.get('readonly-mode-banner').hidden, true);
+  p.find('+').click();
+  await p.get('draft-preview').click();
+  await p.get('confirm-save').click();
+  assert.match(p.get('save-status').textContent, /独立面板服务已重启.*写入令牌已失效.*刷新/);
+  assert.equal(p.items().length, 1);
+});
+
+test('独立只读牌册重载后仍禁用编辑和保存，旧草稿不会触发预演或提交', async () => {
+  const prior = await panel({ viewerMode: 'manual' });
+  prior.find('+').click();
+  const original = prior.storage.get(storageKey);
+  const p = await panel({ viewerMode: 'manual-readonly', storage: prior.storage });
+  assert.equal(p.owner.scope, 'manual:p');
+  assert.equal(p.ctx.document.title, '我的牌册 · 独立面板 · 只读');
+  assert.equal(p.get('readonly-mode-banner').hidden, false);
+  assert.equal(p.get('draft-bar').hidden, false);
+  await p.get('reload').click();
+  for (const id of ['new-binder', 'edit-binder', 'add-card', 'edit-current', 'draft-discard',
+    'draft-preview', 'confirm-save', 'retry-preview']) assert.equal(p.get(id).disabled, true, id);
+  assert.equal(p.find('+').disabled, true);
+  for (const id of ['draft-preview', 'confirm-save', 'retry-preview']) await p.get(id).onclick();
+  assert.equal(p.requests.some(r => r.url.pathname === '/api/binders/apply'), false);
+  assert.equal(p.storage.get(storageKey), original);
 });

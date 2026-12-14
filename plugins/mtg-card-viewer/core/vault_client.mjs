@@ -39,9 +39,9 @@ export const validBinderScope = id => id === 'pool' || id === 'decks' || id === 
 
 const maxBuffer = 32 * 1024 * 1024;
 
-function childCommand(cmd, argv, { env, input, timeout, onWriteTimeout }) {
+function childCommand(cmd, argv, { env, input, timeout, onWriteTimeout, detached = false }) {
   return new Promise((resolve, reject) => {
-    const child = spawn(cmd, argv, { env, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(cmd, argv, { env, stdio: ['pipe', 'pipe', 'pipe'], detached });
     const output = { stdout: [], stderr: [] };
     let size = 0, failure;
     const timer = setTimeout(() => {
@@ -166,8 +166,11 @@ export async function buildWriteCommandPrefixes(repoDir, python = detectPython()
 }
 
 export class VaultClient {
-  constructor(repoDir, { cliCommand = null, isInitializedFn = null, python, execute = run } = {}) {
+  constructor(repoDir, { cliCommand = null, isInitializedFn = null, python, execute = run,
+    binderAgent = 'binders-ui', binderReason = '牌册页面保存修改' } = {}) {
     this.repoDir = repoDir;
+    this.binderAgent = binderAgent;
+    this.binderReason = binderReason;
     this.cliCommand = cliCommand;
     this.isInitializedFn = isInitializedFn;
     this.pythonRunner = python;
@@ -219,7 +222,9 @@ export class VaultClient {
       let stdout;
       try {
         ({ stdout } = input !== undefined || write
-          ? await childCommand(runner.cmd, argv, { ...options, input: stdin, onWriteTimeout })
+          ? await childCommand(runner.cmd, argv, { ...options, input: stdin, onWriteTimeout,
+            // POSIX 终端的 Ctrl+C 发给整个前台进程组，正式写入要等引擎自行结束。
+            detached: Boolean(write && process.platform !== 'win32') })
           : await this.execute(runner.cmd, argv, options));
       } catch (error) {
         if (!error.stdout) throw error;
@@ -276,8 +281,8 @@ export class VaultClient {
   }
 
   async applyBinderChanges(payload, { dryRun = false } = {}) {
-    const result = await this.command(['binder', 'apply', '--payload-stdin', '--agent', 'binders-ui',
-      '--reason', '牌册页面保存修改', ...(dryRun ? ['--dry-run'] : [])], { input: JSON.stringify(payload), write: !dryRun });
+    const result = await this.command(['binder', 'apply', '--payload-stdin', '--agent', this.binderAgent,
+      '--reason', this.binderReason, ...(dryRun ? ['--dry-run'] : [])], { input: JSON.stringify(payload), write: !dryRun });
     if (!dryRun) {
       await this.refreshing;
       await this.refresh();

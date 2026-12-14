@@ -37,9 +37,15 @@ const host = window.__MTG_HOST__ || {};
 const params = key => new URLSearchParams(location.search).get(key) || new URLSearchParams(host.search).get(key);
 const initialDeck = params('deck');
 const meta = name => document.querySelector('meta[name="' + name + '"]')?.content || '';
+const viewerMode = meta('viewer-mode');
+const manual = viewerMode === 'manual' || viewerMode === 'manual-readonly';
+const manualReadOnly = viewerMode === 'manual-readonly';
+if (manual) {
+  document.title = '套牌卡表 · 独立面板' + (manualReadOnly ? ' · 只读' : '');
+}
 const project = params('project') || meta('viewer-project');
 const connection = window.createViewerConnection({
-  project, host, meta, inactive: () => hiddenPage || singleton?.isDormant(),
+  project, host, meta, manual, inactive: () => hiddenPage || singleton?.isDormant(),
   eventQuery: state => singleton?.eventQuery(state),
   stop() { clearTimeout(timer); },
   onEvent: receiveEvent,
@@ -1055,7 +1061,7 @@ function onSuspend() {
   detail.clearArt();
 }
 const singleton = window.MTGViewerSingleton?.createController({
-  kind: 'decks', scope: project || 'default', onSuspend, onResume: start, reportPageState: connection.reportPageState,
+  kind: 'decks', scope: manual ? 'manual:' + (project || 'default') : (project || 'default'), onSuspend, onResume: start, reportPageState: connection.reportPageState,
   onCommand(cmd) { if (cmd?.action === 'focus_deck' && cmd.deckId) void switchToDeck(cmd.deckId); },
   onDormantChange(dormant) {
     const notice = $('singleton-dormant');

@@ -11,16 +11,17 @@ const hints = { owned:'已持有', proxy_or_transit:'代牌/在途', precon_mayb
 const host = window.__MTG_HOST__ || {};
 const params = key => new URLSearchParams(location.search).get(key) || new URLSearchParams(host.search).get(key);
 const meta = name => document.querySelector('meta[name="' + name + '"]')?.content || '';
-const manual = meta('viewer-mode') === 'manual';
+const viewerMode = meta('viewer-mode');
+const manual = viewerMode === 'manual' || viewerMode === 'manual-readonly';
+const manualReadOnly = viewerMode === 'manual-readonly';
 if (manual) {
-  for (const id of ['nav-decks', 'nav-binders', 'paste', 'conversation']) $(id).hidden = true;
-  $('card-tab').textContent = '独立查牌 · 只读';
-  $('server-offline').textContent = '独立查牌服务已断开。请在终端用原命令重新启动，本页会自动重连。';
-  $('conflict').textContent = '此地址现在属于另一项目，请核对终端显示的查牌链接。';
+  document.title = '单卡 · 独立面板' + (manualReadOnly ? ' · 只读' : '');
+  $('paste').hidden = $('conversation').hidden = true;
+  $('card-tab').textContent = '单卡';
 }
 const project = params('project') || meta('viewer-project');
 const connection = window.createViewerConnection({
-  project, host, meta, inactive: () => suspended || singleton?.isDormant(),
+  project, host, meta, manual, inactive: () => suspended || singleton?.isDormant(),
   eventQuery: state => singleton?.eventQuery(state),
   stop() { clearTimeout(timer); },
   onEvent: receiveEvent,
@@ -183,7 +184,6 @@ function resolveDeckLink(deckId) {
 }
 
 function deckLink(id, label) {
-  if (manual) return el('span', label);
   const { href, external } = resolveDeckLink(id);
   if (!href) return el('span', label);
   const link = el('a', label, 'deck-link');
@@ -366,7 +366,7 @@ function onResume() {
   void poll();
 }
 const singleton = window.MTGViewerSingleton?.createController({
-  kind: 'card', scope: manual ? 'manual:' + project : project || 'default', onSuspend, onResume, reportPageState: connection.reportPageState,
+  kind: 'card', scope: manual ? 'manual:' + (project || 'default') : (project || 'default'), onSuspend, onResume, reportPageState: connection.reportPageState,
   onCommand(cmd) { if (cmd?.action === 'focus_card' && cmd.card) void selectCard(cmd.card, true); },
   onDormantChange(dormant) {
     const notice = $('singleton-dormant');
@@ -392,11 +392,6 @@ function syncWideLink(cardName = selected) {
   link.hidden = false;
 }
 function wireLink(link, kind, binderId) {
-  if (manual) {
-    link.removeAttribute('href');
-    link.className = '';
-    return;
-  }
   window.MTGViewerSingleton?.wirePeerLink(link, kind, { project, controller: singleton,
     browserUrl: host.browserUrl || meta('viewer-browser-url'), binderId, inPlace: Boolean(host.inPlaceNav) });
 }

@@ -1258,3 +1258,49 @@ test('页面状态接口核验请求、更新忙碌状态并释放对应连接',
   server.close();
   assert.equal(await afterRelease.text(), snapshot);
 });
+
+test('独立面板仅开放指定方法和路径，忽略额外来源并提示核对终端链接', async t => {
+  const token = 'a'.repeat(64), origin = 'https://preview.example';
+  const api = { routes: new Map([
+    ['GET /api/future-read', assert.fail], ['POST /api/decks/future-write', assert.fail],
+    ['POST /api/decks', assert.fail], ['GET /api/binders/apply', assert.fail],
+    ['GET /api/decks', () => ({ decks: [] })], ['POST /api/binders/apply', assert.fail],
+  ]) };
+  const { server, baseUrl } = await startHttp({ projectId: 'abc', token, api, manualPort: 0, allowedOrigins: origin });
+  t.after(() => server.close());
+  const headers = { 'Content-Type': 'application/json', 'X-Viewer-Token': token };
+  for (const [method, path] of [['GET', '/api/future-read'], ['POST', '/api/decks/future-write'],
+    ['POST', '/api/decks'], ['GET', '/api/binders/apply']]) {
+    const res = await fetch(baseUrl + path, { method, headers });
+    assert.equal(res.status, 403);
+    assert.deepEqual(await res.json(), { error: '独立面板不支持此接口' });
+  }
+  const read = await fetch(baseUrl + '/api/decks', { headers: { ...headers, origin } });
+  assert.equal(read.status, 200);
+  assert.equal(read.headers.has('access-control-allow-origin'), false);
+  const write = await fetch(baseUrl + '/api/binders/apply', { method: 'POST', headers: { ...headers, origin }, body: '{}' });
+  assert.equal(write.status, 403);
+  assert.equal((await write.json()).error_code, 'FORBIDDEN_ORIGIN');
+  for (const path of ['/binders', '/api/decks']) {
+    const res = await fetch(baseUrl + path + '?project=other', { headers });
+    assert.equal(res.status, 409);
+    const msg = '此地址现在属于另一项目，请核对终端显示的面板链接';
+    if (path === '/binders') assert.ok((await res.text()).includes('<h1>' + msg + '</h1>'));
+    else assert.deepEqual(await res.json(), { error: msg });
+  }
+});
+
+test('独立只读模式先校验令牌，再拒绝牌册请求，不解析正文或调用写入处理器', async t => {
+  const token = 'b'.repeat(64);
+  let calls = 0;
+  const api = { routes: new Map([['POST /api/binders/apply', () => ++calls]]) };
+  const { server, baseUrl } = await startHttp({ projectId: 'abc', token, api, manualPort: 0, readOnly: true });
+  t.after(() => server.close());
+  for (const [key, code] of [[token, 'READ_ONLY_MODE'], ['wrong', 'VIEWER_TOKEN_INVALID']]) {
+    const res = await fetch(baseUrl + '/api/binders/apply', { method: 'POST', body: 'invalid JSON',
+      headers: { 'Content-Type': 'application/json', 'X-Viewer-Token': key, Origin: baseUrl } });
+    assert.equal(res.status, 403);
+    assert.equal((await res.json()).error_code, code);
+  }
+  assert.equal(calls, 0);
+});
