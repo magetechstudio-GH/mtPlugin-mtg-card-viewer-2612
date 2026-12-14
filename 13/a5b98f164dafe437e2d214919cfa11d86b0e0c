@@ -1,0 +1,62 @@
+plugins/mtg-card-viewer/server/manual_viewer.mjs
+  s_35dac99a4932ab::t_981601f085a68e 7-30,35,42-45,47-48,54-64,66-67,72-79,83
+plugins/mtg-card-viewer/core/vault_client.mjs
+  s_35dac99a4932ab::t_981601f085a68e 42,44,169-170,172-173,225-227,284-285
+plugins/mtg-card-viewer/core/public/decks.js
+  s_35dac99a4932ab::t_ef6ca800d6a9b7 40-45,48,1064
+tests/js/decks_viewer.test.mjs
+  s_35dac99a4932ab::t_24a4b5dec28f78 113,131,1464-1478
+  s_35dac99a4932ab::t_6c5f0c4f2691ac 1479
+plugins/mtg-card-viewer/core/public/binders.html
+  s_35dac99a4932ab::t_ef6ca800d6a9b7 6,29
+tests/js/http_server.test.mjs
+  s_35dac99a4932ab::t_06cbd83521b3de 1261-1306
+plugins/mtg-card-viewer/server/http_server.mjs
+  s_35dac99a4932ab::t_981601f085a68e 9-12,122,125-126,157-159,162-163,167,197
+plugins/mtg-card-viewer/skills/mtg-card-viewer/SKILL.md
+  s_35dac99a4932ab::t_068ca0657a4f67 10-12
+plugins/mtg-card-viewer/core/public/decks.html
+  s_35dac99a4932ab::t_ef6ca800d6a9b7 7
+plugins/mtg-card-viewer/README.md
+  s_35dac99a4932ab::t_068ca0657a4f67 5,7,13-15
+plugins/mtg-card-viewer/core/public/viewer_connection.js
+  s_35dac99a4932ab::t_ef6ca800d6a9b7 5,11-15
+tests/js/mcp_server.test.mjs
+  s_35dac99a4932ab::t_020cccdf7a47ab 6,802-835,837-849,851-858,860-872,883-886,888-902,905,907,909-934,936-960,975-976,1021,1023,1030,1033-1035,1063
+  s_35dac99a4932ab::t_f29fa176d92509 935,972-974,977-1020,1022,1024-1029,1031-1032,1036-1062
+README.md
+  s_35dac99a4932ab::t_068ca0657a4f67 5,11-13
+plugins/mtg-card-viewer/server/viewer_session.mjs
+  s_35dac99a4932ab::t_981601f085a68e 13
+  s_35dac99a4932ab::t_ceb9f50b9f6fcc 9,22
+plugins/mtg-card-viewer/core/public/binders.js
+  s_35dac99a4932ab::t_ef6ca800d6a9b7 14-20,23,746,1068,1100-1101,1218,1252,1334,1355-1359
+tests/js/viewer.test.mjs
+  s_35dac99a4932ab::t_24a4b5dec28f78 83,110,150,1540-1548,1550-1563
+tests/js/binders_viewer.test.mjs
+  s_35dac99a4932ab::t_24a4b5dec28f78 46,67,1159-1191
+plugins/mtg-card-viewer/core/public/app.js
+  s_35dac99a4932ab::t_ef6ca800d6a9b7 14-16,18-20,24,369
+docs/ARCHITECTURE.md
+  s_35dac99a4932ab::t_068ca0657a4f67 18,20,22,24-26,92
+docs/INSTALL.md
+  s_35dac99a4932ab::t_068ca0657a4f67 13,15,24-25,27-35
+plugins/mtg-card-viewer/core/api_handlers.mjs
+  s_35dac99a4932ab::t_4d617ef037dab3 52,59-61,63,395
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "13a5b98f164dafe437e2d214919cfa11d86b0e0c",
+  "prompts": {},
+  "sessions": {
+    "s_35dac99a4932ab": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27384-bac4-74c2-961a-9fde2f28ab87",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}
