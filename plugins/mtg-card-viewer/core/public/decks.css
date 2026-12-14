@@ -99,6 +99,18 @@ ul:empty,p:empty { display:none }
 dialog { background:var(--dv-panel); color:var(--dv-ink); border:1px solid var(--dv-line); border-radius:16px; padding:0; box-shadow:0 16px 70px var(--dv-shadow) }
 dialog::backdrop { background:#071613bb }
 #card-modal { width:min(940px,94vw); max-height:90vh }
+#export-modal { width:min(680px,94vw); max-height:86vh }
+.export-dialog { overflow-wrap:anywhere }
+.export-head h2 { margin-right:auto }
+.export-body { display:grid; grid-template-columns:minmax(0,1fr); gap:12px; padding:16px }
+.export-hint,#export-status { color:var(--dv-muted); font-size:.88rem }
+#export-preview {
+  width:100%; min-height:300px; height:min(50vh,440px); resize:vertical; padding:12px;
+  border:1px solid var(--dv-line); border-radius:10px; background:var(--dv-bg); color:var(--dv-ink);
+  font:.88rem/1.55 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+.export-actions { gap:10px }
+#export-copy { background:var(--dv-tint); border-color:var(--dv-accent); color:var(--dv-accent); font-weight:600 }
 .modal-nav { position:sticky; top:0; z-index:1; padding:10px 16px; background:var(--dv-panel); border-bottom:1px solid var(--dv-line) }
 #refresh { margin-left:auto }
 #status:not(:empty),#deck-status:not(:empty) { padding:10px; color:var(--dv-accent) }
@@ -119,6 +131,8 @@ dialog::backdrop { background:#071613bb }
 #lightbox { max-width:96vw; max-height:96vh; padding:8px }
 #lightbox img { display:block; max-width:90vw; max-height:84vh; object-fit:contain }
 @media(max-width:720px) {
+  .export-body { padding:12px }
+  #export-preview { min-height:180px; height:40vh }
   .summary,#detail { grid-template-columns:1fr }
   .toolbar-inner { gap:5px }.deck-picker { flex:1 1 100% }.deck-picker select { max-width:85% }
   #search { width:9rem; flex:1 }.grid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px }

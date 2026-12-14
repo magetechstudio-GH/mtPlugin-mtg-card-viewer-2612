@@ -60,6 +60,9 @@ const categories = ['主将','生物','鹏洛客','结界','神器','瞬间与�
 const buckets = ['0','1','2','3','4','5','6','7+'];
 const bucket = c => c.cmc >= 7 ? '7+' : String(Math.floor(c.cmc));
 const modal = $('card-modal');
+const exportModal = $('export-modal');
+let exportSnapshot = null, exportModalSeq = 0, exportCopyTimer;
+const pendingBlobUrls = new Map();
 let decks = [], data, visible = [], modeView = 'visual', gcOnly = false, manaFilter = '';
 const selectedStatuses = new Set();
 let deckSeq = 0, listSeq = 0, lastFocusSeq = 0, timer, hiddenPage = false, pendingBinderRefresh = false;
@@ -535,14 +538,172 @@ function enrich(seq, result, attempt = 0) {
     } catch (e) { if (seq === deckSeq) $('deck-status').textContent = e.message; }
   }, delays[attempt]);
 }
+function exportSlotLines({ card, name, totalQty }) {
+  const groups = new Map();
+  let remaining = totalQty;
+  if (card.physical_status !== 'unowned' && card.physical_status !== 'untracked' && Array.isArray(card.printings)) {
+    for (const p of card.printings) {
+      const set = String(p?.set_code || '').trim().toUpperCase();
+      const cn = String(p?.collector_number || '').trim();
+      const qty = Math.floor(Number(p?.qty) || 0);
+      if (!/^[A-Z0-9-]{2,10}$/.test(set) || !/[A-Z]/.test(set) ||
+          cn.length < 1 || cn.length > 32 || !/^[^\s*()[\]/\\|#]+$/.test(cn) || qty <= 0) continue;
+      const key = set + '\0' + cn;
+      const group = groups.get(key) || { set, cn, qty: 0 };
+      const count = Math.min(remaining, qty);
+      group.qty += count;
+      groups.set(key, group);
+      remaining -= count;
+      if (!remaining) break;
+    }
+  }
+  const lines = Array.from(groups.values(), g => g.qty + ' ' + name + ' (' + g.set + ') ' + g.cn);
+  if (remaining > 0) lines.push(remaining + ' ' + name);
+  return lines;
+}
+
+function formatDeckExport(cards) {
+  const main = [], commanders = [];
+  let totalCards = 0;
+  for (const card of Array.isArray(cards) ? cards : []) {
+    const name = String(card?.en_name || '').trim();
+    const totalQty = Math.floor(Number(card?.qty) || 0);
+    if (!name || totalQty <= 0 || (card.role !== 'main' && card.role !== 'commander')) continue;
+    const slots = card.role === 'main' ? main : commanders;
+    slots.push({ card, name, totalQty, key: name.toLowerCase() });
+    totalCards += totalQty;
+  }
+  main.sort((a, b) => a.key < b.key ? -1 : a.key > b.key ? 1 : 0);
+  const text = [main, commanders].map(slots => slots.flatMap(exportSlotLines).join('\n')).filter(Boolean).join('\n\n');
+  return { text, totalCards };
+}
+
+function exportFilename(deck) {
+  const clean = value => {
+    const name = String(value || '').replace(/[\\/:*?"<>|\x00-\x1f]+/g, '_').trim();
+    return /^\.+$/.test(name) ? '' : name;
+  };
+  const file = String(deck?.repo_txt_file || '').split(/[\\/]/).filter(Boolean).at(-1);
+  const name = clean(file) || clean(deck?.deck_id) || 'deck';
+  return /\.txt$/i.test(name) ? name : name + '.txt';
+}
+
+function hasActiveFilters() {
+  return Boolean($('search').value.trim() || $('category').value || $('color').value || manaFilter || gcOnly || selectedStatuses.size);
+}
+function syncExportButton() {
+  $('export-text').disabled = !data?.deck;
+}
+$('export-text').onclick = () => {
+  if (!data?.deck) return;
+  ++exportModalSeq;
+  clearTimeout(exportCopyTimer);
+  $('export-copy').textContent = '一键复制';
+  const { text, totalCards } = formatDeckExport(data.cards);
+  const filename = exportFilename(data.deck);
+  exportSnapshot = { text, filename, totalCards };
+  $('export-meta').textContent = data.deck.title + ' · ' + totalCards + ' 张';
+  $('export-hint').textContent = (hasActiveFilters() ? '始终导出完整套牌（已忽略当前页面筛选）' : '导出当前完整套牌') +
+    '；有版本记录附带 (系列) 编号，主将位于末尾空行后，导入外部平台时按需指定主将。';
+  $('export-preview').value = text;
+  $('export-copy').disabled = $('export-download').disabled = !text;
+  $('export-status').textContent = text ? '' : '当前套牌无可导出牌张';
+  exportModal.showModal();
+};
+
+function selectExportPreview() {
+  const preview = $('export-preview');
+  preview.focus?.();
+  preview.select?.();
+}
+async function copyExport(text, seq) {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {}
+  if (seq !== exportModalSeq || !exportModal.open) return null;
+  selectExportPreview();
+  try { return Boolean(document.execCommand?.('copy')); }
+  catch { return false; }
+}
+$('export-copy').onclick = async () => {
+  const seq = exportModalSeq, text = exportSnapshot?.text || '';
+  if (!text) return;
+  const copied = await copyExport(text, seq);
+  if (seq !== exportModalSeq || !exportModal.open) return;
+  clearTimeout(exportCopyTimer);
+  if (copied) {
+    $('export-copy').textContent = '已复制';
+    $('export-status').textContent = '已复制到剪贴板';
+    exportCopyTimer = setTimeout(() => {
+      if (seq === exportModalSeq && exportModal.open) $('export-copy').textContent = '一键复制';
+    }, 1500);
+  } else {
+    $('export-copy').textContent = '一键复制';
+    selectExportPreview();
+    $('export-status').textContent = '剪贴板不可用，已全选文本请手动复制';
+  }
+};
+
+function releaseExportUrl(url) {
+  clearTimeout(pendingBlobUrls.get(url));
+  pendingBlobUrls.delete(url);
+  URL.revokeObjectURL?.(url);
+}
+function releaseExportUrls() {
+  for (const url of pendingBlobUrls.keys()) releaseExportUrl(url);
+}
+$('export-download').onclick = () => {
+  const { text, filename } = exportSnapshot || {};
+  if (!text) return;
+  const unsupported = '当前环境不支持直接下载，请使用一键复制或大屏打开';
+  if (typeof Blob !== 'function' || typeof URL?.createObjectURL !== 'function') {
+    $('export-status').textContent = unsupported;
+    return;
+  }
+  let url, a;
+  try {
+    const blob = new Blob([text.endsWith('\n') ? text : text + '\n'], { type: 'text/plain;charset=utf-8' });
+    url = URL.createObjectURL(blob);
+    a = el('a');
+    a.href = url;
+    a.download = filename;
+    a.hidden = true;
+    document.body?.append?.(a);
+    a.click();
+    pendingBlobUrls.set(url, setTimeout(() => releaseExportUrl(url), 1000));
+    $('export-status').textContent = '已开始下载 ' + filename + '（如未开始下载，请使用一键复制或大屏打开）';
+  } catch {
+    if (url) releaseExportUrl(url);
+    $('export-status').textContent = unsupported;
+  } finally {
+    a?.remove?.();
+  }
+};
+exportModal.onclose = () => {
+  if (exportModal.open) return;
+  clearTimeout(exportCopyTimer);
+  ++exportModalSeq;
+  $('export-copy').textContent = '一键复制';
+  exportSnapshot = null;
+  flushPendingBinderRefresh();
+};
+exportModal.onclick = e => { if (e.target === exportModal) exportModal.close(); };
+$('export-dismiss').onclick = () => exportModal.close();
+
 async function selectDeck(id) {
   const seq = ++deckSeq;
   pendingBinderRefresh = false;
   clearTimeout(timer);
   if (modal.open) modal.close();
+  if (exportModal.open) exportModal.close();
   const changed = id !== data?.deck.deck_id;
   if (changed) {
-    clearImages(); resetFilters(); data = null; drawCards(); $('overview').hidden = true;
+    releaseExportUrls();
+    clearImages(); resetFilters(); data = null; syncExportButton();
+    drawCards(); $('overview').hidden = true;
   }
   $('deck-select').value = id;
   syncWideLink(id);
@@ -552,7 +713,7 @@ async function selectDeck(id) {
     const result = await api('deck', { id });
     if (seq !== deckSeq) return;
     if (!result.deck) throw Error('项目尚未建册');
-    data = result; failed.clear();
+    data = result; syncExportButton(); failed.clear();
     drawOverview(); drawTactics(changed); drawCards(); enrich(seq, result);
   } catch (e) { if (seq === deckSeq) $('deck-status').textContent = e.message; }
 }
@@ -560,6 +721,7 @@ async function switchToDeck(deckId) {
   const id = String(deckId);
   if (String(data?.deck?.deck_id ?? '') !== id) pendingBinderRefresh = false;
   modal.close();
+  if (exportModal.open) exportModal.close();
   if (String(data?.deck?.deck_id ?? '') === id) return;
   if (decks.some(d => String(d.deck_id) === id)) {
     ++listSeq;
@@ -589,9 +751,12 @@ async function loadDecks(wanted = params('deck'), { strict = false } = {}) {
       $('deck-status').textContent = '未找到套牌 ' + wanted;
       return;
     }
-    const id = wanted || decks[0]?.deck_id;
+    const id = decks.length && (wanted || decks[0]?.deck_id);
     if (id) return selectDeck(id);
-    ++deckSeq; clearTimeout(timer); clearImages(); data = null; drawCards(); $('overview').hidden = true;
+    ++deckSeq; clearTimeout(timer); clearImages(); data = null; syncExportButton();
+    if (exportModal.open) exportModal.close();
+    releaseExportUrls();
+    drawCards(); $('overview').hidden = true;
     $('deck-status').textContent = result.vault_initialized ? '项目中暂无套牌。' : '项目尚未建册。';
   } catch (e) { if (seq === listSeq) $('deck-status').textContent = e.message; }
 }
@@ -724,17 +889,22 @@ async function openCard(name, refresh = false, slot) {
     }
   }
 }
+function flushPendingBinderRefresh() {
+  if (modal.open || exportModal.open) return false;
+  if (pendingBinderRefresh && data?.deck?.deck_id && !hiddenPage && !singleton?.isDormant() && !connection.offline && !connection.conflict) {
+    pendingBinderRefresh = false;
+    void selectDeck(data.deck.deck_id);
+    return true;
+  }
+  pendingBinderRefresh = false;
+  return false;
+}
 modal.onclose = () => {
   if (modal.open) return;
   clearRefreshes();
   syncSingleLink('');
   ++modalSeq; detail.suspend();
-  if (pendingBinderRefresh && data?.deck?.deck_id && !hiddenPage && !singleton?.isDormant() && !connection.offline && !connection.conflict) {
-    pendingBinderRefresh = false;
-    void selectDeck(data.deck.deck_id);
-    return;
-  }
-  pendingBinderRefresh = false;
+  if (flushPendingBinderRefresh()) return;
   pumpImages();
 };
 modal.onclick = e => { if (e.target === modal) modal.close(); };
@@ -805,7 +975,7 @@ for (const b of document.querySelectorAll('[data-status]')) b.onclick = () => {
 $('clear').onclick = () => { resetFilters(); drawCurve(); drawCards(); };
 document.addEventListener('keydown', e => {
   if (singleton?.isDormant()) return;
-  if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || $('lightbox').open ||
+  if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || $('lightbox').open || exportModal.open ||
       e.target.closest('input,select,textarea')) return;
   if (modal.open) {
     const key = { ArrowLeft:'previous', ArrowRight:'next', f:'flip', F:'flip' }[e.key];
@@ -815,7 +985,7 @@ document.addEventListener('keydown', e => {
 function refreshSelectedDeck() {
   const deckId = data?.deck?.deck_id;
   if (!deckId || document.hidden || hiddenPage || singleton?.isDormant() || connection.offline || connection.conflict) return;
-  if (modal.open) pendingBinderRefresh = true;
+  if (modal.open || exportModal.open) pendingBinderRefresh = true;
   else void selectDeck(deckId);
 }
 function receiveEvent(event, payload) {
@@ -877,6 +1047,11 @@ function onSuspend() {
   clearTimeout(timer); connection.stopStream(); clearImages();
   if (modal.open) modal.close();
   if ($('lightbox').open) $('lightbox').close();
+  if (exportModal.open) exportModal.close();
+  clearTimeout(exportCopyTimer);
+  ++exportModalSeq;
+  releaseExportUrls();
+  $('export-text').disabled = true;
   detail.clearArt();
 }
 const singleton = window.MTGViewerSingleton?.createController({
@@ -907,4 +1082,5 @@ document.addEventListener('visibilitychange', () => {
   connection.updateStreamVisibility();
   refreshSelectedDeck();
 });
+syncExportButton();
 start();

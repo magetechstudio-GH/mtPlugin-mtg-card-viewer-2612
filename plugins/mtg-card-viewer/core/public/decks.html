@@ -27,6 +27,7 @@
   <div class="segments" aria-label="视图"><button id="visual">卡图</button><button id="text">文本</button></div>
   <select id="group" aria-label="分组方式"><option value="category">按类别</option><option value="mana">按法术力值</option><option value="state">按实体状态</option><option value="flat">平铺</option></select>
   <input id="search" type="search" placeholder="查找牌名、系列、编号、语言或工艺（/）" aria-label="套牌内搜索">
+  <button id="export-text" type="button" disabled>导出牌表</button>
   <button id="reload">刷新</button><button id="theme">主题</button>
   <a id="open-wide" class="wide-link" target="_blank" rel="noopener noreferrer" hidden>大屏打开 ↗</a>
   <button id="copy-wide" type="button" hidden>复制大屏链接</button>
@@ -90,4 +91,22 @@
   </article>
 </dialog>
 <dialog id="lightbox" aria-label="卡图大图"><button id="close">关闭</button><img id="large" class="card-art" alt="放大卡图"></dialog>
+<dialog id="export-modal" aria-labelledby="export-heading">
+  <section class="export-dialog">
+    <header class="modal-nav export-head">
+      <h2 id="export-heading">导出文本牌表</h2>
+      <span id="export-meta" class="badge"></span>
+      <button id="export-dismiss" type="button" aria-label="关闭导出预览">关闭 ×</button>
+    </header>
+    <div class="export-body">
+      <p id="export-hint" class="export-hint"></p>
+      <textarea id="export-preview" readonly spellcheck="false" aria-label="文本牌表预览"></textarea>
+      <div class="bar export-actions">
+        <button id="export-copy" type="button">一键复制</button>
+        <button id="export-download" type="button">下载 .txt</button>
+        <small id="export-status" role="status" aria-live="polite"></small>
+      </div>
+    </div>
+  </section>
+</dialog>
 </body></html>
