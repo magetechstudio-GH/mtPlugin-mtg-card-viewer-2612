@@ -5,6 +5,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.1] - 2026-12-14
+
+- Add a one-click text decklist export preview dialog (`导出牌表`) to the `/decks` toolbar (#55). Opens a snapshot of the full deck regardless of active page filters, formats cards with recorded printing allocations as `qty Card Name (SET) collector_number` (merging identical printings, capping over-allocations, and falling back to plain names for unallocated or unowned/untracked slots) with commanders after a blank line, and provides one-click copy (with in-modal selection fallback) and `.txt` file download.
+
 ## [1.7.0] - 2026-12-14
 
 - Add an optional foreground viewer for issue #52. Run `node plugins/mtg-card-viewer/server/manual_viewer.mjs --repo-dir "<absolute project path>"` from the marketplace root. The read-only card page stays available when WorkBuddy or its MCP process exits. Bookmark the printed URL and use Ctrl+C to stop.
