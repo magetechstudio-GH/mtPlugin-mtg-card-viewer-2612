@@ -80,7 +80,7 @@ async function viewer(card, vault = {}, {
   mentions = [], mentionsResponse, getMentions = searchParams => ({
     cards: mentions, conversationId: searchParams.get('conversationId') || '', etag: 'v1',
   }),
-  host, singleton, manual = false, browserUrl = '', health = assert.fail, events = () => ({ ok: false, status: 503 }), timers = {}, search = '', conversationId = '', skipSelect = false, extract = assert.fail, responseStatus = 200,
+  host, singleton, viewerMode = 'mcp', browserUrl = '', health = assert.fail, events = () => ({ ok: false, status: 503 }), timers = {}, search = '', conversationId = '', skipSelect = false, extract = assert.fail, responseStatus = 200,
 } = {}) {
   const scrolls = [], copied = [];
   function element(tag) {
@@ -107,7 +107,7 @@ async function viewer(card, vault = {}, {
   const listeners = new Map();
   const context = {
     document: { getElementById: byId, createElement: element, createTextNode: textNode, documentElement: element('html'),
-      querySelector: key => key.startsWith('meta') ? { content: key.includes('viewer-mode') ? (manual ? 'manual' : 'mcp') : key.includes('viewer-browser-url') ? browserUrl :
+      querySelector: key => key.startsWith('meta') ? { content: key.includes('viewer-mode') ? viewerMode : key.includes('viewer-browser-url') ? browserUrl :
         host ? '' : (key.includes('viewer-token') ? 'test-token' : 'project-a') } : byId(key),
       querySelectorAll: () => modes, addEventListener(type, fn) { listeners.set(type, fn); } },
     navigator: { clipboard: { writeText: text => copied.push(text) } },
@@ -147,7 +147,7 @@ async function viewer(card, vault = {}, {
     assert.equal(byId('status').textContent, '');
   }
   return {
-    copied, extract: context.window.MTGManaSymbols.extractText, byId, requests, modes, scrolls, setSession(id) { conversationId = id; },
+    title: context.document.title, copied, extract: context.window.MTGManaSymbols.extractText, byId, requests, modes, scrolls, setSession(id) { conversationId = id; },
     select: context.selectCard, poll: context.poll, choose: context.choose,
     dispatch(type, event = {}) { return listeners.get(type)(event); },
     setHidden(hidden) { context.document.hidden = hidden; listeners.get('visibilitychange')(); },
@@ -1537,11 +1537,30 @@ test('断连横幅说明如何唤醒服务及在端口变化后打开面板', ()
     '本地查牌服务已断开，正在尝试自动重连。刷新浏览器无法唤醒已退出的服务，请在对话中调用一次查牌或牌册状态工具。原端口恢复后本页将自动重连；若端口已更换，请使用工具返回的新面板链接。');
 });
 
-test('独立查牌只展示单卡，跳过对话同步，并说明原命令重启', async () => {
-  const ui = await viewer(balaGed, {}, { manual: true });
+for (const viewerMode of ['manual', 'manual-readonly']) test('独立单卡页保留导航和资产跳转，跳过对话同步 · ' + viewerMode, async () => {
+  let scope;
+  const singleton = options => {
+    scope = options.scope;
+    return { isTopLevel: () => true, isDormant: () => false, windowTarget: kind => 'test:' + kind };
+  };
+  const vault = { found: true, own_deck_cards: [{ deck_id: '01', qty: 1, physical_status: 'genuine' }],
+    friend_deck_cards: [], binder_items: [], idle_proxies: [], in_transit_items: [], precon_maybe_items: [] };
+  const ui = await viewer(balaGed, vault, { viewerMode, singleton });
   assert.equal(ui.subtitle(), 'Bala Ged Recovery');
-  for (const id of ['nav-binders', 'nav-decks', 'conversation', 'paste']) assert.equal(ui.byId(id).hidden, true);
-  assert.match(ui.byId('server-offline').textContent, /原命令/);
+  assert.equal(scope, 'manual:project-a');
+  assert.equal(ui.byId('card-tab').textContent, '单卡');
+  assert.equal(ui.title, viewerMode === 'manual' ? '单卡 · 独立面板' : '单卡 · 独立面板 · 只读');
+  for (const kind of ['binders', 'decks']) {
+    const link = ui.byId('nav-' + kind);
+    assert.ok(!link.hidden);
+    assert.equal(link.href, '/' + kind + '?project=project-a');
+    assert.equal(link.target, 'test:' + kind);
+  }
+  const deck = ui.byId('assets').children[0].children[1].children.find(n => n.tag === 'a');
+  assert.equal(deck.href, '/decks?deck=01&project=project-a');
+  for (const id of ['conversation', 'paste']) assert.equal(ui.byId(id).hidden, true);
+  assert.equal(ui.byId('server-offline').textContent, '独立面板服务已断开。请在终端用原命令重新启动，本页会自动重连。');
+  assert.equal(ui.byId('conflict').textContent, '此地址现在属于另一项目，请核对终端显示的面板链接。');
   await ui.poll();
   assert.ok(ui.requests.some(r => r.pathname === '/api/card'));
   assert.ok(!ui.requests.some(r => r.pathname === '/api/conversation-cards'));

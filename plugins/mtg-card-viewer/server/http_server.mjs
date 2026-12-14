@@ -6,9 +6,10 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { binderBodyLimit, tokenMatches } from '../core/binder_payload.mjs';
 
 const pages = new Map([['/', '/index.html'], ['/decks', '/decks.html'], ['/binders', '/binders.html']]);
-// The manual service exposes card reads and its own tab registration only.
-const manualReads = new Set(['/', '/favicon.ico', '/api/health', '/api/events', '/api/search', '/api/card',
-  '/api/stock', '/api/rulings', '/api/image', '/api/symbol']);
+const manualGetRoutes = new Set(['/', '/decks', '/binders', '/favicon.ico', '/api/health', '/api/events',
+  '/api/vault/status', '/api/search', '/api/card', '/api/card/printings', '/api/stock', '/api/rulings',
+  '/api/image', '/api/symbol', '/api/decks', '/api/deck', '/api/binders', '/api/binder']);
+const manualPostRoutes = new Set(['/api/viewer-page', '/api/binders/apply']);
 const csp = "default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'none'";
 const assets = new Map([['/styles.css', 'text/css'], ['/app.js', 'application/javascript'],
   ['/mana_symbols.js', 'application/javascript'], ['/card_detail.js', 'application/javascript'],
@@ -118,9 +119,11 @@ class ViewerServer extends Server {
 }
 
 export async function startHttp({ projectId, api, token = randomBytes(32).toString('hex'),
-  manualPort, allowedOrigins = process.env.WORKBUDDY_ALLOWED_ORIGINS || '', onError,
+  manualPort, readOnly = false, allowedOrigins = process.env.WORKBUDDY_ALLOWED_ORIGINS || '', onError,
   portRetryDelaysMs = [50, 100, 200, 350], closeGraceMs = 150, signal, onDrainWrites }) {
   const manual = manualPort !== undefined;
+  const conflictMsg = manual ? '此地址现在属于另一项目，请核对终端显示的面板链接' : conflict;
+  const viewerMode = manual ? (readOnly ? 'manual-readonly' : 'manual') : 'mcp';
   const origins = new Set((manual ? '' : allowedOrigins).split(',').map(s => s.trim()).filter(s => s && s !== 'null' && s !== '*'));
   let boundPort = 0;
   const active = new Map();
@@ -151,17 +154,17 @@ export async function startHttp({ projectId, api, token = randomBytes(32).toStri
     }
     const url = new URL(req.url, 'http://127.0.0.1');
     const path = url.pathname;
-    if (manual && !(req.method === 'GET' && (manualReads.has(path) || assets.has(path))) &&
-        !(req.method === 'POST' && path === '/api/viewer-page')) {
-      return json(403, { error: '独立面板仅支持只读查牌' });
+    if (manual && !(req.method === 'GET' && (manualGetRoutes.has(path) || assets.has(path))) &&
+        !(req.method === 'POST' && manualPostRoutes.has(path))) {
+      return json(403, { error: '独立面板不支持此接口' });
     }
     if (url.searchParams.getAll('project').some(id => id !== projectId)) {
-      if (pages.has(path)) return send(409, 'text/html; charset=utf-8', '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><h1>' + conflict + '</h1></html>');
-      return json(409, { error: conflict });
+      if (pages.has(path)) return send(409, 'text/html; charset=utf-8', '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><h1>' + conflictMsg + '</h1></html>');
+      return json(409, { error: conflictMsg });
     }
     if (req.method === 'GET' && pages.has(path)) {
       let html = readFileSync(asset(pages.get(path)), 'utf8')
-        .replace('name="viewer-mode" content=""', 'name="viewer-mode" content="' + (manual ? 'manual' : 'mcp') + '"')
+        .replace('name="viewer-mode" content=""', 'name="viewer-mode" content="' + viewerMode + '"')
         .replace('name="viewer-token" content=""', 'name="viewer-token" content="' + token + '"')
         .replace('name="viewer-project" content=""', 'name="viewer-project" content="' + projectId + '"');
       for (const name of assets.keys()) {
@@ -191,6 +194,7 @@ export async function startHttp({ projectId, api, token = randomBytes(32).toStri
     if (binderWrite || viewerWrite) {
       const invalid = verifyWriteRequest(req, port);
       if (invalid) return json(invalid.status, { error: binderWrite ? invalid.error : retryPage, error_code: invalid.error_code });
+      if (binderWrite && readOnly) return json(403, { error: '独立面板当前为只读模式，已禁止牌册写入', error_code: 'READ_ONLY_MODE' });
       if (binderWrite && server.closing) return rejectWrite();
     } else if (!(allowed || req.headers['x-viewer-token'] === token || ['none', 'same-origin'].includes(req.headers['sec-fetch-site']))) {
       return json(403, { error: '请从本项目查牌面板访问' });

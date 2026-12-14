@@ -110,7 +110,7 @@ function element(tag) {
 }
 
 const reply = data => ({ok:true,json:async()=>structuredClone(data)});
-async function startPanel(detail, { imageResponse, urlClass = URL, deckList = () => [deck], deckDetail = () => detail, host, singleton, events, health = assert.fail, search = '?deck=01&project=p', metaValue = 'p' } = {}) {
+async function startPanel(detail, { imageResponse, urlClass = URL, deckList = () => [deck], deckDetail = () => detail, host, singleton, events, health = assert.fail, search = '?deck=01&project=p', metaValue = 'p', viewerMode = 'mcp' } = {}) {
   const nodes = new Map(), observed = new Set(), timers = [], calls = [], signals = [], pending = [];
   const listeners = new Map();
   const get = id => {
@@ -128,7 +128,7 @@ async function startPanel(detail, { imageResponse, urlClass = URL, deckList = ()
     location:{search,href:'http://localhost/decks?deck=01&project=p',origin:'http://localhost'},
     document:{getElementById:get,documentElement:element('html'),createTextNode:textNode,createElement:element,
       addEventListener(type, fn) { listeners.set(type, fn); },
-      querySelector:q=>q.startsWith('meta')?{content:metaValue}:get(q),querySelectorAll:q=>({'[data-mode]':modes,'[data-filter]':filters,'[data-status]':statusFilters}[q] || [])},
+      querySelector:q=>q.startsWith('meta')?{content:q.includes('viewer-mode') ? viewerMode : metaValue}:get(q),querySelectorAll:q=>({'[data-mode]':modes,'[data-filter]':filters,'[data-status]':statusFilters}[q] || [])},
     IntersectionObserver:class {
       constructor(cb,opts) { seen=cb; assert.equal(opts.rootMargin,'250px'); }
       observe(n) { observed.add(n); } disconnect() { observed.clear(); }
@@ -1460,4 +1460,20 @@ test('嵌入帧内未开 inPlaceNav 时弹窗单卡链接走 _self，帧内无�
 test('断连横幅说明如何唤醒服务及在端口变化后打开面板', () => {
   assert.equal(html.match(/<section id="server-offline"[^>]*>([^<]+)<\/section>/)?.[1],
     '本地查牌服务已断开，正在尝试自动重连。刷新浏览器无法唤醒已退出的服务，请在对话中调用一次查牌或牌册状态工具。原端口恢复后本页将自动重连；若端口已更换，请使用工具返回的新面板链接。');
+});
+
+for (const viewerMode of ['manual', 'manual-readonly']) test('独立套牌页可浏览和导出 · ' + viewerMode, async () => {
+  let scope;
+  const singleton = options => {
+    scope = options.scope;
+    return { isTopLevel: () => false, isDormant: () => false };
+  };
+  const { context, get } = await startPanel(exportDetail(), { viewerMode, singleton });
+  assert.equal(scope, 'manual:p');
+  assert.equal(context.document.title, viewerMode === 'manual' ? '套牌卡表 · 独立面板' : '套牌卡表 · 独立面板 · 只读');
+  assert.match(get('server-offline').textContent, /独立面板.*终端用原命令/);
+  assert.match(get('conflict').textContent, /终端显示的面板链接/);
+  assert.equal(get('export-text').disabled, false);
+  get('export-text').onclick();
+  assert.match(get('export-preview').value, /Island/);
 });

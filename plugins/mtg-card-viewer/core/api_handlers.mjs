@@ -49,16 +49,18 @@ const ERROR_STATUS = new Map(Object.entries({
   VAULT_LOCKED: 423, VAULT_WRITE_TIMEOUT: 504,
 }));
 
-export function createApi({ store, vault, scryfall, session, translator, projectId, tacticsDir, ensureReady, writeToken = '' }) {
+export function createApi({ store, vault, scryfall, session, translator, projectId, tacticsDir, ensureReady, allowCatalogFallback = false, writeToken = '' }) {
   const routes = new Map();
   const get = (path, handler) => routes.set('GET ' + path, handler);
   const fail = (status, error) => Response.json({ error }, { status });
   let matcher, dictionaryKey;
   function dictionary() {
     store?.scanCards?.();
-    const key = [vault.version, scryfall?.catalog?.savedAt, store?.version].join('/');
+    // 牌册读取失败时，独立面板仍可搜卡，但不能沿用旧快照的持有提示。
+    const catalogOnly = allowCatalogFallback && !vault.ok && vault.error;
+    const key = [catalogOnly ? 'catalog' : vault.version, scryfall?.catalog?.savedAt, store?.version].join('/');
     if (dictionaryKey !== key) {
-      matcher = new CardMatcher(vault.dictionary, scryfall?.catalog?.names, store?.aliases, store?.metaByName);
+      matcher = new CardMatcher(catalogOnly ? [] : vault.dictionary, scryfall?.catalog?.names, store?.aliases, store?.metaByName);
       dictionaryKey = key;
     }
     return matcher;
@@ -390,6 +392,7 @@ export function createApi({ store, vault, scryfall, session, translator, project
   if (ensureReady) {
     const needsDictionary = new Set(['GET /api/search', 'GET /api/conversation-cards',
       'POST /api/mentions/extract', 'POST /api/binders/apply', 'GET /api/card/printings']);
+    if (allowCatalogFallback) needsDictionary.delete('GET /api/search');
     for (const [key, handler] of routes) {
       if (key === 'GET /api/health' || key === 'GET /api/symbol') continue;
       routes.set(key, async (input, context, readiness) => {

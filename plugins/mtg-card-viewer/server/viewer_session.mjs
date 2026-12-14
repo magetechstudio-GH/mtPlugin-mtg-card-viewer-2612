@@ -6,11 +6,11 @@ import { ScryfallClient } from '../core/scryfall_client.mjs';
 import { createApi } from '../core/api_handlers.mjs';
 import { SessionMentions } from './session_mentions.mjs';
 
-export function createViewerSession(repoDir, { sessionId, translationEnv } = {}) {
+export function createViewerSession(repoDir, { sessionId, translationEnv, binderAgent, binderReason, allowCatalogFallback } = {}) {
   const projectId = createHash('sha256').update(repoDir).digest('hex').slice(0,12);
   const store = new CacheStore();
   store.scanCards();
-  const vault = new VaultClient(repoDir);
+  const vault = new VaultClient(repoDir, { binderAgent, binderReason });
   const mentions = new SessionMentions(cacheDirectory(), projectId, sessionId);
   const scryfall = new ScryfallClient(store);
   const token = randomBytes(32).toString('hex');
@@ -19,7 +19,7 @@ export function createViewerSession(repoDir, { sessionId, translationEnv } = {})
       return vault.checkInitialized() ? vault.refresh() : false;
     },
   };
-  session.api = createApi({ writeToken: token, store, vault, scryfall, session: mentions,
+  session.api = createApi({ writeToken: token, allowCatalogFallback, store, vault, scryfall, session: mentions,
     translator: new Translator(store, { env: translationEnv }), projectId, ensureReady: session.ensureRefreshed });
   return session;
 }
