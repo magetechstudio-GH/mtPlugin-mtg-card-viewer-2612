@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.3] - 2026-12-14
+
+- Fix unresponsive cross-page navigation links (top-bar tabs, asset deck/binder links, and card modal links) in popup-blocking top-level WebViews such as the WorkBuddy preview pane while keeping three-tab coexistence in desktop browsers (#60, #54).
+- Consolidate peer-link navigation into `viewer_singleton.js` (`wirePeerTarget` / `wireCardLink`) with explicit failure classification (`blocked` vs `cross_origin`), preventing native named-target navigation from overwriting cross-origin windows, opening a clean same-origin `_blank` fallback on cross-origin conflicts, guarding unsaved `/binders` drafts from automatic same-window replacement with an in-page notice, and keeping a native link fallback when `viewer_singleton.js` is absent.
+
 ## [1.7.2] - 2026-12-14
 
 - Upgrade the optional foreground standalone server (`server/manual_viewer.mjs`) from a read-only card lookup view to the full three-page panel (`/`, `/decks`, and `/binders` with full binder draft/preview/write support), sharing the same codebase and write safeguards with the WorkBuddy conversation viewer (#57, #54, #52).
