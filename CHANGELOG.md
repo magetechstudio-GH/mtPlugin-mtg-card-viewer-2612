@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.2] - 2026-12-14
+
+- Upgrade the optional foreground standalone server (`server/manual_viewer.mjs`) from a read-only card lookup view to the full three-page panel (`/`, `/decks`, and `/binders` with full binder draft/preview/write support), sharing the same codebase and write safeguards with the WorkBuddy conversation viewer (#57, #54, #52).
+- Enforce an explicit method+path allowlist on the standalone server (blocking conversation-mention routes and keeping CORS disabled), add `--read-only` (rejecting binder writes including dry-run with `403 READ_ONLY_MODE` and disabling write/preview controls in the UI) and `--allow-translate` (disabled by default), isolate POSIX Python write subprocesses in their own process group so terminal `Ctrl+C` drains active writes cleanly before exiting (`130`/`143`), record standalone edits under `manual-binders-ui`, and allow standalone card search to fall back to the catalog and cache when the local vault cannot be read.
+
 ## [1.7.1] - 2026-12-14
 
 - Add a one-click text decklist export preview dialog (`导出牌表`) to the `/decks` toolbar (#55). Opens a snapshot of the full deck regardless of active page filters, formats cards with recorded printing allocations as `qty Card Name (SET) collector_number` (merging identical printings, capping over-allocations, and falling back to plain names for unallocated or unowned/untracked slots) with commanders after a blank line, and provides one-click copy (with in-modal selection fallback) and `.txt` file download.
