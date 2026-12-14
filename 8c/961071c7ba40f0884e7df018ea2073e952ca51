@@ -1,0 +1,33 @@
+.codebuddy-plugin/marketplace.json
+  s_cf72b6f7d91ddd::t_3ad838b7ed65f3 3,14
+CHANGELOG.md
+  s_cf72b6f7d91ddd::t_34f5d831eb59b2 8-12
+package.json
+  s_cf72b6f7d91ddd::t_67ed97b4b9fe86 3
+plugins/mtg-card-viewer/.codebuddy-plugin/plugin.json
+  s_cf72b6f7d91ddd::t_5969282d33ccfc 4
+plugins/mtg-card-viewer/core/version.mjs
+  s_cf72b6f7d91ddd::t_a928f0bac43b8c 8
+plugins/mtg-card-viewer/engine/card_vault/config.py
+  s_cf72b6f7d91ddd::t_a8a3a9d169d078 10
+plugins/mtg-card-viewer/package.json
+  s_cf72b6f7d91ddd::t_2aa53913b0ffc9 3
+tests/js/build_package.test.mjs
+  s_cf72b6f7d91ddd::t_43404b539f45ec 34,45
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "8c961071c7ba40f0884e7df018ea2073e952ca51",
+  "prompts": {},
+  "sessions": {
+    "s_cf72b6f7d91ddd": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26f27-d2af-7fa2-8c9b-73d30f079602",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}
