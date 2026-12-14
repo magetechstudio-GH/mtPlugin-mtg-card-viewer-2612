@@ -43,6 +43,7 @@ async function main() {
     allowCatalogFallback: true,
     translationEnv: values['allow-translate'] ? undefined : { MTG_TRANSLATE_DISABLED: '1' },
     binderAgent: 'manual-binders-ui', binderReason: '独立面板保存修改',
+    deckAgent: 'manual-decks-ui', deckReason: '独立面板修改套牌',
   });
   const { projectId, api, token } = session;
   vault = session.vault;

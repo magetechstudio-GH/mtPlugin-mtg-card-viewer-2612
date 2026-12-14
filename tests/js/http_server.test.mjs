@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { startHttp, preferredPort } from '../../plugins/mtg-card-viewer/server/http_server.mjs';
 import { SessionMentions } from '../../plugins/mtg-card-viewer/server/session_mentions.mjs';
 import { createApi } from '../../plugins/mtg-card-viewer/core/api_handlers.mjs';
+import { VaultClient } from '../../plugins/mtg-card-viewer/core/vault_client.mjs';
 import { CardMatcher } from '../../plugins/mtg-card-viewer/core/card_matcher.mjs';
 import { CacheStore } from '../../plugins/mtg-card-viewer/core/cache_store.mjs';
 
@@ -622,6 +623,148 @@ test('牌册页面、严格写鉴权、流式限制与仅含版本号的更新�
   } finally { await reader.cancel(); }
 });
 
+const slotEdit = { op: 'update_slot', deck_id: '01', expected_revision: 'a'.repeat(64), en_name: 'Sol Ring', role: 'commander' };
+const slotPrint = { set_code: 'cmm', collector_number: '0287', lang: 'en', finish: 'foil' };
+
+test('套牌预演补全印次，冻结提交仍校验白名单，不再查询印次', async () => {
+  const token = 'test', calls = [], lookups = [];
+  const metadata = { set_name: 'Commander Masters', rarity: 'uncommon', released_at: '2023-08-04', scryfall_id: 'test-id' };
+  const api = createApi({ writeToken: token, vault: { dictionary: [],
+    applyDeckChanges(payload, options) { calls.push({ payload, options }); return {}; } },
+    store: { readCard: () => ({ card: { en_name: 'Sol Ring' } }) },
+    scryfall: { async getCardPrintings(name) {
+      lookups.push(name);
+      return { printings: [{ set_code: 'cmm', collector_number: '287', ...metadata }] };
+    } } });
+  const apply = api.routes.get('POST /api/decks/apply');
+  const body = { ...slotEdit, dry_run: true, expected_revision: 'A'.repeat(64), ignored: true,
+    printing: { ...slotPrint, set_code: 'CMM', qty: 1, ignored: true } };
+  assert.equal((await apply({ ...body, _viewer_token: token })).status, 403);
+  for (const bad of [{ op: 'swap' }, { deck_id: '-invalid' }, { expected_revision: 'x'.repeat(64) },
+    { dry_run: 1 }, { skip_enrich: 'true' }, { role: 'side' }, { en_name: '' }, { en_name: 'a'.repeat(201) },
+    { status: 'new' }, { source: 'other' }, { out_dest: 'new' }, { slot_note: 'a\nb' }, { transit_note: 1 },
+    { reason: 1 }, { reason: '牌'.repeat(201) }, { op: 'transit_arrive' }, { op: 'transit_arrive', order_id: 0 },
+    { op: 'transit_arrive', order_id: true }, { printing: [] }, { printing: { set_code: 'cmm' } },
+    ...[{ set_code: '/' }, { collector_number: 'a/b' }, { lang: 1 }, { finish: 'unknown' }, { qty: true },
+      { qty: 0 }, { rarity: [] }].map(fields => ({ printing: { ...slotPrint, ...fields } }))]) {
+    const response = await apply({ ...body, skip_enrich: true, ...bad }, { token });
+    assert.equal(response.status, 400, JSON.stringify(bad));
+  }
+  assert.equal(calls.length, 0);
+  await apply(body, { token });
+  const payload = { ...slotEdit, printing: { ...slotPrint, qty: 1, ...metadata } };
+  assert.deepEqual(calls[0], { payload, options: { dryRun: true } });
+  await apply({ ...payload, skip_enrich: true, printing: { ...payload.printing, ignored: true } }, { token });
+  assert.deepEqual(calls[1], { payload, options: { dryRun: false } });
+  await apply({ ...body, op: 'transit_arrive', order_id: 2, source: 'binder' }, { token });
+  assert.deepEqual(calls[2].payload, { ...slotEdit, op: 'transit_arrive', order_id: 2 });
+  assert.deepEqual(lookups, ['Sol Ring']);
+});
+
+for (const manual of [false, true]) test((manual ? '独立面板' : 'MCP') + '套牌写鉴权、限流与双事件广播',
+  { timeout: 10000 }, async t => {
+  const token = 'test', projectId = 'fc23', origin = 'https://preview.example';
+  const cache = mkdtempSync(join(tmpdir(), 'deck-events-'));
+  t.after(() => rmSync(cache, { recursive: true, force: true }));
+  const saved = { deck_id: '01', deck_edit_revision: 'b'.repeat(64), binder_state_revision: 'c'.repeat(64), summary: {} };
+  let writes = 0;
+  const api = createApi({ writeToken: token, session: new SessionMentions(cache, projectId),
+    vault: { applyDeckChanges(payload, { dryRun }) {
+      writes++;
+      if (payload.slot_note === '过期') throw Object.assign(Error('过期'), { code: 'VAULT_CONFLICT' });
+      return dryRun ? { dry_run: true } : saved;
+    } } });
+  const { server, baseUrl } = await startHttp({ projectId, api, token, allowedOrigins: origin, manualPort: manual ? 0 : undefined });
+  t.after(() => server.close());
+  const url = baseUrl + '/api/decks/apply', headers = { 'Content-Type': 'application/json', 'X-Viewer-Token': token };
+  const post = (extra, fields = {}, suffix = '') => fetch(url + suffix, { method: 'POST', headers: { ...headers, ...extra },
+    body: JSON.stringify({ ...slotEdit, slot_note: '保存', ...fields }) });
+  const hostStatus = await new Promise((resolve, reject) => {
+    request(url, { method: 'POST', headers: { ...headers, Host: 'other.example' } }, res => {
+      res.resume(); resolve(res.statusCode);
+    }).on('error', reject).end('{}');
+  });
+  assert.equal(hostStatus, 403);
+  for (const [extra, status, code] of [
+    [{ 'X-Viewer-Token': 'bad' }, 403, 'VIEWER_TOKEN_INVALID'], [{ 'Content-Type': 'text/plain' }, 415, 'UNSUPPORTED_MEDIA_TYPE'],
+    [{ Origin: 'null' }, 403, 'FORBIDDEN_ORIGIN'], [{ 'Sec-Fetch-Site': 'same-site' }, 403, 'FORBIDDEN_ORIGIN'],
+    [{ 'Sec-Fetch-Site': 'cross-site', Origin: baseUrl }, 403, 'FORBIDDEN_ORIGIN'],
+  ]) {
+    const res = await post(extra);
+    assert.equal(res.status, status);
+    assert.equal((await res.json()).error_code, code);
+  }
+  assert.equal((await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status, 403);
+  assert.equal((await post({}, {}, '?project=other')).status, 409);
+  assert.equal((await post({}, { ignored: 'a'.repeat(256 * 1024) })).status, 413);
+  assert.equal(writes, 0);
+  const events = await fetch(baseUrl + '/api/events', { headers });
+  const reader = events.body.pipeThrough(new TextDecoderStream()).getReader();
+  try {
+    assert.equal((await post({ Origin: origin }, { dry_run: true })).status, manual ? 403 : 200);
+    assert.equal((await post({}, { dry_run: true })).status, 200);
+    assert.equal((await post({}, { slot_note: '过期' })).status, 409);
+    assert.equal((await post({ Origin: baseUrl, 'Sec-Fetch-Site': 'same-origin' })).status, 200);
+    let frames = '';
+    while (frames.split('\n\n').length < 4) frames += (await reader.read()).value;
+    assert.equal(frames, eventFrame('snapshot', emptySnapshot)
+      + eventFrame('deck_updated', { deck_id: '01', revision: saved.deck_edit_revision })
+      + eventFrame('binder_updated', { revision: saved.binder_state_revision }));
+  } finally { await reader.cancel(); }
+});
+
+test('真实套牌引擎透传印次库存、在途订单、移除原因和投影漂移', { timeout: 15000 }, async t => {
+  const repo = mkdtempSync(join(tmpdir(), 'deck-http-'));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const vault = new VaultClient(repo), token = 'test';
+  const audit = ['--agent', 'test', '--reason', '套牌测试'];
+  await vault.command(['init', ...audit]);
+  const list = join(repo, 'input.txt');
+  writeFileSync(list, '99 Forest\n1 Sol Ring\n');
+  await vault.command(['deck', 'import', '01', list, '--owner', '--default-source', 'unowned', ...audit]);
+  const api = createApi({ vault, writeToken: token, ensureReady: () => vault.refresh(), scryfall: { fresh: () => true } });
+  const { server, baseUrl } = await startHttp({ projectId: 'df55', token, api });
+  t.after(() => server.close());
+  const headers = { 'Content-Type': 'application/json', 'X-Viewer-Token': token };
+  const read = async () => (await fetch(baseUrl + '/api/deck?id=01', { headers })).json();
+  const edit = async (fields, status = 200) => {
+    const res = await fetch(baseUrl + '/api/decks/apply', { method: 'POST', headers,
+      body: JSON.stringify({ ...slotEdit, expected_revision: deck.deck_edit_revision, ...fields }) });
+    const data = await res.json();
+    assert.equal(res.status, status, JSON.stringify(data));
+    return data;
+  };
+  let deck = await read();
+  assert.equal(deck.can_edit, true);
+  assert.equal(deck.migration_required, false);
+  assert.match(deck.deck_edit_revision, /^[a-f0-9]{64}$/);
+  const stock = await edit({ status: 'genuine', source: 'binder', printing: slotPrint, skip_enrich: true }, 422);
+  assert.equal(stock.error_code, 'PRINTING_STOCK_INSUFFICIENT');
+  assert.deepEqual(stock.details, { available: 0, required: 1, printing: slotPrint, en_name: slotEdit.en_name });
+  const order = { status: 'in_transit', source: 'in_transit', transit_note: '在途' };
+  const preview = await edit({ ...order, dry_run: true });
+  assert.equal(preview.deck_edit_revision, null);
+  assert.equal((await read()).deck_edit_revision, deck.deck_edit_revision);
+  const saved = await edit({ ...preview.normalized_payload, skip_enrich: true });
+  deck = await read();
+  assert.equal(deck.deck_edit_revision, saved.deck_edit_revision);
+  const orders = deck.cards.find(c => c.en_name === 'Sol Ring').transit_orders;
+  assert.deepEqual(orders, [{ id: orders[0].id, qty: 1, note: '在途' }]);
+  await edit({ op: 'transit_arrive', order_id: orders[0].id });
+  deck = await read();
+  const remove = { status: 'unowned', source: 'unowned', out_dest: 'remove' };
+  const missing = await edit({ ...remove, reason: '   ' }, 400);
+  assert.equal(missing.error_code, 'REASON_REQUIRED');
+  assert.ok(!Object.hasOwn(missing, 'details'));
+  await edit({ ...remove, reason: '  -已转赠  ' });
+  assert.ok((await vault.command(['history'])).some(row => row.agent === 'decks-ui' && row.reason === '-已转赠'));
+  deck = await read();
+  writeFileSync(join(repo, deck.deck.repo_txt_file), 'external change\n');
+  const drift = await edit({ slot_note: '修改' }, 409);
+  assert.equal(drift.error_code, 'EXTERNAL_DRIFT');
+  assert.deepEqual(drift.details, { path: 'repo:' + deck.deck.repo_txt_file });
+});
+
 test('Sidecar 与 HTTP 共用载荷白名单，印刷和牌名元数据取自服务端', async () => {
   const revision = 'a'.repeat(64), token = '页面令牌';
   const trusted = { en_name: 'Known', zh_name: '牌名', mana_cost: '{2}', color_identity: 'C', scryfall_uri: 'https://scryfall.com/card/tst/1' };
@@ -983,12 +1126,12 @@ test('未完成请求体不算已接纳写入，宽限期后释放连接', { tim
   assert.equal(server.forceTimer, null);
 });
 
-for (const partial of [false, true]) test('关停时保留首笔写入，同连接拒绝' +
+for (const scope of ['binders', 'decks']) for (const partial of [false, true]) test(scope + ' 关停时保留首笔写入，同连接拒绝' +
   (partial ? '尚未读完请求体的第二笔' : '关停后才发来的第二笔'), { timeout: 4000 }, async t => {
   let finish, started, calls = 0;
   const gate = new Promise(resolve => { finish = resolve; });
   const entered = new Promise(resolve => { started = resolve; });
-  const api = { routes: new Map([['POST /api/binders/apply', async () => {
+  const api = { routes: new Map([['POST /api/' + scope + '/apply', async () => {
     calls++;
     started();
     await gate;
@@ -1000,7 +1143,7 @@ for (const partial of [false, true]) test('关停时保留首笔写入，同连�
   let response = '';
   socket.setEncoding('utf8').on('data', chunk => { response += chunk; });
   const ended = once(socket, 'end');
-  const headers = ['POST /api/binders/apply HTTP/1.1', 'Host: 127.0.0.1:' + port,
+  const headers = ['POST /api/' + scope + '/apply HTTP/1.1', 'Host: 127.0.0.1:' + port,
     'Connection: keep-alive', 'Content-Type: application/json', 'X-Viewer-Token: test', 'Content-Length: 2', '', ''].join('\r\n');
   socket.write(headers + '{}');
   await entered;
@@ -1020,8 +1163,12 @@ for (const partial of [false, true]) test('关停时保留首笔写入，同连�
   assert.equal(rejected.getHeader('connection'), 'close');
   assert.equal(calls, 1);
   assert.equal(server.activeWrites, 1);
+  let drained = false;
+  const drain = server.whenWritesDrained().then(() => { drained = true; });
+  await delay(0);
+  assert.equal(drained, false);
   finish();
-  await ended;
+  await Promise.all([ended, drain]);
   assert.deepEqual(response.match(/HTTP\/1\.1 \d+/g), ['HTTP/1.1 200', 'HTTP/1.1 503'], response);
   assert.match(response, /"saved":true/);
   assert.match(response, /"error_code":"SERVER_CLOSING"/);
@@ -1290,17 +1437,21 @@ test('独立面板仅开放指定方法和路径，忽略额外来源并提示�
   }
 });
 
-test('独立只读模式先校验令牌，再拒绝牌册请求，不解析正文或调用写入处理器', async t => {
+for (const scope of ['binders', 'decks']) test(scope + ' 独立只读模式先校验令牌，再拒绝写入，不解析正文或调用处理器', async t => {
   const token = 'b'.repeat(64);
   let calls = 0;
-  const api = { routes: new Map([['POST /api/binders/apply', () => ++calls]]) };
+  const api = { routes: new Map([['POST /api/' + scope + '/apply', () => ++calls]]) };
   const { server, baseUrl } = await startHttp({ projectId: 'abc', token, api, manualPort: 0, readOnly: true });
   t.after(() => server.close());
   for (const [key, code] of [[token, 'READ_ONLY_MODE'], ['wrong', 'VIEWER_TOKEN_INVALID']]) {
-    const res = await fetch(baseUrl + '/api/binders/apply', { method: 'POST', body: 'invalid JSON',
+    const res = await fetch(baseUrl + '/api/' + scope + '/apply', { method: 'POST', body: 'invalid JSON',
       headers: { 'Content-Type': 'application/json', 'X-Viewer-Token': key, Origin: baseUrl } });
     assert.equal(res.status, 403);
     assert.equal((await res.json()).error_code, code);
   }
+  const preview = await fetch(baseUrl + '/api/' + scope + '/apply', { method: 'POST', body: '{"dry_run":true}',
+    headers: { 'Content-Type': 'application/json', 'X-Viewer-Token': token } });
+  assert.equal(preview.status, 403);
+  assert.equal((await preview.json()).error_code, 'READ_ONLY_MODE');
   assert.equal(calls, 0);
 });

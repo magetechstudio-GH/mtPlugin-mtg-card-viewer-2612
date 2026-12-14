@@ -167,10 +167,13 @@ export async function buildWriteCommandPrefixes(repoDir, python = detectPython()
 
 export class VaultClient {
   constructor(repoDir, { cliCommand = null, isInitializedFn = null, python, execute = run,
-    binderAgent = 'binders-ui', binderReason = '牌册页面保存修改' } = {}) {
+    binderAgent = 'binders-ui', binderReason = '牌册页面保存修改',
+    deckAgent = 'decks-ui', deckReason = '套牌页面保存修改' } = {}) {
     this.repoDir = repoDir;
     this.binderAgent = binderAgent;
     this.binderReason = binderReason;
+    this.deckAgent = deckAgent;
+    this.deckReason = deckReason;
     this.cliCommand = cliCommand;
     this.isInitializedFn = isInitializedFn;
     this.pythonRunner = python;
@@ -232,7 +235,13 @@ export class VaultClient {
       }
       const report = JSON.parse(stdout);
       if (report.ok !== true) {
-        throw Object.assign(new Error(report.errors?.join('；') || '项目引擎查询失败'), { code: report.data?.error_code });
+        const error = Object.assign(new Error(report.errors?.join('；') || '项目引擎查询失败'), { code: report.data?.error_code });
+        const details = {};
+        for (const key of ['cards', 'path', 'issues', 'candidates', 'en_name', 'side', 'qty', 'available', 'required', 'printing']) {
+          if (Object.hasOwn(report.data ?? {}, key)) details[key] = report.data[key];
+        }
+        if (Object.keys(details).length) error.details = details;
+        throw error;
       }
       return report.data;
     };
@@ -281,8 +290,19 @@ export class VaultClient {
   }
 
   async applyBinderChanges(payload, { dryRun = false } = {}) {
-    const result = await this.command(['binder', 'apply', '--payload-stdin', '--agent', this.binderAgent,
-      '--reason', this.binderReason, ...(dryRun ? ['--dry-run'] : [])], { input: JSON.stringify(payload), write: !dryRun });
+    const result = await this.command(['binder', 'apply', '--payload-stdin', '--agent=' + this.binderAgent,
+      '--reason=' + this.binderReason, ...(dryRun ? ['--dry-run'] : [])], { input: JSON.stringify(payload), write: !dryRun });
+    if (!dryRun) {
+      await this.refreshing;
+      await this.refresh();
+    }
+    return result;
+  }
+
+  async applyDeckChanges(payload, { dryRun = false } = {}) {
+    const cliReason = typeof payload.reason === 'string' && payload.reason.trim() ? payload.reason.trim() : this.deckReason;
+    const result = await this.command(['deck', 'apply', '--payload-stdin', '--agent=' + this.deckAgent,
+      '--reason=' + cliReason, ...(dryRun ? ['--dry-run'] : [])], { input: JSON.stringify(payload), write: !dryRun });
     if (!dryRun) {
       await this.refreshing;
       await this.refresh();

@@ -38,7 +38,6 @@ const manaSymbols = window.MTGManaSymbols?.createRenderer({ project, connection 
 async function api(path, query = {}, body) {
   const response = await request('/api/' + path, query, body);
   const data = await connection.readJson(response);
-  if (path === 'binders/apply' && response.status === 409 && !data.error_code) connection.showConflict();
   if (!response.ok) throw Object.assign(new Error(data.error || 'HTTP ' + response.status), { code: data.error_code, status: response.status });
   return data;
 }
@@ -755,7 +754,6 @@ function num(id) { return Number($(id).value); }
 let editingBinder, editingBinderBase;
 function openBinder(b) {
   if (!canEdit()) return;
-  ++snapshotRequest;
   editingBinder = b; editingBinderBase = captureServerBase();
   $('binder-heading').textContent = b ? '牌册设置' : '新建牌册';
   $('binder-name').value = b?.name || ''; $('binder-notes').value = b?.notes || '';
@@ -856,7 +854,6 @@ $('dest').onchange = () => { $('entry-page').value = $('entry-pocket').value = 1
 $('entry-page').oninput = $('entry-pocket').oninput = showOccupants;
 function openEntry(row, dest, baseCtx = null) {
   if (!canEdit() || isDeckEntry(row)) return;
-  ++snapshotRequest;
   editingEntry = row; editingEntryBase = baseCtx || captureServerBase(); chosenCard = row || null; lookupSeq++; clearTimeout(searchTimer); catalog = [];
   $('entry-heading').textContent = row ? '编辑牌张' : '添加牌张'; $('entry-error').textContent = '';
   $('entry-name').value = row?.en_name || ''; $('entry-name').readOnly = !!row; $('suggestions').replaceChildren();
@@ -930,7 +927,6 @@ $('edit-current').onclick = () => { const row = selectedSlot, base = modalBase; 
 let slotLocation, slotBase, modalBase;
 function openSlot(loc) {
   if (!canEdit()) return;
-  ++snapshotRequest;
   slotLocation = loc; slotBase = captureServerBase(); const rows = occupants(model.entries,loc);
   $('slot-heading').textContent = where(loc) + ' · 整理格位';
   $('slot-entries').replaceChildren();
@@ -1010,14 +1006,30 @@ function useSnapshot(state) {
   $('binder-status').textContent = state.vault_initialized === false ? '当前项目尚未创建牌册，请先运行 /mtg-init。' : '';
 }
 async function reload() {
+  if (saving || hasBinderModalOpen()) { pendingFullReload = true; return; }
   const seq = ++snapshotRequest;
   try {
     const state = await readSnapshot();
-    if (seq !== snapshotRequest || saving || ['entry-modal','binder-modal','slot-modal'].some(id => $(id).open)) return;
+    if (seq !== snapshotRequest) return;
+    if (saving || hasBinderModalOpen()) {
+      pendingFullReload = true;
+      if (server.state_revision && state.state_revision !== server.state_revision) pendingExternalConflict = true;
+      if (state.deck_pool_revision !== undefined && state.deck_pool_revision !== server.deck_pool_revision) pendingDeckPoolRefresh = true;
+      return;
+    }
     if (!state.migration_required && hasDirtyDraft() && server.state_revision && state.state_revision !== draft.revision) {
-      external = true; $('external-update-banner').hidden = false; return;
+      external = true; $('external-update-banner').hidden = false;
+      if (pendingDeckPoolRefresh || (state.deck_pool_revision !== undefined && state.deck_pool_revision !== server.deck_pool_revision)) {
+        pendingDeckPoolRefresh = false;
+        await refreshDeckPoolOnly();
+      }
+      return;
     }
     useSnapshot(state); external = hasDirtyDraft() && draft.revision !== state.state_revision; render();
+    if (pendingDeckPoolRefresh && !saving && !hasBinderModalOpen() && !hiddenPage && !connection.offline && !connection.conflict) {
+      pendingDeckPoolRefresh = false;
+      void refreshDeckPoolOnly();
+    }
   } catch (e) { if (seq === snapshotRequest) $('binder-status').textContent = e.message; }
 }
 function describeItem({op}) {
@@ -1145,7 +1157,9 @@ async function applyDraft(dryRun) {
       const target = result.binder_id_map?.[scope] || scope;
       // Clear immediately after the write receipt, even if the following read fails.
       clearDraft(); scope = target; readOnly = true; $('save-modal').close();
-      useSnapshot(await readSnapshot()); focusScope(target);
+      const seq = ++snapshotRequest, state = await readSnapshot();
+      if (seq !== snapshotRequest) return;
+      useSnapshot(state); focusScope(target);
       $('binder-status').textContent = '牌册变更已保存。';
     }
   } catch (e) {
@@ -1162,7 +1176,8 @@ async function applyDraft(dryRun) {
       $('save-status').textContent = '写入超时，服务端可能已完成保存；请先重新预览并核对当前牌册，防止重复写入。';
     } else if (e.status === 409 && e.code === 'VAULT_CONFLICT') {
       try {
-        const state = await readSnapshot();
+        const seq = ++snapshotRequest, state = await readSnapshot();
+        if (seq !== snapshotRequest) return;
         if (state.state_revision === draft.revision) throw Error('版本冲突，最新快照尚未就绪，请重新预览。');
         useSnapshot(state);
         const uncertain = Boolean(draft.uncertain);
@@ -1181,7 +1196,7 @@ async function applyDraft(dryRun) {
       } catch (failure) { $('save-status').textContent = failure.message; }
     } else if (!hasDirtyDraft()) $('binder-status').textContent = '已写入，重新读取失败：' + e.message;
   } finally {
-    saving = false; render(); syncSaveControls();
+    saving = false; render(); syncSaveControls(); flushPendingRefresh();
   }
   if (repeatPreview) return applyDraft(true);
 }
@@ -1198,14 +1213,50 @@ $('reload').onclick = () => {
   return reload();
 };
 async function revisionChanged(revision) {
-  if (revision === server.state_revision && (!hasDirtyDraft() || revision === draft.revision) || saving) return;
-  if (hasDirtyDraft()) { external = true; $('external-update-banner').hidden = false; }
-  else await reload();
+  if (!hasDirtyDraft()) {
+    if (revision !== server.state_revision) {
+      if (saving || hasBinderModalOpen()) pendingExternalConflict = true;
+      await reload();
+    }
+  } else if (!saving && (revision !== draft.revision || (server.state_revision && revision !== server.state_revision))) {
+    external = true; $('external-update-banner').hidden = false;
+  }
 }
+const binderModals = ['entry-modal','binder-modal','slot-modal'];
+// Opening a dialog must leave in-flight reads current so they can queue a refresh on return.
+const hasBinderModalOpen = () => binderModals.some(id => $(id).open);
+let pendingFullReload = false, pendingExternalConflict = false, pendingDeckPoolRefresh = false;
+function flushPendingRefresh() {
+  if (saving || hasBinderModalOpen() || hiddenPage || connection.offline || connection.conflict) return;
+  if (pendingFullReload) {
+    const conflict = pendingExternalConflict;
+    pendingFullReload = pendingExternalConflict = false;
+    if (!hasDirtyDraft()) {
+      pendingDeckPoolRefresh = false;
+      void reload();
+      return;
+    }
+    if (conflict) {
+      external = true; $('external-update-banner').hidden = false;
+    }
+  }
+  if (pendingDeckPoolRefresh) {
+    pendingDeckPoolRefresh = false;
+    void refreshDeckPoolOnly();
+  }
+}
+for (const id of binderModals) $(id).addEventListener('close', flushPendingRefresh);
 async function refreshDeckPoolOnly() {
+  if (!server.state_revision || saving || hasBinderModalOpen()) { pendingDeckPoolRefresh = true; return; }
   const seq = ++snapshotRequest;
-  const detail = await api('binder', { id: 'decks' });
-  if (seq !== snapshotRequest || saving || ['entry-modal','binder-modal','slot-modal'].some(id => $(id).open)) return;
+  let detail;
+  try { detail = await api('binder', { id: 'decks' }); }
+  catch (error) {
+    if (seq === snapshotRequest) $('binder-status').textContent = error.message;
+    return;
+  }
+  if (seq !== snapshotRequest || hiddenPage) return;
+  if (saving || hasBinderModalOpen()) { pendingDeckPoolRefresh = true; return; }
   server = {
     ...server,
     entries: [...server.entries.filter(e => !isDeckEntry(e)), ...detail.entries],
@@ -1228,12 +1279,13 @@ async function poll() {
     if (list.state_revision !== server.state_revision || (hasDirtyDraft() && list.state_revision !== draft.revision)) {
       await revisionChanged(list.state_revision);
       if (deckChanged && hasDirtyDraft() && !hiddenPage && !saving) await refreshDeckPoolOnly();
-    } else if (deckChanged) await reload();
+    } else if (deckChanged) await (hasDirtyDraft() || hasBinderModalOpen() ? refreshDeckPoolOnly() : reload());
   } catch (e) { $('binder-status').textContent = e.message; }
 }
 async function focusRequested(id) {
   if (!id) return;
   if (['pool','decks','all'].includes(id) || binderBy(id) || !server.state_revision) { focusScope(id); return; }
+  if (saving) return;
   // A peer may focus a binder created since our last directory read.
   const focusSeq = lastFocusSeq;
   try {
@@ -1245,6 +1297,7 @@ async function focusRequested(id) {
 }
 function receiveEvent(event, data) {
   if (singleton.receive(event, data)) return;
+  if (event === 'deck_updated') void refreshDeckPoolOnly();
   if (event === 'binder_updated') void revisionChanged(data.revision);
   const focus = event === 'snapshot' ? data.binder_focus : event === 'binder_focus' ? data : null;
   const keepSelection = event === 'snapshot' && !hasSnapshot && initialBinder;
@@ -1255,7 +1308,7 @@ function receiveEvent(event, data) {
   }
 }
 function onSuspend() {
-  hiddenPage = true; ++snapshotRequest; cancelMetaRefresh(); clearInterval(pollTimer); connection.stopStream(); clearImages();
+  hiddenPage = true; pendingFullReload = pendingExternalConflict = pendingDeckPoolRefresh = false; ++snapshotRequest; cancelMetaRefresh(); clearInterval(pollTimer); connection.stopStream(); clearImages();
   clearRefreshes();
   for (const id of ['lightbox','card-modal','slot-modal','binder-modal','entry-modal']) if ($(id).open) $(id).close();
 }

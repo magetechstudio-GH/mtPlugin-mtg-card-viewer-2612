@@ -46,11 +46,13 @@ if (manual) {
 const project = params('project') || meta('viewer-project');
 const connection = window.createViewerConnection({
   project, host, meta, manual, inactive: () => hiddenPage || singleton?.isDormant(),
+  keepAliveWhenHidden: isDeckEditBusy,
   eventQuery: state => singleton?.eventQuery(state),
   stop() { clearTimeout(timer); },
   onEvent: receiveEvent,
   recover() {
-    void loadDecks($('deck-select').value || params('deck'));
+    if (isDeckEditBusy()) pendingBinderRefresh = true;
+    else void loadDecks($('deck-select').value || params('deck'));
   },
 });
 const { request, subscribe } = connection;
@@ -58,7 +60,9 @@ const manaSymbols = window.MTGManaSymbols?.createRenderer({ project, connection 
 async function api(path, query = {}, body) {
   const response = await request('/api/' + path, query, body);
   const data = await connection.readJson(response);
-  if (!response.ok) throw new Error(data.error || 'HTTP ' + response.status);
+  if (!response.ok) throw Object.assign(new Error(data.error || 'HTTP ' + response.status), {
+    status:response.status, code:data.error_code || '', details:data.details || null,
+  });
   return data;
 }
 
@@ -699,7 +703,390 @@ exportModal.onclose = () => {
 exportModal.onclick = e => { if (e.target === exportModal) exportModal.close(); };
 $('export-dismiss').onclick = () => exportModal.close();
 
+const editModal = $('slot-edit-modal');
+const canEditDeck = () => !manualReadOnly && Boolean(data?.deck?.is_owner_deck) &&
+  !data?.migration_required && Boolean(data?.deck_edit_revision);
+let previewSeq = 0, frozenPreview = null, deckSaving = false;
+let pendingFocusDeckId = '', editBlock = '', slotCatalog = [], catalogSeq = 0;
+function isDeckEditBusy() { return editModal.open || deckSaving; }
+function syncEditVisibility() {
+  singleton?.busyChanged();
+  connection.updateStreamVisibility();
+}
+
+function syncDeckAccess() {
+  const banner = $('readonly-mode-banner');
+  banner.textContent = manualReadOnly ? '独立面板当前为只读模式，仅支持查看'
+    : data?.migration_required ? '当前牌册数据库为旧版 Schema，请在终端执行迁移后再编辑' : '';
+  banner.hidden = !banner.textContent;
+  $('edit-slot').hidden = !canEditDeck() || !selectedSlot;
+}
+const sources = {
+  genuine: [['binder','从牌册取出'], ['new','新购入']],
+  proxy: [['idle_proxy','从闲置代牌取出'], ['proxy_new','新制代牌']],
+  in_transit: [['in_transit','登记在途']],
+  unowned: [['unowned','仅登记未持有']],
+};
+const destinations = {
+  genuine: [['binder','退回未入册牌仓'], ['remove','彻底移除']],
+  proxy: [['idle_proxy','退回闲置代牌'], ['remove','销毁 / 移除']],
+  in_transit: [['','请选择在途订单去向'], ['binder','解除绑定留作通用在途'], ['remove','取消该在途订单']],
+  unowned: [],
+};
+function slotOptions(id, options) {
+  const select = $(id);
+  select.replaceChildren(...options.map(([key, label]) => {
+    const option = el('option', label);
+    option.value = key;
+    return option;
+  }));
+  select.value = options[0]?.[0] ?? '';
+}
+function arrivalOrder(slot) {
+  const orders = slot.transit_orders;
+  return slot.physical_status === 'in_transit' && Array.isArray(orders) &&
+    orders.length === 1 && orders[0].qty === slot.qty ? orders[0] : null;
+}
+function syncSlotControls() {
+  const blocked = deckSaving || Boolean(editBlock) || !canEditDeck() || connection.conflict;
+  $('edit-slot').disabled = $('slot-fields').disabled = $('slot-dismiss').disabled = deckSaving;
+  $('slot-arrive').disabled = $('slot-preview').disabled = blocked;
+  $('slot-confirm').disabled = blocked || !frozenPreview;
+}
+function invalidatePreview() {
+  ++previewSeq;
+  frozenPreview = null;
+  $('slot-summary').hidden = true;
+  if (!editBlock) $('slot-feedback').textContent = '';
+  syncSlotControls();
+}
+function updateSlotFields() {
+  const status = $('slot-status').value, old = selectedSlot.physical_status;
+  const change = status !== old, unowned = status === 'unowned';
+  $('slot-source-row').hidden = !change;
+  $('slot-dest-row').hidden = !change || old === 'unowned';
+  $('slot-dest').required = change && old === 'in_transit';
+  $('slot-transit-warning').hidden = !$('slot-dest').required;
+  $('slot-transit-row').hidden = !change || status !== 'in_transit';
+  $('slot-reason').required = change && old === 'genuine' && $('slot-dest').value === 'remove';
+  $('slot-reason-row').hidden = !$('slot-reason').required;
+  $('slot-keep').textContent = change ? '自动跟随来源 / 默认' : '保持不变';
+  $('slot-clear').hidden = $('slot-clear').disabled = change;
+  if (change && $('slot-print-mode').value === 'clear') $('slot-print-mode').value = 'keep';
+  $('slot-print-mode').disabled = unowned;
+  $('slot-print-fields').hidden = unowned || $('slot-print-mode').value !== 'set';
+  $('slot-qty').max = String(selectedSlot.qty);
+  $('slot-qty').disabled = change || selectedSlot.qty === 1;
+  if (change) $('slot-qty').value = String(selectedSlot.qty);
+  const checkStock = change && ['binder','idle_proxy','in_transit'].includes($('slot-source').value);
+  $('slot-print-hint').textContent = unowned ? '未持有槽位不记录印次'
+    : checkStock ? '选择版本后将严格按实物库存核验该印刷版本可用量' : '';
+}
+function showSlotContext() {
+  const slot = selectedSlot, order = arrivalOrder(slot);
+  $('slot-context').textContent = [slot.zh_name, slot.en_name, slot.role === 'commander' ? '主将' : '主牌',
+    states[slot.physical_status] + ' ×' + slot.qty, ...(slot.printings || []).map(printText)].filter(Boolean).join(' · ');
+  $('slot-arrival').hidden = slot.physical_status !== 'in_transit';
+  $('slot-arrive').hidden = !order;
+  $('slot-order').textContent = order ? '订单 #' + order.id + ' · ' + order.qty + ' 张 · ' + (order.note || '无备注')
+    : '该槽位含多笔或数量不匹配的在途订单，确认到货请交由 Agent 或 CLI 处理';
+  updateSlotFields();
+}
+function updatePrintOptions() {
+  const item = slotCatalog[$('slot-printing').value];
+  const choices = values => [['','未指定'], ...values.map(v => [v,v])];
+  slotOptions('slot-lang', choices(item?.langs.size ? [...item.langs] : ['en','zhs','zht','ja']));
+  slotOptions('slot-finish', choices(item?.finishes.size ? [...item.finishes] : ['nonfoil','foil','etched','glossy']));
+}
+function mergeSlotPrintings(catalog, slot, stock) {
+  const versions = new Map();
+  function add(p, source) {
+    if (!p.set_code || !p.collector_number) return;
+    const key = p.set_code + '/' + p.collector_number;
+    const item = versions.get(key) || { set_code:p.set_code, collector_number:p.collector_number,
+      set_name:p.set_name, langs:new Set(), finishes:new Set(), sources:new Set() };
+    for (const lang of p.langs || []) item.langs.add(lang);
+    for (const finish of p.finishes || []) item.finishes.add(finish);
+    if (p.lang) item.langs.add(p.lang);
+    if (p.finish) item.finishes.add(p.finish);
+    if (source) item.sources.add(source);
+    versions.set(key, item);
+  }
+  for (const p of catalog) add(p);
+  for (const p of slot.printings || []) add(p, '当前槽位');
+  for (const p of stock.binder_entries || []) add(p, '库内现货');
+  for (const row of stock.idle_proxies || []) {
+    for (const p of row.printings || []) add(p, '闲置代牌');
+  }
+  for (const p of stock.unbound_transit_printings || []) add(p, '通用在途');
+  return [...versions.values()];
+}
+async function loadSlotPrintings() {
+  const seq = ++catalogSeq, slot = selectedSlot, query = { name:slot.en_name };
+  $('slot-print-status').textContent = '正在读取版本…';
+  const [result, stock] = await Promise.all([
+    api('card/printings', query).catch(error => ({ error:error.message })),
+    api('stock', query).catch(error => ({ error:error.message })),
+  ]);
+  if (seq !== catalogSeq) return;
+  slotCatalog = mergeSlotPrintings(result.printings || [], slot, stock);
+  slotOptions('slot-printing', [['','请选择版本'], ...slotCatalog.map((p,i) =>
+    [String(i), [printingLabel(p),p.set_name,...p.sources].filter(Boolean).join(' · ')])]);
+  $('slot-print-status').textContent = result.error || stock.error || (!slotCatalog.length ? '暂无可选版本'
+    : result.truncated ? '仅显示部分印刷版本' : '');
+}
+$('edit-slot').onclick = () => {
+  if (!canEditDeck() || !selectedSlot || isDeckEditBusy()) return;
+  const slot = selectedSlot;
+  $('slot-status').value = slot.physical_status;
+  $('slot-note').value = slot.note || '';
+  $('slot-reason').value = $('slot-transit-note').value = '';
+  $('slot-print-mode').value = 'keep';
+  $('slot-qty').value = String(slot.qty);
+  slotCatalog = [];
+  slotOptions('slot-printing', [['','请选择版本']]);
+  updatePrintOptions();
+  slotOptions('slot-source', sources[slot.physical_status]);
+  slotOptions('slot-dest', destinations[slot.physical_status]);
+  showSlotContext();
+  invalidatePreview();
+  editModal.showModal();
+  syncEditVisibility();
+};
+for (const id of ['slot-status','slot-source','slot-dest','slot-print-mode','slot-printing','slot-lang','slot-finish']) {
+  $(id).onchange = () => {
+    invalidatePreview();
+    if (id === 'slot-status') slotOptions('slot-source', sources[$(id).value]);
+    if (id === 'slot-printing') updatePrintOptions();
+    if (id === 'slot-print-mode' && $(id).value === 'set' && !slotCatalog.length) void loadSlotPrintings();
+    updateSlotFields();
+  };
+}
+for (const id of ['slot-note','slot-reason','slot-transit-note','slot-qty']) $(id).oninput = invalidatePreview;
+
+function slotPayload(arrive) {
+  const slot = selectedSlot, status = $('slot-status').value;
+  const base = { deck_id:data.deck.deck_id, en_name:slot.en_name, role:slot.role, expected_revision:data.deck_edit_revision };
+  if (arrive) return { ...base, op:'transit_arrive', order_id:arrivalOrder(slot).id };
+  const payload = { ...base, op:'update_slot', status, slot_note:$('slot-note').value };
+  if (status !== slot.physical_status) {
+    payload.source = $('slot-source').value;
+    payload.out_dest = $('slot-dest').value || null;
+    if ($('slot-dest').required && !payload.out_dest) {
+      $('slot-dest').focus();
+      throw Error('请选择在途订单去向');
+    }
+    if ($('slot-reason').required) payload.reason = $('slot-reason').value;
+    if (status === 'in_transit') payload.transit_note = $('slot-transit-note').value;
+  }
+  if (status === 'unowned') return payload;
+  const mode = $('slot-print-mode').value;
+  if (mode === 'clear' && status === slot.physical_status) payload.printing = null;
+  if (mode === 'set') {
+    const item = slotCatalog[$('slot-printing').value];
+    if (!item) throw Error('请选择印刷版本');
+    const qty = status === slot.physical_status ? Number($('slot-qty').value) : slot.qty;
+    if (!Number.isInteger(qty) || qty < 1 || qty > slot.qty) throw Error('印次张数应在 1 到 ' + slot.qty + ' 之间');
+    payload.printing = { set_code:item.set_code, collector_number:item.collector_number,
+      lang:$('slot-lang').value, finish:$('slot-finish').value, qty };
+  }
+  return payload;
+}
+
+const printText = p => printingLabel(p) + ' ×' + p.qty;
+const printList = rows => rows.map(printText).join('、') || '无印次';
+const transitActions = { arrived:'到货', created:'新建', merged:'合并', split:'拆分',
+  unbound:'解绑', cancelled:'取消', rebound:'重新绑定' };
+function showPreview({ payload, summary, warnings }) {
+  const result = $('slot-summary');
+  const line = (text, warning = false) => result.append(el('p', text, warning ? 'slot-warning' : ''));
+  const arrive = payload.op === 'transit_arrive';
+  result.replaceChildren(el('h3', arrive ? '到货预演 · 转为正版' : '变更预演'));
+  if (!arrive) {
+    line(states[selectedSlot.physical_status] + ' → ' + states[payload.status] + ' ×' + selectedSlot.qty);
+    if (payload.source) line('来源 · ' + sources[payload.status].find(([key]) => key === payload.source)[1]);
+    if (payload.out_dest) line('原实体 · ' + destinations[selectedSlot.physical_status].find(([key]) => key === payload.out_dest)[1]
+      + (payload.reason ? ' · ' + payload.reason : ''), payload.out_dest === 'remove');
+    if (payload.slot_note !== (selectedSlot.note || '')) line('槽位备注 · ' + (selectedSlot.note || '无') + ' → ' + (payload.slot_note || '清空'));
+  }
+  for (const m of summary.binder_movements || []) {
+    line(binderLocationGroups([m])[0].label + ' · ' + (m.action === 'take' ? '取出' : '退回') +
+      ' ×' + m.qty + ' · ' + (m.printing ? printingLabel(m.printing) : '无印次'));
+  }
+  for (const t of summary.transit_updates || []) {
+    line('订单 #' + t.order_id + ' · ' + (transitActions[t.action] || t.action) + ' · ' +
+      t.qty_before + ' → ' + t.qty_after + ' 张 · ' + (t.note || '无备注'));
+  }
+  for (const p of summary.proxy_updates || []) line('闲置代牌 · ' + p.qty_before + ' → ' + p.qty_after + ' 张');
+  for (const p of summary.printing_changes || []) {
+    if (p.before.length) line('原有印次将被清除或替换', true);
+    line('变更前 · ' + printList(p.before));
+    line('变更后 · ' + printList(p.after));
+  }
+  for (const warning of warnings) line(warning, true);
+  result.hidden = false;
+  result.scrollIntoView?.({ block:'nearest' });
+}
+function slotError(error) {
+  const { code, details } = error;
+  let message = error.message;
+  switch (code) {
+    case 'VAULT_CONFLICT':
+      message = '套牌或牌册库存已被外部修改，请刷新最新数据后重新预演';
+      break;
+    case 'EXTERNAL_DRIFT':
+      message = '投影文件已被外部手工修改，已拒绝覆盖，请交由 Agent 或 CLI 核对差异' +
+        (details?.path ? ' · ' + details.path : '');
+      break;
+    case 'PRINTING_STOCK_INSUFFICIENT':
+      message = '该印刷版本库存不足，可用 ' + details?.available + ' 张，需要 ' + details?.required + ' 张';
+      break;
+    case 'REASON_REQUIRED':
+      message = '移除原因必填';
+      $('slot-reason').focus();
+      break;
+    case 'VIEWER_TOKEN_INVALID':
+      message = '服务已重启，写入令牌已失效，请刷新页面后重试';
+      break;
+    case 'VAULT_WRITE_TIMEOUT':
+      message = '写入耗时超时，服务端可能已完成保存，请刷新核对最终状态';
+      break;
+  }
+  if (['VAULT_CONFLICT','EXTERNAL_DRIFT','VAULT_WRITE_TIMEOUT','VIEWER_TOKEN_INVALID'].includes(code)) {
+    editBlock = code;
+    $('slot-refresh').hidden = code === 'VIEWER_TOKEN_INVALID';
+    $('slot-reload').hidden = code !== 'VIEWER_TOKEN_INVALID';
+  }
+  invalidatePreview();
+  $('slot-feedback').textContent = message;
+}
+async function previewSlot(arrive) {
+  if (deckSaving || editBlock || !editModal.open || !canEditDeck() || (arrive && !arrivalOrder(selectedSlot))) return;
+  invalidatePreview();
+  const seq = previewSeq;
+  try {
+    const payload = slotPayload(arrive);
+    $('slot-feedback').textContent = '正在预演…';
+    const res = await api('decks/apply', {}, { ...payload, dry_run:true });
+    if (seq !== previewSeq) return;
+    frozenPreview = { payload:res.normalized_payload, expected_revision:payload.expected_revision,
+      summary:res.summary, warnings:res.warnings || [] };
+    showPreview(frozenPreview);
+    $('slot-feedback').textContent = '';
+    syncSlotControls();
+  } catch (error) { if (seq === previewSeq) slotError(error); }
+}
+$('slot-preview').onclick = () => previewSlot(false);
+$('slot-arrive').onclick = () => previewSlot(true);
+$('slot-reload').onclick = () => host.reload ? host.reload() : location.reload();
+
+function setDeckSaving(value) {
+  deckSaving = value;
+  syncSlotControls();
+  syncEditVisibility();
+}
+$('slot-confirm').onclick = async () => {
+  if (!frozenPreview || deckSaving || !editModal.open || editBlock || !canEditDeck()) return;
+  const { payload, expected_revision } = frozenPreview;
+  const seq = previewSeq;
+  setDeckSaving(true);
+  $('slot-feedback').textContent = '正在写入…';
+  try {
+    await api('decks/apply', {}, { ...payload, expected_revision, dry_run:false, skip_enrich:true });
+    if (seq !== previewSeq) return;
+    editModal.close();
+    await refreshOpenSlot(true);
+  } catch (error) {
+    if (seq === previewSeq) {
+      $('slot-fields').disabled = false;
+      slotError(error);
+    }
+  } finally {
+    setDeckSaving(false);
+    flushSlotEvents();
+  }
+};
+$('slot-refresh').onclick = async () => {
+  invalidatePreview();
+  $('slot-refresh').disabled = true;
+  $('slot-feedback').textContent = '正在刷新…';
+  try { await refreshOpenSlot(false); }
+  finally { $('slot-refresh').disabled = false; }
+};
+$('slot-dismiss').onclick = () => { if (!deckSaving) editModal.close(); };
+editModal.oncancel = event => { if (deckSaving) event.preventDefault(); };
+editModal.onclose = () => {
+  if (editModal.open) return;
+  ++catalogSeq;
+  invalidatePreview();
+  syncEditVisibility();
+  flushSlotEvents();
+};
+function flushSlotEvents() {
+  if (hiddenPage || isDeckEditBusy() || singleton?.isDormant() || connection.conflict || connection.offline) return;
+  if (pendingFocusDeckId) {
+    const id = pendingFocusDeckId;
+    pendingFocusDeckId = '';
+    void loadDecks(id);
+  } else if (pendingBinderRefresh) {
+    if (modal.open) void refreshOpenSlot(false);
+    else flushPendingBinderRefresh();
+  }
+}
+
+function applyDeck(result, seq, changed) {
+  data = result;
+  editBlock = '';
+  $('slot-refresh').hidden = $('slot-reload').hidden = true;
+  syncDeckAccess();
+  syncExportButton();
+  failed.clear();
+  drawOverview(); drawTactics(changed); drawCards(); enrich(seq, result);
+}
+// Keep the underlying card dialog open and match the exact role, even if a filter now hides the slot.
+async function refreshOpenSlot(saved) {
+  const seq = ++deckSeq, editing = editModal.open;
+  pendingBinderRefresh = false;
+  clearTimeout(timer);
+  try {
+    const result = await api('deck', { id:data.deck.deck_id });
+    if (seq !== deckSeq || (editing && !editModal.open)) return;
+    if (!editing && editModal.open) { pendingBinderRefresh = true; return; }
+    const previous = selectedSlot;
+    if (!result.deck) throw Error('项目尚未建册');
+    applyDeck(result, seq, false);
+    if (modal.open) {
+      selectedSlot = data.cards.find(c => c.en_name === selected && c.role === previous?.role);
+      if (editing) {
+        if (!selectedSlot || !canEditDeck()) {
+          editModal.close();
+          $('deck-status').textContent = '该槽位已不可编辑';
+        } else {
+          if (previous.physical_status !== selectedSlot.physical_status) {
+            slotOptions('slot-dest', destinations[selectedSlot.physical_status]);
+          }
+          if ($('slot-note').value === (previous.note || '')) $('slot-note').value = selectedSlot.note || '';
+          if (previous.qty !== selectedSlot.qty) $('slot-qty').value = String(selectedSlot.qty);
+          showSlotContext();
+          invalidatePreview();
+          $('slot-feedback').textContent = '已刷新最新数据，请核对槽位后重新预演';
+        }
+      }
+      void openCard(selected, true);
+    }
+    if (saved) $('deck-status').textContent = '套牌已更新（如需更新战术指导请交由 Agent 同步）';
+  } catch (error) {
+    if (seq !== deckSeq) return;
+    if (editModal.open) slotError(error);
+    else {
+      $('deck-status').textContent = (saved ? '已写入，刷新失败 · ' : '') + error.message;
+      if (saved) $('edit-slot').hidden = true;
+    }
+  }
+}
+
 async function selectDeck(id) {
+  if (isDeckEditBusy()) { pendingFocusDeckId = id; return; }
   const seq = ++deckSeq;
   pendingBinderRefresh = false;
   clearTimeout(timer);
@@ -708,7 +1095,7 @@ async function selectDeck(id) {
   const changed = id !== data?.deck.deck_id;
   if (changed) {
     releaseExportUrls();
-    clearImages(); resetFilters(); data = null; syncExportButton();
+    clearImages(); resetFilters(); data = null; syncExportButton(); syncDeckAccess();
     drawCards(); $('overview').hidden = true;
   }
   $('deck-select').value = id;
@@ -719,11 +1106,12 @@ async function selectDeck(id) {
     const result = await api('deck', { id });
     if (seq !== deckSeq) return;
     if (!result.deck) throw Error('项目尚未建册');
-    data = result; syncExportButton(); failed.clear();
-    drawOverview(); drawTactics(changed); drawCards(); enrich(seq, result);
+    if (isDeckEditBusy()) { pendingBinderRefresh = true; return; }
+    applyDeck(result, seq, changed);
   } catch (e) { if (seq === deckSeq) $('deck-status').textContent = e.message; }
 }
 async function switchToDeck(deckId) {
+  if (isDeckEditBusy()) { pendingFocusDeckId = deckId; return; }
   const id = String(deckId);
   if (String(data?.deck?.deck_id ?? '') !== id) pendingBinderRefresh = false;
   modal.close();
@@ -759,7 +1147,7 @@ async function loadDecks(wanted = params('deck'), { strict = false } = {}) {
     }
     const id = decks.length && (wanted || decks[0]?.deck_id);
     if (id) return selectDeck(id);
-    ++deckSeq; clearTimeout(timer); clearImages(); data = null; syncExportButton();
+    ++deckSeq; clearTimeout(timer); clearImages(); data = null; syncExportButton(); syncDeckAccess();
     if (exportModal.open) exportModal.close();
     releaseExportUrls();
     drawCards(); $('overview').hidden = true;
@@ -797,7 +1185,7 @@ function syncSingleLink(cardName) {
   const link = $('open-single');
   if (typeof window.MTGViewerSingleton?.wireCardLink === 'function') {
     window.MTGViewerSingleton.wireCardLink(link, cardName, {
-      project, controller: singleton, browserUrl: host.browserUrl || meta('viewer-browser-url'),
+      ...navigationGuard, project, controller: singleton, browserUrl: host.browserUrl || meta('viewer-browser-url'),
       inPlace: Boolean(host.inPlaceNav), onOpened: () => modal.close(),
     });
     return;
@@ -830,6 +1218,7 @@ function clearRefreshes() {
 async function openCard(name, refresh = false, slot) {
   syncSingleLink(name);
   if (!refresh) selectedSlot = slot || data?.cards.find(c => c.en_name === name);
+  syncDeckAccess();
   const seq = ++modalSeq;
   if (!modal.open) {
     refreshTokens.clear();
@@ -873,7 +1262,7 @@ async function openCard(name, refresh = false, slot) {
   }
 }
 function flushPendingBinderRefresh() {
-  if (modal.open || exportModal.open) return false;
+  if (isDeckEditBusy() || modal.open || exportModal.open) return false;
   if (pendingBinderRefresh && data?.deck?.deck_id && !hiddenPage && !singleton?.isDormant() && !connection.offline && !connection.conflict) {
     pendingBinderRefresh = false;
     void selectDeck(data.deck.deck_id);
@@ -957,7 +1346,7 @@ for (const b of document.querySelectorAll('[data-status]')) b.onclick = () => {
 };
 $('clear').onclick = () => { resetFilters(); drawCurve(); drawCards(); };
 document.addEventListener('keydown', e => {
-  if (singleton?.isDormant()) return;
+  if (singleton?.isDormant() || isDeckEditBusy()) return;
   if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || $('lightbox').open || exportModal.open ||
       e.target.closest('input,select,textarea')) return;
   if (modal.open) {
@@ -968,18 +1357,21 @@ document.addEventListener('keydown', e => {
 function refreshSelectedDeck() {
   const deckId = data?.deck?.deck_id;
   if (!deckId || document.hidden || hiddenPage || singleton?.isDormant() || connection.offline || connection.conflict) return;
-  if (modal.open || exportModal.open) pendingBinderRefresh = true;
+  if (isDeckEditBusy() || modal.open || exportModal.open) pendingBinderRefresh = true;
   else void selectDeck(deckId);
 }
 function receiveEvent(event, payload) {
   if (singleton?.receive(event, payload)) return;
-  if (event === 'binder_updated') refreshSelectedDeck();
+  if (event === 'binder_updated' || event === 'deck_updated') refreshSelectedDeck();
   const focus = event === 'snapshot' ? payload.deck_focus : event === 'deck_focus' ? payload : null;
   const keepSelection = event === 'snapshot' && !hasSnapshot && initialDeck;
   if (event === 'snapshot') hasSnapshot = true;
   if (focus?.deck_id && focus.seq > lastFocusSeq) {
     lastFocusSeq = focus.seq;
-    if (!keepSelection) void loadDecks(focus.deck_id);
+    if (!keepSelection) {
+      if (isDeckEditBusy()) pendingFocusDeckId = focus.deck_id;
+      else void loadDecks(focus.deck_id);
+    }
   }
 }
 let copyFeedbackTimer;
@@ -1025,7 +1417,10 @@ function start() {
   if (!connection.offline) void loadDecks();
 }
 function onSuspend() {
-  hiddenPage = true; pendingBinderRefresh = false; ++deckSeq; ++listSeq; ++modalSeq;
+  hiddenPage = true; pendingBinderRefresh = false; pendingFocusDeckId = '';
+  ++deckSeq; ++listSeq; ++modalSeq;
+  invalidatePreview();
+  if (editModal.open) editModal.close();
   clearRefreshes();
   clearTimeout(timer); connection.stopStream(); clearImages();
   if (modal.open) modal.close();
@@ -1038,6 +1433,7 @@ function onSuspend() {
   detail.clearArt();
 }
 const singleton = window.MTGViewerSingleton?.createController({
+  canYield: () => !isDeckEditBusy(),
   kind: 'decks', scope: manual ? 'manual:' + (project || 'default') : (project || 'default'), onSuspend, onResume: start, reportPageState: connection.reportPageState,
   onCommand(cmd) { if (cmd?.action === 'focus_deck' && cmd.deckId) void switchToDeck(cmd.deckId); },
   onDormantChange(dormant) {
@@ -1049,8 +1445,23 @@ const singleton = window.MTGViewerSingleton?.createController({
     }
   },
 });
+const navigationGuard = {
+  canNavigateSameWindow: () => !isDeckEditBusy(),
+  onSameWindowBlocked() {
+    const message = '请先完成或关闭当前槽位调整弹窗，再切换页面';
+    $('deck-status').textContent = message;
+    if (editModal.open) $('slot-feedback').textContent = message;
+  },
+};
+// Embedded viewers use native links instead of the popup fallback.
+document.addEventListener('click', event => {
+  if (isDeckEditBusy() && event.target.closest('a[target="_self"]')) {
+    event.preventDefault();
+    navigationGuard.onSameWindowBlocked();
+  }
+}, true);
 function wireLink(link, kind, binderId) {
-  window.MTGViewerSingleton?.wirePeerLink(link, kind, { project, controller: singleton,
+  window.MTGViewerSingleton?.wirePeerLink(link, kind, { ...navigationGuard, project, controller: singleton,
     browserUrl: host.browserUrl || meta('viewer-browser-url'), binderId, inPlace: Boolean(host.inPlaceNav) });
 }
 wireLink($('nav-binders'), 'binders');
@@ -1065,5 +1476,6 @@ document.addEventListener('visibilitychange', () => {
   connection.updateStreamVisibility();
   refreshSelectedDeck();
 });
+syncDeckAccess();
 syncExportButton();
 start();

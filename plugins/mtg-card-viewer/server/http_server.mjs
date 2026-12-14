@@ -3,13 +3,15 @@ import { Server } from 'node:http';
 import { readFileSync, statSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 
-import { binderBodyLimit, tokenMatches } from '../core/binder_payload.mjs';
+import { binderBodyLimit } from '../core/binder_payload.mjs';
+import { deckBodyLimit } from '../core/deck_payload.mjs';
+import { tokenMatches } from '../core/payload_utils.mjs';
 
 const pages = new Map([['/', '/index.html'], ['/decks', '/decks.html'], ['/binders', '/binders.html']]);
 const manualGetRoutes = new Set(['/', '/decks', '/binders', '/favicon.ico', '/api/health', '/api/events',
   '/api/vault/status', '/api/search', '/api/card', '/api/card/printings', '/api/stock', '/api/rulings',
   '/api/image', '/api/symbol', '/api/decks', '/api/deck', '/api/binders', '/api/binder']);
-const manualPostRoutes = new Set(['/api/viewer-page', '/api/binders/apply']);
+const manualPostRoutes = new Set(['/api/viewer-page', '/api/binders/apply', '/api/decks/apply']);
 const csp = "default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'none'";
 const assets = new Map([['/styles.css', 'text/css'], ['/app.js', 'application/javascript'],
   ['/mana_symbols.js', 'application/javascript'], ['/card_detail.js', 'application/javascript'],
@@ -186,16 +188,18 @@ export async function startHttp({ projectId, api, token = randomBytes(32).toStri
       }
     }
     const binderWrite = req.method === 'POST' && path.startsWith('/api/binders/');
+    const deckWrite = req.method === 'POST' && path === '/api/decks/apply';
+    const vaultWrite = binderWrite || deckWrite;
     const viewerWrite = req.method === 'POST' && path === '/api/viewer-page';
     function rejectWrite() {
       res.setHeader('Connection', 'close');
       return json(503, { error: '本地查牌服务正在关闭', error_code: 'SERVER_CLOSING' });
     }
-    if (binderWrite || viewerWrite) {
+    if (vaultWrite || viewerWrite) {
       const invalid = verifyWriteRequest(req, port);
-      if (invalid) return json(invalid.status, { error: binderWrite ? invalid.error : retryPage, error_code: invalid.error_code });
-      if (binderWrite && readOnly) return json(403, { error: '独立面板当前为只读模式，已禁止牌册写入', error_code: 'READ_ONLY_MODE' });
-      if (binderWrite && server.closing) return rejectWrite();
+      if (invalid) return json(invalid.status, { error: vaultWrite ? invalid.error : retryPage, error_code: invalid.error_code });
+      if (vaultWrite && readOnly) return json(403, { error: '独立面板当前为只读模式，已禁止写入', error_code: 'READ_ONLY_MODE' });
+      if (vaultWrite && server.closing) return rejectWrite();
     } else if (!(allowed || req.headers['x-viewer-token'] === token || ['none', 'same-origin'].includes(req.headers['sec-fetch-site']))) {
       return json(403, { error: '请从本项目查牌面板访问' });
     }
@@ -265,6 +269,7 @@ export async function startHttp({ projectId, api, token = randomBytes(32).toStri
         unsubscribes.push(api.onFocusChange(({ card, seq }) => emit('focus', { card, seq })));
         unsubscribes.push(api.onDeckFocusChange?.(focus => emit('deck_focus', focus)));
         unsubscribes.push(api.onBinderFocusChange?.(focus => emit('binder_focus', focus)));
+        unsubscribes.push(api.onDeckUpdate?.(payload => emit('deck_updated', payload)));
         unsubscribes.push(api.onBinderUpdate?.(({ revision }) => emit('binder_updated', { revision })));
         unsubscribes.push(api.onMentionsChange?.(change => emit('mentions_changed', change)));
         heartbeat = setInterval(() => res.write(': ping\n\n'), 25000);
@@ -295,8 +300,8 @@ export async function startHttp({ projectId, api, token = randomBytes(32).toStri
       res.once('close', () => { clearTimeout(mediaTimeout); clientClosed = true; mediaRequest.abort(); });
     }
     let input = query;
-    if (binderWrite) {
-      try { input = await readBody(req, binderBodyLimit); }
+    if (vaultWrite) {
+      try { input = await readBody(req, deckWrite ? deckBodyLimit : binderBodyLimit); }
       catch (error) {
         if (server.closing && error.status !== 413) return rejectWrite();
         throw error;
@@ -305,7 +310,7 @@ export async function startHttp({ projectId, api, token = randomBytes(32).toStri
       server.beginWrite();
     } else if (req.method === 'POST') input = await readBody(req);
     try {
-      const result = await handler(input, binderWrite ? { token: req.headers['x-viewer-token'] } : mediaRequest?.signal, readiness);
+      const result = await handler(input, vaultWrite ? { token: req.headers['x-viewer-token'] } : mediaRequest?.signal, readiness);
       clearTimeout(mediaTimeout);
       if (res.destroyed) return;
       if (!(result instanceof Response)) return json(200, result);
@@ -313,7 +318,7 @@ export async function startHttp({ projectId, api, token = randomBytes(32).toStri
       return send(result.status, result.headers.get('content-type'), Buffer.from(await result.arrayBuffer()));
     } catch (error) {
       clearTimeout(mediaTimeout);
-      if (binderWrite) return sendError(res, error);
+      if (vaultWrite) return sendError(res, error);
       if (!mediaRequest) throw error;
       if (clientClosed || res.destroyed) return;
       // 媒体下载内部另有 12 秒 AbortSignal.timeout，与这里的定时器存在竞态，两侧的超时都要认。
@@ -325,7 +330,7 @@ export async function startHttp({ projectId, api, token = randomBytes(32).toStri
       }
       throw error;
     } finally {
-      if (binderWrite) server.endWrite();
+      if (vaultWrite) server.endWrite();
     }
   }
   function sendError(res, error) {

@@ -12,7 +12,7 @@ from contextlib import ExitStack, closing
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import binders, db, doctor, migrate, printings, operations as ops, projections as proj, queries
+from . import binders, db, deck_edits, doctor, migrate, printings, operations as ops, projections as proj, queries
 from .colors import fetch_scryfall_colors, parse_color_snapshot
 from .config import BUCKETS, CATEGORIES, CONFIG_NAME, DEFAULT_CONFIG, Paths, VaultError, assert_not_redirected
 from .db import read_connection
@@ -30,6 +30,7 @@ status
 card lookup
 deck list
 deck show
+deck apply
 deck diff
 deck swap
 deck set-slot
@@ -117,6 +118,7 @@ def parser():
     arg("binder update", "--overflow", choices=("reject", "pool"), default="reject")
     arg("binder update", "--layout-mode", choices=("preserve", "reflow"), default="preserve")
     arg("binder delete", "--move-to-pool", action="store_true")
+    arg("deck apply", "--payload-stdin", action="store_true", required=True)
     payload = parsers["binder apply"].add_mutually_exclusive_group(required=True)
     payload.add_argument("--payload-stdin", action="store_true")
     payload.add_argument("--payload-file", type=Path)
@@ -255,7 +257,10 @@ def inspect(conn, a, p):
         return queries.deck_list(conn, a.owner_only)
     if cmd == "deck show":
         d = (queries.deck_by_id if a.by_id else queries.deck)(conn, a.deck_id)
-        return {"deck": d, "cards": queries.slots(conn, d["deck_id"])}
+        migration_required = a.disk_info.get("schema_version") != db.SCHEMA_VERSION
+        revision = None if migration_required else deck_edits.compute_deck_edit_revision(conn, d["deck_id"])
+        return {"deck": d, "cards": queries.deck_detail(conn, d["deck_id"]),
+                "migration_required": migration_required, "deck_edit_revision": revision}
     if cmd == "deck diff":
         return queries.deck_diff(conn, a.deck_id, a.file, a.other, p)
     if cmd == "inventory search":
@@ -653,7 +658,7 @@ def transaction(conn, prior, p, a, write, publication=None):
             result = {"restored": a.backup_id}
         elif cmd not in ("sync", "backup create"):
             with binders.defer_stock_rollups(conn):
-                stats = ops.mutate(conn, a, cmd)
+                stats = deck_edits.apply_payload(conn, a) if cmd == "deck apply" else ops.mutate(conn, a, cmd)
             printings.prune_unused_printings(conn)
             if isinstance(stats, dict):
                 result.update(stats)
@@ -673,6 +678,9 @@ def transaction(conn, prior, p, a, write, publication=None):
             if specific is None:
                 specific = next((code for code in codes if code.startswith("BINDER_")), "INVARIANT_VIOLATION")
             raise VaultError(specific, json.dumps(errors, ensure_ascii=False), issues=errors)
+        if cmd == "deck apply":
+            result["deck_edit_revision"] = deck_edits.compute_deck_edit_revision(conn, result["deck_id"]) if write else None
+            result["binder_state_revision"] = binders.compute_state_revision(conn) if write else None
         outputs = {}
         sync = (cmd != "backup create" and not a.no_sync and
                 (cmd != "rollback" or a.sync or a.force_overwrite))
