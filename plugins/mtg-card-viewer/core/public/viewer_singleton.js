@@ -2,6 +2,8 @@
   'use strict';
   if (typeof window === 'undefined') return;
   const readyTarget = Symbol.for('mtg-viewer:ready-target');
+  // Keep the public three-argument boolean API even when a host wraps openPeer.
+  const openFailures = new WeakMap();
   const paths = { card: '/', decks: '/decks', binders: '/binders' };
   const validKind = kind => typeof kind === 'string' && Object.hasOwn(paths, kind);
   const validDeck = id => typeof id === 'string' && /^[A-Za-z0-9_]{1,32}$/.test(id);
@@ -109,20 +111,44 @@
       onDormantChange?.(false);
       onResume?.();
     }
+    function failOpen(reason) {
+      openFailures.set(controller, reason);
+      return false;
+    }
     function openPeer(targetKind, url, command) {
-      if (!topLevel || destroyed || !validKind(targetKind)) return false;
+      openFailures.delete(controller);
+      if (!topLevel || destroyed || !validKind(targetKind) || typeof url !== 'string' || !url.trim()) {
+        return failOpen('ignored');
+      }
       const targetName = targetFor(targetKind);
-      return attempt(() => {
-        const win = window.open('', targetName);
-        if (!win || win.closed) return false;
-        const { origin, pathname, href } = win.location;
-        if (origin === 'null' ? pathname !== 'blank' && href !== 'about:blank' : origin && origin !== location.origin) return false;
+      let win, winLoc, origin, pathname, href;
+      try {
+        win = window.open('', targetName);
+        if (!win || win.closed) return failOpen('blocked');
+      } catch { return failOpen('blocked'); }
+      try {
+        winLoc = win.location;
+        ({ origin, pathname, href } = winLoc);
+        if (typeof origin !== 'string') return failOpen('blocked');
+        if (origin === 'null') {
+          if (pathname !== 'blank' && href !== 'about:blank') return failOpen('cross_origin');
+        } else if (origin === '') {
+          if (href !== 'about:blank') return failOpen('cross_origin');
+        } else if (origin !== location.origin) {
+          return failOpen('cross_origin');
+        }
+      } catch (err) {
+        return failOpen(err?.name === 'SecurityError' ? 'cross_origin' : 'blocked');
+      }
+      try {
+        if (typeof winLoc.replace !== 'function') return failOpen('blocked');
         const ready = origin === location.origin && pathname === paths[targetKind] &&
           win.name === targetName && win.document?.[readyTarget] === targetName;
-        if (!ready || (command != null && attempt(() => win.__mtgViewerFocus(command)) !== true)) win.location.replace(url);
+        if (!ready || (command != null && attempt(() => win.__mtgViewerFocus(command)) !== true)) winLoc.replace(url);
+        if (win.closed) return failOpen('blocked');
         attempt(() => win.focus());
         return true;
-      }) === true;
+      } catch { return failOpen('blocked'); }
     }
     const lifecycle = Object.entries({ pagehide, pageshow });
     function destroy() {
@@ -136,33 +162,97 @@
       markReady(true);
       attempt(() => { window.__mtgViewerFocus = focus; });
     }
-    return { id: pageId, pageId, isDormant: () => dormant, isTopLevel: () => topLevel, windowTarget: targetFor,
+    const controller = { id: pageId, pageId, isDormant: () => dormant, isTopLevel: () => topLevel, windowTarget: targetFor,
       openPeer, reclaim, destroy, eventQuery, receive, busyChanged: () => sendState({ busy: !canYield() }) };
+    return controller;
   }
-  function wirePeerLink(link, kind, { project, browserUrl, controller, binderId, inPlace = false }) {
+  function resolveSameOriginUrl(url) {
+    const resolved = attempt(() => new URL(url, location.href));
+    return resolved && (resolved.protocol === 'http:' || resolved.protocol === 'https:') &&
+      resolved.origin !== 'null' && resolved.origin === location.origin ? resolved : null;
+  }
+  function navigateSameWindow(href) {
+    const resolved = resolveSameOriginUrl(href);
+    if (!resolved) return;
+    if (typeof location.assign === 'function') location.assign(resolved.href);
+    else location.href = resolved.href;
+  }
+  function navigatePeer(e, kind, { controller, href, command = null, onOpened, canNavigateSameWindow, onSameWindowBlocked }) {
+    if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
+    openFailures.delete(controller);
+    const opened = typeof controller.openPeer === 'function' && controller.openPeer(kind, href, command);
+    // Never let the browser navigate a named window that we could not verify.
+    e.preventDefault();
+    if (opened) {
+      onOpened?.();
+      return;
+    }
+    const reason = openFailures.get(controller) || 'blocked';
+    openFailures.delete(controller);
+    if (reason === 'ignored') return;
+    if (reason === 'cross_origin') {
+      const resolved = resolveSameOriginUrl(href);
+      if (!resolved) return;
+      // The noopener feature would return null even when the new window opened.
+      const alt = attempt(() => window.open(resolved.href, '_blank'));
+      const altReady = alt && typeof alt === 'object' &&
+        attempt(() => alt.closed === false && typeof alt.focus === 'function' &&
+          typeof alt.location === 'object' && alt.location !== null) === true;
+      if (altReady) {
+        attempt(() => { alt.opener = null; });
+        attempt(() => alt.focus());
+        onOpened?.();
+        return;
+      }
+    }
+    if (canNavigateSameWindow?.() === false) {
+      onSameWindowBlocked?.();
+      return;
+    }
+    navigateSameWindow(href);
+  }
+  function wirePeerTarget(link, kind, options) {
     if (!link || !validKind(kind)) return;
-    const loopback = inPlace ? null : parseLoopbackBrowserUrls(browserUrl);
-    const params = new URLSearchParams();
-    if (project) params.set('project', project);
-    if (validBinder(binderId)) params.set('binder', binderId);
-    link.href = loopback ? loopback[kind + 'Url'](binderId) : paths[kind] + (params.size ? '?' + params : '');
-    if (inPlace || (!loopback && controller && !controller.isTopLevel())) {
+    const { href, external = false, controller, inPlace = false, title, externalTitle } = options;
+    link.href = href;
+    const label = external ? externalTitle ?? title : title;
+    if (label != null) link.title = label;
+    if (inPlace || (!external && controller && !controller.isTopLevel())) {
       link.target = '_self';
       link.removeAttribute('rel');
       link.onclick = null;
       return;
     }
-    if (loopback || !controller) {
+    if (external || !controller) {
       link.target = '_blank';
       link.rel = 'noopener noreferrer';
+      if (typeof link.onclick === 'function') link.onclick = null;
       return;
     }
     link.target = controller.windowTarget(kind);
-    link.onclick = e => {
-      if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
-      const command = validBinder(binderId) ? { action: 'focus_binder', binderId } : null;
-      if (controller.openPeer(kind, link.href, command)) e.preventDefault();
-    };
+    link.removeAttribute('rel');
+    link.onclick = e => navigatePeer(e, kind, options);
   }
-  window.MTGViewerSingleton = { wirePeerLink, windowTarget, parseLoopbackBrowserUrls, createController };
+  function wirePeerLink(link, kind, { project, browserUrl, binderId, inPlace = false, ...options }) {
+    if (!link || !validKind(kind)) return;
+    const loopback = inPlace ? null : parseLoopbackBrowserUrls(browserUrl);
+    const params = new URLSearchParams();
+    if (project) params.set('project', project);
+    if (validBinder(binderId)) params.set('binder', binderId);
+    const href = loopback ? loopback[kind + 'Url'](binderId) : paths[kind] + (params.size ? '?' + params : '');
+    const command = validBinder(binderId) ? { action: 'focus_binder', binderId } : null;
+    wirePeerTarget(link, kind, { ...options, href, external: Boolean(loopback), inPlace, command });
+  }
+  function wireCardLink(link, raw, { project, browserUrl, inPlace = false, ...options }) {
+    if (!link) return;
+    const name = cardName(raw);
+    link.onclick = null;
+    link.hidden = !name;
+    if (!name) { link.removeAttribute('href'); return; }
+    const loopback = inPlace ? null : parseLoopbackBrowserUrls(browserUrl);
+    const href = loopback ? loopback.cardUrl(name) : '/?' + new URLSearchParams({ card: name, ...(project && { project }) });
+    wirePeerTarget(link, 'card', { ...options, href, external: Boolean(loopback), inPlace,
+      command: { action: 'focus_card', card: name }, title: '在单卡页打开', externalTitle: '在浏览器单卡页打开' });
+  }
+  window.MTGViewerSingleton = { wirePeerTarget, wirePeerLink, wireCardLink, windowTarget, parseLoopbackBrowserUrls, createController };
 })();

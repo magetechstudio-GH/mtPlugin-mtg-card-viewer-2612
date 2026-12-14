@@ -80,7 +80,7 @@ async function viewer(card, vault = {}, {
   mentions = [], mentionsResponse, getMentions = searchParams => ({
     cards: mentions, conversationId: searchParams.get('conversationId') || '', etag: 'v1',
   }),
-  host, singleton, viewerMode = 'mcp', browserUrl = '', health = assert.fail, events = () => ({ ok: false, status: 503 }), timers = {}, search = '', conversationId = '', skipSelect = false, extract = assert.fail, responseStatus = 200,
+  host, singleton, openWindow, viewerMode = 'mcp', browserUrl = '', health = assert.fail, events = () => ({ ok: false, status: 503 }), timers = {}, search = '', conversationId = '', skipSelect = false, extract = assert.fail, responseStatus = 200,
 } = {}) {
   const scrolls = [], copied = [];
   function element(tag) {
@@ -135,9 +135,11 @@ async function viewer(card, vault = {}, {
   runInNewContext(asset('mana_symbols.js'), context);
   runInNewContext(asset('card_detail.js'), context);
   runInNewContext(asset('viewer_connection.js'), context);
-  if (singleton) {
+  if (singleton || openWindow) {
+    context.window.top = context.window;
+    context.window.open = openWindow;
     runInNewContext(asset('viewer_singleton.js'), context);
-    context.window.MTGViewerSingleton.createController = options => ({
+    if (singleton) context.window.MTGViewerSingleton.createController = options => ({
       eventQuery: () => ({}), receive: () => false, ...singleton(options),
     });
   }
@@ -147,7 +149,7 @@ async function viewer(card, vault = {}, {
     assert.equal(byId('status').textContent, '');
   }
   return {
-    title: context.document.title, copied, extract: context.window.MTGManaSymbols.extractText, byId, requests, modes, scrolls, setSession(id) { conversationId = id; },
+    location: context.location, title: context.document.title, copied, extract: context.window.MTGManaSymbols.extractText, byId, requests, modes, scrolls, setSession(id) { conversationId = id; },
     select: context.selectCard, poll: context.poll, choose: context.choose,
     dispatch(type, event = {}) { return listeners.get(type)(event); },
     setHidden(hidden) { context.document.hidden = hidden; listeners.get('visibilitychange')(); },
@@ -1151,7 +1153,7 @@ test('资产套牌默认收起，合法链接保留项目，中文规则标记 m
   assert.match(css, /\.asset a\.deck-link\s*\{[^}]*color:var\(--cv-accent\)/);
 });
 
-test('单卡资产复用同源套牌页，保留修饰键和原生回退，休眠中止 SSE', async () => {
+test('单卡资产复用同源套牌页，保留修饰键并在弹窗受限时同窗跳转，休眠中止 SSE', async () => {
   const opened = [];
   let callbacks, allowed = true, dormant = false;
   let events;
@@ -1179,8 +1181,17 @@ test('单卡资产复用同源套牌页，保留修饰键和原生回退，休�
   for (const key of ['metaKey', 'shiftKey', 'ctrlKey', 'altKey', 'defaultPrevented']) link.onclick({ ...event, [key]: true });
   link.onclick({ ...event, button: 1 });
   assert.deepEqual(opened, []);
-  allowed = false; link.onclick(event); assert.ok(!event.defaultPrevented);
-  allowed = true; link.onclick(event); assert.ok(event.defaultPrevented);
+  allowed = false;
+  link.onclick(event);
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(ui.location.href, 'http://viewer/decks?deck=01&project=project-a');
+  ui.location.href = 'http://viewer/';
+  allowed = true;
+  event.defaultPrevented = false;
+  link.onclick(event);
+  assert.equal(event.defaultPrevented, true);
+  assert.equal(ui.location.href, 'http://viewer/');
+  assert.equal(opened.length, 2);
   assert.deepEqual(opened[0], ['decks', link.href, { action: 'focus_deck', deckId: '01' }]);
   const location = ui.byId('assets').children[1].children[1].children.find(n => n.tag === 'a');
   assert.equal(location.textContent, '主卡本 P1-#3 ×2');
@@ -1535,6 +1546,20 @@ test('嵌入帧内未开 inPlaceNav 时顶栏与套牌链接仍走 _self，帧�
 test('断连横幅说明如何唤醒服务及在端口变化后打开面板', () => {
   assert.equal(html.match(/<section id="server-offline"[^>]*>([^<]+)<\/section>/)?.[1],
     '本地查牌服务已断开，正在尝试自动重连。刷新浏览器无法唤醒已退出的服务，请在对话中调用一次查牌或牌册状态工具。原端口恢复后本页将自动重连；若端口已更换，请使用工具返回的新面板链接。');
+});
+
+test('独立单卡页在顶层预览面板拦截弹窗时从顶栏同窗进入套牌和牌册', async () => {
+  const calls = [];
+  const ui = await viewer(balaGed, {}, { viewerMode: 'manual', openWindow(...args) { calls.push(args); return null; } });
+  for (const kind of ['decks', 'binders']) {
+    const link = ui.byId('nav-' + kind);
+    const event = { button: 0, preventDefault() { this.defaultPrevented = true; } };
+    link.onclick(event);
+    assert.deepEqual(calls.pop(), ['', link.target]);
+    assert.equal(event.defaultPrevented, true);
+    assert.equal(ui.location.href, 'http://viewer/' + kind + '?project=project-a');
+    ui.location.href = 'http://viewer/';
+  }
 });
 
 for (const viewerMode of ['manual', 'manual-readonly']) test('独立单卡页保留导航和资产跳转，跳过对话同步 · ' + viewerMode, async () => {

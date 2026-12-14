@@ -187,13 +187,16 @@ test('命名页就绪时原地聚焦，未就绪或拒收时才导航，跨源�
   assert.ok(click());
   win = { location: { origin: 'null', href: 'about:blank', replace } };
   assert.ok(click());
+  win = { location: { origin: '', href: 'about:blank', replace } };
+  assert.ok(click());
   for (win of [{ location: { origin: 'https://foreign.example', replace } },
+    { location: { origin: '', href: '/decks', replace } },
     { location: { origin: 'null', pathname: '/decks', replace } },
     { get location() { throw new DOMException('denied', 'SecurityError'); } },
     { location: { origin, get href() { throw new DOMException('denied', 'SecurityError'); }, replace } }, null]) {
     assert.equal(click(), false);
   }
-  assert.deepEqual(visits, [url, url, url]);
+  assert.deepEqual(visits, [url, url, url, url]);
 });
 
 test('无焦点指令的链接只聚焦就绪的同源命名页', () => {
@@ -240,4 +243,154 @@ test('链接保留宿主同框导航、大屏外开、原生回退和命名窗�
     if (target === '_blank') assert.equal(link.rel, 'noopener noreferrer');
     if (target === 'mtg-viewer:decks:p') assert.equal(typeof link.onclick, 'function');
   }
+});
+
+function peerLink(page, options = {}) {
+  const link = { rel: 'noopener noreferrer', removeAttribute(name) { delete this[name]; } };
+  const events = [];
+  page.api.wirePeerTarget(link, 'decks', {
+    href: '/decks?project=p', controller: page.controller,
+    onOpened: () => events.push('opened'), onSameWindowBlocked: () => events.push('blocked'), ...options,
+  });
+  assert.equal(link.rel, undefined);
+  return { events, click(overrides) {
+    const event = { button: 0, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, ...overrides };
+    link.onclick(event);
+    return event.defaultPrevented;
+  } };
+}
+
+test('普通点击复用就绪命名页，修饰键、中键和已取消的点击不触发处理', () => {
+  const page = panel(), target = panel('decks');
+  target.window.location.replace = () => target.trace.push('replace');
+  page.window.open = (...args) => { page.trace.push(args); return target.window; };
+  const { events, click } = peerLink(page);
+  for (const key of ['ctrlKey', 'metaKey', 'shiftKey', 'altKey']) assert.equal(click({ [key]: true }), false);
+  assert.equal(click({ button: 1 }), false);
+  assert.equal(click({ defaultPrevented: true }), true);
+  assert.deepEqual(page.trace, []);
+  assert.equal(click(), true);
+  assert.deepEqual(page.trace, [['', target.window.name]]);
+  assert.deepEqual(target.trace, ['focus']);
+  assert.deepEqual(events, ['opened']);
+  assert.equal(page.window.location.href, origin + '/');
+});
+
+test('命名窗口不可用时阻止原生导航，同源回退兼容有无 location.assign', () => {
+  const blocked = [
+    () => null, () => ({ closed: true }), () => ({}), () => ({ location: {} }),
+    () => { throw new DOMException('denied', 'SecurityError'); },
+    () => ({ location: { replace() {} } }),
+    () => ({ location: { origin: 'null', href: 'about:blank', replace() { throw Error('denied'); } } }),
+    () => {
+      const win = { location: { origin: 'null', href: 'about:blank', replace() { win.closed = true; } } };
+      return win;
+    },
+  ];
+  for (const withAssign of [true, false]) {
+    const page = panel(), { location } = page.window;
+    const assigned = [];
+    if (withAssign) location.assign = function(href) { assigned.push(href); this.href = href; };
+    const { events, click } = peerLink(page);
+    for (const open of blocked) {
+      const calls = [];
+      page.window.open = (...args) => { calls.push(args); return open(); };
+      assert.equal(click(), true);
+      assert.deepEqual(calls, [['', page.controller.windowTarget('decks')]]);
+      assert.equal(location.href, origin + '/decks?project=p');
+      location.href = origin + '/';
+    }
+    assert.equal(assigned.length, withAssign ? blocked.length : 0);
+    assert.deepEqual(events, []);
+  }
+});
+
+test('命名窗口就绪前在原 Location 上调用 replace，成功后聚焦', () => {
+  const page = panel(), calls = [];
+  const location = { origin: 'null', href: 'about:blank', replace(url) { calls.push([this === location, url]); } };
+  page.window.open = () => ({ location, focus() { calls.push('focus'); } });
+  const { click, events } = peerLink(page);
+  assert.equal(click(), true);
+  assert.deepEqual(calls, [[true, '/decks?project=p'], 'focus']);
+  assert.deepEqual(events, ['opened']);
+  assert.equal(page.window.location.href, origin + '/');
+});
+
+test('跨源同名窗口不写入不聚焦，包装后的 openPeer 仍优先另开同源页并断开 opener', () => {
+  for (const denied of [false, true]) {
+    const page = panel(), calls = [], touched = [];
+    const foreign = {
+      location: {
+        get origin() {
+          if (denied) throw new DOMException('denied', 'SecurityError');
+          return 'https://foreign.example';
+        },
+        replace(url) { touched.push(url); },
+        set href(url) { touched.push(url); },
+      },
+      focus() { touched.push('focus'); },
+    };
+    const alt = { closed: false, location: { origin }, opener: page.window, focus() { page.trace.push('focus'); } };
+    page.window.open = (...args) => { calls.push(args); return args[1] === '_blank' ? alt : foreign; };
+    const original = page.controller.openPeer;
+    page.controller.openPeer = (...args) => { page.trace.push(args); return original(...args); };
+    const { click, events } = peerLink(page, { canNavigateSameWindow: () => false });
+    assert.equal(click(), true);
+    assert.deepEqual(calls, [['', page.controller.windowTarget('decks')], [origin + '/decks?project=p', '_blank']]);
+    assert.deepEqual(touched, []);
+    assert.deepEqual(page.trace, [['decks', '/decks?project=p', null], 'focus']);
+    assert.equal(alt.opener, null);
+    assert.deepEqual(events, ['opened']);
+    assert.equal(page.window.location.href, origin + '/');
+  }
+});
+
+test('跨源冲突且无名窗口也被拦时才尝试同窗跳转，草稿可阻止跳转', () => {
+  for (const fallback of [
+    () => null, () => ({ closed: true }), () => { throw Error('denied'); },
+    () => ({}), () => ({ closed: false }), () => ({ focus() {} }),
+  ]) {
+    const page = panel(), calls = [];
+    page.window.open = (...args) => {
+      calls.push(args);
+      return args[1] === '_blank' ? fallback() : { get location() { throw new DOMException('denied', 'SecurityError'); } };
+    };
+    let dirty = true;
+    const { click, events } = peerLink(page, { canNavigateSameWindow: () => !dirty });
+    assert.equal(click(), true);
+    assert.equal(page.window.location.href, origin + '/');
+    assert.deepEqual(events, ['blocked']);
+    dirty = false;
+    assert.equal(click(), true);
+    assert.equal(page.window.location.href, origin + '/decks?project=p');
+    assert.deepEqual(events, ['blocked']);
+    assert.equal(calls.length, 4);
+  }
+});
+
+test('跨源、非 HTTP 和无效目标不能用于无名窗口或同窗回退', () => {
+  for (const win of [null, { location: { origin: 'https://foreign.example' } }]) {
+    const page = panel();
+    page.window.open = (...args) => { page.trace.push(args); return win; };
+    for (const href of ['//foreign.example/decks', 'data:text/plain,test', 'blob:' + origin + '/test', 'http://[']) {
+      const { click, events } = peerLink(page, { href });
+      assert.equal(click(), true);
+      assert.deepEqual(events, []);
+      assert.equal(page.window.location.href, origin + '/');
+    }
+    assert.ok(page.trace.every(([, name]) => name === page.controller.windowTarget('decks')));
+  }
+});
+
+test('已销毁的控制器忽略导航，缺失 openPeer 时按拦截处理且不沿用旧失败原因', () => {
+  const page = panel();
+  const { click, events } = peerLink(page);
+  page.controller.destroy();
+  assert.equal(click(), true);
+  assert.equal(page.window.location.href, origin + '/');
+  assert.equal(page.controller.openPeer('decks', '/decks', null), false);
+  delete page.controller.openPeer;
+  assert.equal(click(), true);
+  assert.equal(page.window.location.href, origin + '/decks?project=p');
+  assert.deepEqual(events, []);
 });

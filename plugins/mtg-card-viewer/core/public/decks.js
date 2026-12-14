@@ -793,51 +793,28 @@ function deckLink(id, label) {
   return link;
 }
 
-
-function resolveCardLink(cardName) {
-  const raw = String(cardName || '');
-  const name = raw.trim();
-  if (!name || name.length > 200 || /[\r\n\t\0]/.test(raw)) return null;
-  const loopback = !host.inPlaceNav && window.MTGViewerSingleton?.parseLoopbackBrowserUrls(host.browserUrl || meta('viewer-browser-url'));
-  if (loopback) return { href: loopback.cardUrl(name), external: true };
-  return { href: '/?' + new URLSearchParams({ card: name, ...(project && { project }) }), external: false };
-}
 function syncSingleLink(cardName) {
   const link = $('open-single');
-  if (!link) return;
-  const target = resolveCardLink(cardName);
-  link.onclick = null;
-  link.hidden = !target;
-  if (!target) { link.removeAttribute('href'); return; }
-  link.href = target.href;
-  if (target.external) {
-    link.target = '_blank';
-    link.rel = 'noopener noreferrer';
-    link.title = '在浏览器单卡页打开';
+  if (typeof window.MTGViewerSingleton?.wireCardLink === 'function') {
+    window.MTGViewerSingleton.wireCardLink(link, cardName, {
+      project, controller: singleton, browserUrl: host.browserUrl || meta('viewer-browser-url'),
+      inPlace: Boolean(host.inPlaceNav), onOpened: () => modal.close(),
+    });
     return;
   }
+  const name = typeof cardName === 'string' && !/[\r\n\t\0]/.test(cardName) ? cardName.trim() : '';
+  link.onclick = null;
+  link.hidden = !name || name.length > 200;
+  if (link.hidden) { link.removeAttribute('href'); return; }
+  link.href = '/?' + new URLSearchParams({ card: name, ...(project && { project }) });
+  link.title = '在单卡页打开';
   if (host.inPlaceNav) {
     link.target = '_self';
     link.removeAttribute('rel');
-    link.title = '在单卡页打开';
-    return;
+  } else {
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
   }
-  if (singleton && !singleton.isTopLevel()) {
-    link.target = '_self';
-    link.removeAttribute('rel');
-    link.title = '在单卡页打开';
-    return;
-  }
-  link.target = singleton?.isTopLevel() ? singleton.windowTarget('card') : '_blank';
-  link.removeAttribute('rel');
-  link.title = '在单卡页打开';
-  link.onclick = e => {
-    if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.button !== 0) return;
-    if (singleton?.openPeer('card', target.href, { action: 'focus_card', card: String(cardName).trim() })) {
-      e.preventDefault();
-      modal.close();
-    }
-  };
 }
 
 let navigation = [];

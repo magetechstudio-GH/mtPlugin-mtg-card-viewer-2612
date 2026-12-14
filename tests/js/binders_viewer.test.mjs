@@ -1189,3 +1189,58 @@ test('独立只读牌册重载后仍禁用编辑和保存，旧草稿不会触�
   assert.equal(p.requests.some(r => r.url.pathname === '/api/binders/apply'), false);
   assert.equal(p.storage.get(storageKey), original);
 });
+
+for (const dirty of [false, true]) test('牌册弹窗被拦时顶栏、套牌池和单卡链接' +
+  (dirty ? '保留草稿与编辑权，仍可在新窗口打开' : '同窗跳转并保留弹窗'), async () => {
+  const p = await panel({ state: deckSnapshot(), id: 'all', skipSse: false });
+  const { get, controller, ctx, listeners } = p;
+  if (dirty) p.find('+').click();
+  const draft = p.storage.get(storageKey);
+  const unload = listeners.get('beforeunload');
+  const reports = () => p.requests.filter(r => r.url.pathname === '/api/viewer-page').map(r => r.body);
+  const stream = p.requests.find(r => r.url.pathname === '/api/events').opts.signal;
+  const original = ctx.location.href;
+  const allowed = controller.openPeer;
+  controller.openPeer = () => false;
+  const msg = '请先保存或放弃牌册草稿，再切换页面。';
+  function click(link) {
+    const event = { button: 0, preventDefault() { this.defaultPrevented = true; } };
+    link.onclick(event);
+    assert.equal(event.defaultPrevented, true);
+  }
+  function checkBlocked(link, path) {
+    get('binder-status').textContent = '';
+    click(link);
+    assert.equal(ctx.location.href, dirty ? original : 'http://localhost' + path);
+    assert.equal(get('binder-status').textContent, dirty ? msg : '');
+    ctx.location.href = original;
+  }
+  checkBlocked(get('nav-card'), '/?project=p');
+  checkBlocked(get('nav-decks'), '/decks?project=p');
+  const deck = p.rendered().find(n => n.tag === 'a' && n.textContent === '10 · 火花');
+  assert.equal(deck.target, controller.windowTarget('decks'));
+  assert.equal(deck.rel, undefined);
+  checkBlocked(deck, '/decks?deck=10&project=p');
+  await p.find('阳光戒指 · Sol Ring').click();
+  const single = get('open-single');
+  checkBlocked(single, '/?card=Sol+Ring&project=p');
+  assert.equal(get('card-modal').open, true);
+  assert.equal(get('status').textContent, dirty ? msg : '');
+  if (dirty) {
+    function checkDraft() {
+      assert.ok(draft && unload);
+      assert.equal(p.storage.get(storageKey), draft);
+      assert.equal(p.owner.canYield(), false);
+      assert.equal(listeners.get('beforeunload'), unload);
+      assert.equal(stream.aborted, false);
+      assert.deepEqual(reports(), [{ pageId: controller.pageId, kind: 'binders', busy: true }]);
+    }
+    checkDraft();
+    controller.openPeer = allowed;
+    click(single);
+    assert.deepEqual(structuredClone(p.peers.at(-1)), ['card', '/?card=Sol+Ring&project=p', { action: 'focus_card', card: 'Sol Ring' }]);
+    assert.equal(get('card-modal').open, false);
+    assert.equal(ctx.location.href, original);
+    checkDraft();
+  }
+});
