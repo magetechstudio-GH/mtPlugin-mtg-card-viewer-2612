@@ -1,0 +1,27 @@
+tests/engine/test_card_vault.py
+  s_d60a7961bd0ecb::t_2740badc7427a5 30,979-1122
+  s_d60a7961bd0ecb::t_d0c08df48a9902 1123
+plugins/mtg-card-viewer/engine/card_vault/operations.py
+  s_d60a7961bd0ecb::t_a7dc1a08f0a3d4 9,11,1059-1082,1085-1088,1094-1097,1121-1122
+  s_d60a7961bd0ecb::t_e8ae3f43ae8694 1083-1084,1089-1093
+plugins/mtg-card-viewer/engine/card_vault/cli.py
+  s_d60a7961bd0ecb::t_a7dc1a08f0a3d4 16,63,233-234,506-513
+plugins/mtg-card-viewer/engine/card_vault/catalog.py
+  s_d60a7961bd0ecb::t_a7dc1a08f0a3d4 18-34
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "da1a836270c3db8fc3d04dd1232f37a99143072f",
+  "prompts": {},
+  "sessions": {
+    "s_d60a7961bd0ecb": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a277ee-480c-77d1-a706-7b8b0d91d2cf",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}
