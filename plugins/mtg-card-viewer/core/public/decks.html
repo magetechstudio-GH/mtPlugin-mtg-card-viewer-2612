@@ -4,14 +4,13 @@
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-src 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="viewer-mode" content="">
   <meta name="viewer-token" content="">
   <meta name="viewer-project" content="">
-  <meta name="viewer-browser-url" content="">
   <title>套牌卡表 · MTG</title>
   <link rel="stylesheet" href="/decks.css">
   <script src="/viewer_connection.js" defer></script>
   <script src="/viewer_singleton.js" defer></script>
+  <script src="/viewer_fullscreen.js" defer></script>
   <script src="/mana_symbols.js" defer></script>
   <script src="/keyword_tooltips.js" defer></script>
   <script src="/card_detail.js" defer></script>
@@ -32,9 +31,8 @@
   <button id="open-swap" type="button" hidden disabled>换牌</button>
   <button id="export-text" type="button" disabled>导出牌表</button>
   <button id="reload">刷新</button><button id="theme">主题</button>
-  <a id="open-wide" class="wide-link" target="_blank" rel="noopener noreferrer" hidden>大屏打开 ↗</a>
-  <button id="copy-wide" type="button" hidden>复制大屏链接</button>
-  <input id="wide-url-fallback" type="text" aria-label="手动复制大屏链接" readonly hidden>
+  <button type="button" id="panel-fullscreen" hidden>大屏展开</button>
+  <small id="fullscreen-status" role="status" hidden></small>
 </div></header>
 <main>
   <p id="readonly-mode-banner" class="slot-notice" role="status" hidden></p>

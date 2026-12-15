@@ -8,14 +8,11 @@ import { deckBodyLimit } from '../core/deck_payload.mjs';
 import { tokenMatches } from '../core/payload_utils.mjs';
 
 const pages = new Map([['/', '/index.html'], ['/decks', '/decks.html'], ['/binders', '/binders.html']]);
-const manualGetRoutes = new Set(['/', '/decks', '/binders', '/favicon.ico', '/api/health', '/api/events',
-  '/api/vault/status', '/api/search', '/api/card', '/api/card/printings', '/api/stock', '/api/rulings',
-  '/api/image', '/api/symbol', '/api/decks', '/api/deck', '/api/binders', '/api/binder']);
-const manualPostRoutes = new Set(['/api/viewer-page', '/api/binders/apply', '/api/decks/apply']);
 const csp = "default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'none'";
 const assets = new Map([['/styles.css', 'text/css'], ['/app.js', 'application/javascript'],
   ['/mana_symbols.js', 'application/javascript'], ['/keyword_tooltips.js', 'application/javascript'],
   ['/card_detail.js', 'application/javascript'],
+  ['/viewer_fullscreen.js', 'application/javascript'],
   ['/viewer_connection.js', 'application/javascript'], ['/viewer_singleton.js', 'application/javascript'], ['/binders.css', 'text/css'], ['/binders.js', 'application/javascript'], ['/decks.css', 'text/css'], ['/decks.js', 'application/javascript']]);
 const asset = path => new URL('../core/public' + path, import.meta.url);
 const conflict = '该链接属于另一项目，请在当前对话重新打开';
@@ -122,12 +119,9 @@ class ViewerServer extends Server {
 }
 
 export async function startHttp({ projectId, api, token = randomBytes(32).toString('hex'),
-  manualPort, readOnly = false, allowedOrigins = process.env.WORKBUDDY_ALLOWED_ORIGINS || '', onError,
+  allowedOrigins = process.env.WORKBUDDY_ALLOWED_ORIGINS || '', onError,
   portRetryDelaysMs = [50, 100, 200, 350], closeGraceMs = 150, signal, onDrainWrites }) {
-  const manual = manualPort !== undefined;
-  const conflictMsg = manual ? '此地址现在属于另一项目，请核对终端显示的面板链接' : conflict;
-  const viewerMode = manual ? (readOnly ? 'manual-readonly' : 'manual') : 'mcp';
-  const origins = new Set((manual ? '' : allowedOrigins).split(',').map(s => s.trim()).filter(s => s && s !== 'null' && s !== '*'));
+  const origins = new Set(allowedOrigins.split(',').map(s => s.trim()).filter(s => s && s !== 'null' && s !== '*'));
   let boundPort = 0;
   const active = new Map();
   function verifyWriteRequest(req, port) {
@@ -157,17 +151,12 @@ export async function startHttp({ projectId, api, token = randomBytes(32).toStri
     }
     const url = new URL(req.url, 'http://127.0.0.1');
     const path = url.pathname;
-    if (manual && !(req.method === 'GET' && (manualGetRoutes.has(path) || assets.has(path))) &&
-        !(req.method === 'POST' && manualPostRoutes.has(path))) {
-      return json(403, { error: '独立面板不支持此接口' });
-    }
     if (url.searchParams.getAll('project').some(id => id !== projectId)) {
-      if (pages.has(path)) return send(409, 'text/html; charset=utf-8', '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><h1>' + conflictMsg + '</h1></html>');
-      return json(409, { error: conflictMsg });
+      if (pages.has(path)) return send(409, 'text/html; charset=utf-8', '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><h1>' + conflict + '</h1></html>');
+      return json(409, { error: conflict });
     }
     if (req.method === 'GET' && pages.has(path)) {
       let html = readFileSync(asset(pages.get(path)), 'utf8')
-        .replace('name="viewer-mode" content=""', 'name="viewer-mode" content="' + viewerMode + '"')
         .replace('name="viewer-token" content=""', 'name="viewer-token" content="' + token + '"')
         .replace('name="viewer-project" content=""', 'name="viewer-project" content="' + projectId + '"');
       for (const name of assets.keys()) {
@@ -199,7 +188,6 @@ export async function startHttp({ projectId, api, token = randomBytes(32).toStri
     if (vaultWrite || viewerWrite) {
       const invalid = verifyWriteRequest(req, port);
       if (invalid) return json(invalid.status, { error: vaultWrite ? invalid.error : retryPage, error_code: invalid.error_code });
-      if (vaultWrite && readOnly) return json(403, { error: '独立面板当前为只读模式，已禁止写入', error_code: 'READ_ONLY_MODE' });
       if (vaultWrite && server.closing) return rejectWrite();
     } else if (!(allowed || req.headers['x-viewer-token'] === token || ['none', 'same-origin'].includes(req.headers['sec-fetch-site']))) {
       return json(403, { error: '请从本项目查牌面板访问' });
@@ -347,7 +335,7 @@ export async function startHttp({ projectId, api, token = randomBytes(32).toStri
   const server = new ViewerServer((req, res) => {
     handle(req, res).catch(error => sendError(res, error));
   }, closeGraceMs, onDrainWrites);
-  const preferred = manual ? manualPort : preferredPort(projectId);
+  const preferred = preferredPort(projectId);
   let portFallback = false;
   async function bind(port) {
     if (signal?.aborted) throw abortError();
@@ -361,7 +349,7 @@ export async function startHttp({ projectId, api, token = randomBytes(32).toStri
   for (let attempt = 0; ; attempt++) {
     try { await bind(preferred); break; }
     catch (error) {
-      if (manual || error.code !== 'EADDRINUSE') throw error;
+      if (error.code !== 'EADDRINUSE') throw error;
       if (signal?.aborted) throw abortError();
       if (attempt === portRetryDelaysMs.length) {
         portFallback = true;

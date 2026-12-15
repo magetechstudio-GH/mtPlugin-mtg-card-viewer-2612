@@ -31,7 +31,7 @@ test('仓库与门禁脚本自身通过全量脱敏校验，零依赖且无硬�
   assert.equal(Object.keys(pkg.dependencies || {}).length, 0);
   assert.equal(pkg.scripts?.test, undefined);
   const res = validateRepository(root);
-  assert.equal(res.version, '1.7.6');
+  assert.equal(res.version, '1.7.7');
   assert.equal(res.marketplace, marketName);
 });
 
@@ -42,7 +42,7 @@ test('构建确定性市场 zip、校验 Unix 权限、独立目录启动 MCP �
   const manifest = JSON.parse(readFileSync(join(distPlugin, '.codebuddy-plugin/plugin.json'), 'utf8'));
   assert.equal(manifest.$schema, 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json');
   assert.equal(manifest.name, basename(distPlugin));
-  assert.equal(manifest.version, '1.7.6');
+  assert.equal(manifest.version, '1.7.7');
   assert.equal(manifest.license, 'MIT');
   assert.equal(manifest.author?.name, 'MageTech Studio');
 
@@ -73,11 +73,18 @@ test('构建确定性市场 zip、校验 Unix 权限、独立目录启动 MCP �
     },
   });
 
-  for (const file of ['LICENSE', 'README.md', 'ai.workbuddy/assets/icon.svg', 'core/public/viewer_singleton.js']) {
+  for (const file of ['LICENSE', 'README.md', 'ai.workbuddy/assets/icon.svg', 'core/public/viewer_singleton.js', 'core/public/viewer_fullscreen.js']) {
     assert.ok(lstatSync(join(distPlugin, file)).isFile(), file);
   }
-  for (const obsolete of ['commands', '.mcp.json', 'tests', 'core/' + 'UPSTREAM' + '.md', 'engine/' + 'UPSTREAM' + '.md', 'engine/DESIGN.md']) {
+  for (const obsolete of ['server/manual_viewer.mjs', 'commands', '.mcp.json', 'tests', 'core/' + 'UPSTREAM' + '.md', 'engine/' + 'UPSTREAM' + '.md', 'engine/DESIGN.md']) {
     assert.ok(!existsSync(join(distPlugin, obsolete)), obsolete);
+  }
+
+  for (const page of ['index', 'decks', 'binders']) {
+    const html = readFileSync(join(distPlugin, 'core/public', page + '.html'), 'utf8');
+    assert.match(html, /id="panel-fullscreen" hidden>大屏展开<\/button>/);
+    assert.ok(html.includes('src="/viewer_fullscreen.js"'));
+    assert.doesNotMatch(html, /viewer-browser-url|id="(?:open-wide|copy-wide|wide-url-fallback)"/);
   }
 
   for (const [skill, triggers] of [

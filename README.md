@@ -2,17 +2,11 @@
 
 面向 **WorkBuddy**（Agent Plugins 1.0.0）的万智牌（Magic: The Gathering）查牌、官方裁定译文与项目内指挥官牌册管理插件。
 
-**关闭 WorkBuddy 后也能使用三页面板。** 在仓库或市场压缩包解压后的根目录，用 Node.js 20+ 手动启动独立面板。把引号中的内容换成已确认的项目绝对路径。
+当前只提供 **Agent 插件**。在 WorkBuddy 对话里输入「查牌 Sol Ring」「打开套牌」或「打开牌册」，点击回复中的链接，在宿主（harness）内建浏览窗口中使用面板。链接由当前插件会话提供，服务退出后请回到对话重新获取。项目不再提供独立网页入口。
 
-```sh
-node plugins/mtg-card-viewer/server/manual_viewer.mjs --repo-dir "项目绝对路径"
-```
+在单卡、套牌或牌册顶栏点击 **大屏展开**。宿主允许时进入全屏，否则在当前窗口内扩展内容区。点击 **收起大屏** 即可恢复。展开和收起都保留当前项目、筛选和草稿。
 
-终端会打印单卡、套牌和牌册三个固定链接。可以查单卡、浏览和导出套牌、查看和编辑项目牌册。只想浏览时加 `--read-only`，服务端会拒绝牌册预演和正式写入。AI 裁定翻译默认关闭，配置好翻译服务后可加 `--allow-translate` 开启。
-
-默认端口为 47000–47999，避开对话服务。独立面板只在前台运行，不自动后台常驻，也不同步对话。保持终端打开，按 Ctrl+C 停止。详见[独立面板与端口设置](docs/INSTALL.md#独立面板)。
-
-v1.5.0 中，单卡页 `/`、套牌页 `/decks`、牌册页 `/binders` 在同一浏览器来源和项目下各保留一个活跃页面。点击牌张可以预览或跳转单卡页。再次打开已有草稿的牌册时，原标签页保留草稿并接收定位指令。
+单卡页 `/`、套牌页 `/decks`、牌册页 `/binders` 在同一浏览器来源和项目下各保留一个活跃页面。点击牌张可以预览或跳转单卡页。再次打开已有草稿的牌册时，原标签页保留草稿并接收定位指令。
 
 使用 `mtg_list_binders` 查询牌册目录，再用 `mtg_open_binder_viewer` 传入 `binder_id` 打开指定牌册，也可传 `pool`（未入册牌仓）、`decks`（套牌池）或 `all`（全部馆藏）。在文字列表、卡图网格或实体页格中按标识色、法术力值、类别和印刷版本筛选。一个格位可混放多条牌张并调整顺序。
 
@@ -29,7 +23,7 @@ Schema v5 将原有现货及印刷分配迁入未入册牌仓。Schema v4 可只
 
 - **套牌卡表面板**。点击已入库的套牌名称，在 `/decks` 切换卡图与文本视图，按类别、法术力或实体状态浏览，并在同窗查看单卡、官方裁定与持有情况。自动导入与复制使用不可变 ID，改名后链接继续指向原套牌。
 
-插件提供 8 个 MCP 工具：`mtg_vault_status`、`mtg_lookup_card`、`mtg_get_rulings`、`mtg_open_viewer`、`mtg_vault_search`、`mtg_record_mentions`、`mtg_list_decks`、`mtg_open_deck_viewer`。用 `mtg_list_decks` 获取当前会话的卡表链接，或用 `mtg_open_deck_viewer` 按 ID 聚焦。
+插件提供 10 个 MCP 工具：`mtg_vault_status`、`mtg_lookup_card`、`mtg_get_rulings`、`mtg_open_viewer`、`mtg_vault_search`、`mtg_record_mentions`、`mtg_list_decks`、`mtg_open_deck_viewer`、`mtg_list_binders`、`mtg_open_binder_viewer`。用 `mtg_list_decks` 获取当前会话的卡表链接，或用 `mtg_open_deck_viewer` 按 ID 聚焦。
 
 ## 平台支持
 

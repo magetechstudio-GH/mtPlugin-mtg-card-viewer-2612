@@ -5,7 +5,7 @@
 ---
 
 ```text
-请帮我安装或升级 WorkBuddy 的「MTG 查牌与项目牌册（mtg-card-viewer）」开源插件（仓库：https://github.com/magetechstudio-GH/mtPlugin-mtg-card-viewer-2612，当前版本 v1.2.0）。
+请帮我安装或升级 WorkBuddy 的「MTG 查牌与项目牌册（mtg-card-viewer）」开源插件（仓库：https://github.com/magetechstudio-GH/mtPlugin-mtg-card-viewer-2612）。
 
 请按以下两种安全方式之一引导我完成（不要直接下载并执行未知远程脚本）：
 
@@ -20,5 +20,5 @@
    - 先向我展示 `scripts/install_local.mjs` 的作用范围（只写入 `~/.workbuddy/plugins/marketplaces/magetechstudio-mtg-plugins` 与 `settings.json`，不修改全局 `mcp.json` 与 `skills/`）
    - 经我确认后依次运行 `npm run validate`、`npm run build`、`npm run install:local`
 
-安装完成后请提醒我重启 WorkBuddy；重启后在我指定的万智牌项目目录中先调用 `mtg_vault_status` 向我展示并确认完整工作区路径，再决定创建本地牌册或仅查牌。
+安装完成后请提醒我重启 WorkBuddy；重启后在我指定的万智牌项目目录中先调用 `mtg_vault_status` 向我展示并确认完整工作区路径，再决定创建本地牌册或仅查牌。请引导我在 WorkBuddy 内建浏览窗口中打开本次会话返回的面板链接。
 ```

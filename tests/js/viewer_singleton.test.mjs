@@ -208,36 +208,17 @@ test('无焦点指令的链接只聚焦就绪的同源命名页', () => {
   assert.deepEqual(target.trace, ['focus']);
 });
 
-test('大屏链接校验端口、凭据、路径和焦点，保留项目参数', () => {
-  const parse = panel().api.parseLoopbackBrowserUrls;
-  for (const path of ['/', '/decks', '/binders']) {
-    const urls = parse(origin + path + '?project=a%26b&card=old&deck=old&binder=old#old');
-    assert.equal(urls.baseUrl, origin + '/?project=a%26b');
-    assert.equal(urls.cardUrl(' A & B '), origin + '/?project=a%26b&card=A+%26+B');
-    assert.equal(urls.decksUrl('A_1'), origin + '/decks?project=a%26b&deck=A_1');
-    assert.equal(urls.decksUrl('../'), origin + '/decks?project=a%26b');
-    for (const id of ['all', 'pool', 'decks', 'bd_0a']) assert.equal(urls.bindersUrl(id), origin + '/binders?project=a%26b&binder=' + id);
-    for (const id of ['bd_a', 'bd_FF', '../']) assert.equal(urls.bindersUrl(id), origin + '/binders?project=a%26b');
-    for (const name of ['', 'x'.repeat(201), 'x\ny', '\tcard', 'a\0b']) assert.equal(urls.cardUrl(name), urls.baseUrl);
-  }
-  for (const url of ['bad', origin + '/decks/', origin + '/binders/', origin + '/decks/x', 'https://127.0.0.1:90/decks',
-    'http://localhost:90/decks', 'http://example.com:90/decks', 'http://127.0.0.1/decks',
-    'http://127.0.0.1:0/decks', 'http://127.0.0.1:65536/decks', 'http://u:p@127.0.0.1:90/decks']) assert.equal(parse(url), null);
-});
-
-test('链接保留宿主同框导航、大屏外开、原生回退和命名窗口行为', () => {
+test('链接保留宿主同框导航、原生回退和命名窗口行为', () => {
   const top = panel(), frame = panel('card', { embedded: true });
-  const wideUrl = origin + '/decks?project=p';
-  for (const [controller, browserUrl, inPlace, href, target] of [
-    [top.controller, wideUrl, true, '/decks?project=p', '_self'],
-    [frame.controller, '', false, '/decks?project=p', '_self'],
-    [frame.controller, wideUrl, false, wideUrl, '_blank'],
-    [top.controller, '', false, '/decks?project=p', 'mtg-viewer:decks:p'],
-    [undefined, '', false, '/decks?project=p', '_blank'],
+  for (const [controller, inPlace, target] of [
+    [top.controller, true, '_self'],
+    [frame.controller, false, '_self'],
+    [top.controller, false, 'mtg-viewer:decks:p'],
+    [undefined, false, '_blank'],
   ]) {
     const link = { rel: 'noopener noreferrer', onclick() {}, removeAttribute(name) { delete this[name]; } };
-    top.api.wirePeerLink(link, 'decks', { project: 'p', controller, browserUrl, inPlace });
-    assert.equal(link.href, href);
+    top.api.wirePeerLink(link, 'decks', { project: 'p', controller, inPlace });
+    assert.equal(link.href, '/decks?project=p');
     assert.equal(link.target, target);
     if (target === '_self') assert.ok(!link.rel && link.onclick === null);
     if (target === '_blank') assert.equal(link.rel, 'noopener noreferrer');

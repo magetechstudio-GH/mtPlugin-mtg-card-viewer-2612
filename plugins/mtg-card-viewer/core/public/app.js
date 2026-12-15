@@ -11,17 +11,9 @@ const hints = { owned:'已持有', proxy_or_transit:'代牌/在途', precon_mayb
 const host = window.__MTG_HOST__ || {};
 const params = key => new URLSearchParams(location.search).get(key) || new URLSearchParams(host.search).get(key);
 const meta = name => document.querySelector('meta[name="' + name + '"]')?.content || '';
-const viewerMode = meta('viewer-mode');
-const manual = viewerMode === 'manual' || viewerMode === 'manual-readonly';
-const manualReadOnly = viewerMode === 'manual-readonly';
-if (manual) {
-  document.title = '单卡 · 独立面板' + (manualReadOnly ? ' · 只读' : '');
-  $('paste').hidden = $('conversation').hidden = true;
-  $('card-tab').textContent = '单卡';
-}
 const project = params('project') || meta('viewer-project');
 const connection = window.createViewerConnection({
-  project, host, meta, manual, inactive: () => suspended || singleton?.isDormant(),
+  project, host, meta, inactive: () => suspended || singleton?.isDormant(),
   eventQuery: state => singleton?.eventQuery(state),
   stop() { clearTimeout(timer); },
   onEvent: receiveEvent,
@@ -123,13 +115,12 @@ function receiveEvent(event, data) {
 }
 function schedulePoll() {
   clearTimeout(timer);
-  if (manual || (connection.streamConnected && !pollRetryDelay) || connection.conflict || connection.offline ||
+  if ((connection.streamConnected && !pollRetryDelay) || connection.conflict || connection.offline ||
       document.hidden || suspended || singleton?.isDormant()) return;
   timer = setTimeout(poll, pollRetryDelay || pollInterval);
 }
 
 async function poll(listOnly = false) {
-  if (manual) return;
   if (suspended || connection.conflict || connection.offline) return;
   clearTimeout(timer);
   const seq = ++pollSeq;
@@ -170,27 +161,25 @@ async function poll(listOnly = false) {
 
 function resolveDeckLink(deckId) {
   const id = String(deckId ?? '');
-  if (!/^[A-Za-z0-9_]{1,32}$/.test(id)) return { href: '', external: false };
+  if (!/^[A-Za-z0-9_]{1,32}$/.test(id)) return '';
   if (typeof host.deckHref === 'function') {
     try {
       const raw = host.deckHref(id);
       if (typeof raw === 'string' && /^\/(?![/\\])/.test(raw) && !/[\t\r\n]/.test(raw)
-          && new URL(raw, location.href).origin === location.origin) return { href: raw, external: false };
+          && new URL(raw, location.href).origin === location.origin) return raw;
     } catch { /* Use the project route if the host cannot provide a link. */ }
   }
-  const loopback = !host.inPlaceNav && window.MTGViewerSingleton?.parseLoopbackBrowserUrls(host.browserUrl || meta('viewer-browser-url'));
-  if (loopback) return { href: loopback.decksUrl(id), external: true };
-  return { href: '/decks?' + new URLSearchParams({ deck: id, ...(project && { project }) }), external: false };
+  return '/decks?' + new URLSearchParams({ deck: id, ...(project && { project }) });
 }
 
 function deckLink(id, label) {
-  const { href, external } = resolveDeckLink(id);
+  const href = resolveDeckLink(id);
   if (!href) return el('span', label);
   const link = el('a', label, 'deck-link');
   if (window.MTGViewerSingleton) {
     window.MTGViewerSingleton.wirePeerTarget(link, 'decks', {
-      href, external, controller: singleton, inPlace: Boolean(host.inPlaceNav),
-      command: { action: 'focus_deck', deckId: id }, title: '在套牌页打开', externalTitle: '在浏览器套牌页打开',
+      href, controller: singleton, inPlace: Boolean(host.inPlaceNav),
+      command: { action: 'focus_deck', deckId: id }, title: '在套牌页打开',
     });
   } else {
     link.href = href;
@@ -219,7 +208,6 @@ async function selectCard(name, manual = true, refresh = false) {
   selected = name;
   const refreshToken = refresh ? startRefresh(name) : null;
   if (!refresh) syncRefreshButton();
-  syncWideLink(name);
   if (refresh) manaSymbols?.resetFailed();
   detail.resetForCard({ keepView: same, refresh });
   card = null;
@@ -231,7 +219,6 @@ async function selectCard(name, manual = true, refresh = false) {
     const data = await api('card', { name, refresh:refresh ? '1' : '0' });
     if (seq !== detailSeq) return;
     card = data.card;
-    syncWideLink(card?.en_name || selected);
     detail.syncCardId(card?.id);
     vault = data.vault;
     detail.syncFace();
@@ -362,7 +349,7 @@ function onResume() {
   void poll();
 }
 const singleton = window.MTGViewerSingleton?.createController({
-  kind: 'card', scope: manual ? 'manual:' + (project || 'default') : (project || 'default'), onSuspend, onResume, reportPageState: connection.reportPageState,
+  kind: 'card', scope: project || 'default', onSuspend, onResume, reportPageState: connection.reportPageState,
   onCommand(cmd) { if (cmd?.action === 'focus_card' && cmd.card) void selectCard(cmd.card, true); },
   onDormantChange(dormant) {
     const notice = $('singleton-dormant');
@@ -373,27 +360,12 @@ const singleton = window.MTGViewerSingleton?.createController({
     }
   },
 });
-function syncWideLink(cardName = selected) {
-  const link = $('open-wide');
-  if (!link) return;
-  const loopback = window.MTGViewerSingleton?.parseLoopbackBrowserUrls(host.browserUrl || meta('viewer-browser-url'));
-  if (!loopback) {
-    link.hidden = true;
-    link.removeAttribute('href');
-    return;
-  }
-  link.href = loopback.cardUrl(cardName || '');
-  link.target = '_blank';
-  link.rel = 'noopener noreferrer';
-  link.hidden = false;
-}
 function wireLink(link, kind, binderId) {
   window.MTGViewerSingleton?.wirePeerLink(link, kind, { project, controller: singleton,
-    browserUrl: host.browserUrl || meta('viewer-browser-url'), binderId, inPlace: Boolean(host.inPlaceNav) });
+    binderId, inPlace: Boolean(host.inPlaceNav) });
 }
 wireLink($('nav-binders'), 'binders');
 wireLink($('nav-decks'), 'decks');
-syncWideLink();
 const reclaim = $('singleton-reclaim');
 if (reclaim) reclaim.onclick = () => singleton?.reclaim();
 if (!singleton) {

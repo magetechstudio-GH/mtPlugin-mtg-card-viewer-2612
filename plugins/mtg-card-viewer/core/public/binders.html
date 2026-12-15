@@ -3,12 +3,12 @@
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src 'self'; img-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-src 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="viewer-mode" content="">
-  <meta name="viewer-token" content=""><meta name="viewer-project" content=""><meta name="viewer-browser-url" content="">
+  <meta name="viewer-token" content=""><meta name="viewer-project" content="">
   <title>我的牌册 · MTG</title>
   <link rel="stylesheet" href="/decks.css"><link rel="stylesheet" href="/binders.css">
   <script src="/viewer_connection.js" defer></script>
   <script src="/viewer_singleton.js" defer></script>
+  <script src="/viewer_fullscreen.js" defer></script>
   <script src="/mana_symbols.js" defer></script>
   <script src="/keyword_tooltips.js" defer></script>
   <script src="/card_detail.js" defer></script>
@@ -23,11 +23,10 @@
   <label class="deck-picker"><span class="sr-only">牌册</span><select id="binder-select" aria-label="选择牌册"></select></label>
   <button id="new-binder" disabled>+ 新建牌册</button><button id="edit-binder" disabled>⚙ 牌册设置</button>
   <button id="add-card" disabled>+ 添加牌张</button><button id="reload">刷新</button><button id="theme">主题</button>
-  <a id="open-wide" class="wide-link" target="_blank" rel="noopener noreferrer" hidden>大屏打开 ↗</a>
-  <button id="copy-wide" hidden>复制大屏链接</button><input id="wide-url-fallback" aria-label="手动复制大屏链接" readonly hidden>
+  <button type="button" id="panel-fullscreen" hidden>大屏展开</button>
+  <small id="fullscreen-status" role="status" hidden></small>
 </div></header>
 <main>
-  <p id="readonly-mode-banner" class="notice" hidden>独立面板当前为只读模式（--read-only），仅支持浏览，无法保存修改。</p>
   <p id="conflict" role="alert" hidden>该链接属于另一项目，请在当前对话重新打开</p>
   <p id="token-notice" class="notice" role="status" hidden>已重新连接本项目，刷新后可同步写入令牌。 <button id="token-reload" type="button">刷新页面同步令牌</button></p>
   <p id="migration-banner" class="notice" hidden>当前牌库为 Schema v4，只读浏览已启用。请运行 schema migrate --apply 升级至 Schema v5 后编辑。</p>

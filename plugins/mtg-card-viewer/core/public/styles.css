@@ -23,6 +23,15 @@
 .kw-tooltip-body { margin-top:4px }
 body { margin:0; color:var(--cv-ink); background:var(--background, var(--cv-paper)); font:14px/1.5 Inter,system-ui,sans-serif; overflow-wrap:anywhere }
 header, main { max-width:480px; margin:auto; padding:10px }
+:root:fullscreen { background:var(--cv-paper) }
+:root[data-panel-expanded] :is(header, main) { max-width:1100px; padding:6px }
+:root[data-panel-expanded] .panel { padding:8px }
+:root[data-panel-expanded] .hero { margin:8px 0; padding-top:8px }
+@media (min-width:800px) {
+  :root[data-panel-expanded] #detail { display:grid; grid-template-columns:minmax(0, 42%) minmax(0, 1fr); grid-template-rows:auto auto 1fr; gap:0 24px; align-items:start }
+  :root[data-panel-expanded] .hero { grid-column:1; grid-row:1 / span 3; grid-template-columns:1fr; margin:10px 0; padding:0; border:0 }
+  :root[data-panel-expanded] .panel { grid-column:2; margin:10px 0 0 }
+}
 header { position:sticky; top:0; z-index:2; background:var(--background, var(--cv-paper)); border-bottom:1px solid var(--cv-line) }
 h1,h2,h3,p { margin:0 }
 h1 { font-size:1.23rem; line-height:1.28 }
@@ -33,9 +42,8 @@ button,select,input[type=search],a { font:inherit; color:inherit; background:var
 button,select,summary,a { cursor:pointer }
 button:disabled { opacity:.48; cursor:default }
 a { text-decoration:none; color:var(--cv-accent); font-size:.84rem }
-.wide-link { white-space:nowrap }
 button:focus-visible,summary:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible { outline:2px solid var(--cv-accent); outline-offset:1px }
-input[type=search] { flex:1; min-width:0; padding:7px 9px }
+input[type=search] { flex:1 1 8em; min-width:0; padding:7px 9px }
 #suggestions { position:absolute; left:10px; right:10px; max-height:48vh; overflow:auto; padding:4px; background:var(--cv-panel); border:1px solid var(--cv-line); border-radius:7px; box-shadow:0 6px 20px #0003 }
 #suggestions button,.mention { display:flex; gap:6px; width:100%; align-items:center; text-align:left; margin:2px 0; background:var(--cv-row); border-color:transparent }
 button[aria-pressed=true],#suggestions [aria-selected=true] { background:var(--cv-select); border-color:var(--cv-accent); color:var(--cv-accent) }

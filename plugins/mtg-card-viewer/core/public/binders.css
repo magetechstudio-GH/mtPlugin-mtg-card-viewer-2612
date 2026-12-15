@@ -1,4 +1,6 @@
 main { padding-bottom:7rem }
+:root[data-panel-expanded] .view-controls { margin-block:.5rem }
+:root[data-panel-expanded] .filter-panel { gap:.35rem; margin-bottom:.75rem; padding:.5rem }
 .view-controls { margin:1.25rem 0 }
 #search { flex:1; min-width:min(100%,14rem); max-width:30rem }
 .filter-panel { display:grid; gap:.7rem; margin-bottom:1.5rem }

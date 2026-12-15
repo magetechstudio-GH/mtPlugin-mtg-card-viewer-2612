@@ -776,7 +776,7 @@ test('换牌和单槽新印次核对目录及冻结缓存，库存仍保留原�
   }
 });
 
-for (const manual of [false, true]) test((manual ? '独立面板' : 'MCP') + '真实换牌鉴权、补选类别、双事件与部分换出印次守恒',
+test('MCP 真实换牌鉴权、补选类别、双事件与部分换出印次守恒',
   { timeout: 20000 }, async t => {
   const repo = mkdtempSync(join(tmpdir(), 'swap-http-'));
   t.after(() => rmSync(repo, { recursive: true, force: true }));
@@ -793,7 +793,7 @@ for (const manual of [false, true]) test((manual ? '独立面板' : 'MCP') + '�
       store: { readPrintings: name => name === 'Island' && directory },
       async getCardDetails(name) { lookups.push(name); return null; },
       async getCardPrintings(name) { lookups.push(name); return directory; } } });
-  const { server, baseUrl } = await startHttp({ projectId, token, api, manualPort: manual ? 0 : undefined });
+  const { server, baseUrl } = await startHttp({ projectId, token, api });
   t.after(() => server.close());
   const headers = { 'Content-Type': 'application/json', 'X-Viewer-Token': token, Origin: baseUrl };
   const get = async path => (await fetch(baseUrl + path, { headers })).json();
@@ -892,7 +892,7 @@ test('套牌预演补全印次，冻结提交仍校验白名单，不再查询�
   assert.deepEqual(lookups, ['Sol Ring']);
 });
 
-for (const manual of [false, true]) test((manual ? '独立面板' : 'MCP') + '套牌写鉴权、限流与双事件广播',
+test('MCP 套牌写鉴权、限流与双事件广播',
   { timeout: 10000 }, async t => {
   const token = 'test', projectId = 'fc23', origin = 'https://preview.example';
   const cache = mkdtempSync(join(tmpdir(), 'deck-events-'));
@@ -905,7 +905,7 @@ for (const manual of [false, true]) test((manual ? '独立面板' : 'MCP') + '�
       if (payload.slot_note === '过期') throw Object.assign(Error('过期'), { code: 'VAULT_CONFLICT' });
       return dryRun ? { dry_run: true } : saved;
     } } });
-  const { server, baseUrl } = await startHttp({ projectId, api, token, allowedOrigins: origin, manualPort: manual ? 0 : undefined });
+  const { server, baseUrl } = await startHttp({ projectId, api, token, allowedOrigins: origin });
   t.after(() => server.close());
   const url = baseUrl + '/api/decks/apply', headers = { 'Content-Type': 'application/json', 'X-Viewer-Token': token };
   const post = (extra, fields = {}, suffix = '') => fetch(url + suffix, { method: 'POST', headers: { ...headers, ...extra },
@@ -932,7 +932,7 @@ for (const manual of [false, true]) test((manual ? '独立面板' : 'MCP') + '�
   const events = await fetch(baseUrl + '/api/events', { headers });
   const reader = events.body.pipeThrough(new TextDecoderStream()).getReader();
   try {
-    assert.equal((await post({ Origin: origin }, { dry_run: true })).status, manual ? 403 : 200);
+    assert.equal((await post({ Origin: origin }, { dry_run: true })).status, 200);
     assert.equal((await post({}, { dry_run: true })).status, 200);
     assert.equal((await post({}, { slot_note: '过期' })).status, 409);
     assert.equal((await post({ Origin: baseUrl, 'Sec-Fetch-Site': 'same-origin' })).status, 200);
@@ -1638,54 +1638,4 @@ test('页面状态接口核验请求、更新忙碌状态并释放对应连接',
   const afterRelease = await events(page);
   server.close();
   assert.equal(await afterRelease.text(), snapshot);
-});
-
-test('独立面板仅开放指定方法和路径，忽略额外来源并提示核对终端链接', async t => {
-  const token = 'a'.repeat(64), origin = 'https://preview.example';
-  const api = { routes: new Map([
-    ['GET /api/future-read', assert.fail], ['POST /api/decks/future-write', assert.fail],
-    ['POST /api/decks', assert.fail], ['GET /api/binders/apply', assert.fail],
-    ['GET /api/decks', () => ({ decks: [] })], ['POST /api/binders/apply', assert.fail],
-  ]) };
-  const { server, baseUrl } = await startHttp({ projectId: 'abc', token, api, manualPort: 0, allowedOrigins: origin });
-  t.after(() => server.close());
-  const headers = { 'Content-Type': 'application/json', 'X-Viewer-Token': token };
-  for (const [method, path] of [['GET', '/api/future-read'], ['POST', '/api/decks/future-write'],
-    ['POST', '/api/decks'], ['GET', '/api/binders/apply']]) {
-    const res = await fetch(baseUrl + path, { method, headers });
-    assert.equal(res.status, 403);
-    assert.deepEqual(await res.json(), { error: '独立面板不支持此接口' });
-  }
-  const read = await fetch(baseUrl + '/api/decks', { headers: { ...headers, origin } });
-  assert.equal(read.status, 200);
-  assert.equal(read.headers.has('access-control-allow-origin'), false);
-  const write = await fetch(baseUrl + '/api/binders/apply', { method: 'POST', headers: { ...headers, origin }, body: '{}' });
-  assert.equal(write.status, 403);
-  assert.equal((await write.json()).error_code, 'FORBIDDEN_ORIGIN');
-  for (const path of ['/binders', '/api/decks']) {
-    const res = await fetch(baseUrl + path + '?project=other', { headers });
-    assert.equal(res.status, 409);
-    const msg = '此地址现在属于另一项目，请核对终端显示的面板链接';
-    if (path === '/binders') assert.ok((await res.text()).includes('<h1>' + msg + '</h1>'));
-    else assert.deepEqual(await res.json(), { error: msg });
-  }
-});
-
-for (const scope of ['binders', 'decks']) test(scope + ' 独立只读模式先校验令牌，再拒绝写入，不解析正文或调用处理器', async t => {
-  const token = 'b'.repeat(64);
-  let calls = 0;
-  const api = { routes: new Map([['POST /api/' + scope + '/apply', () => ++calls]]) };
-  const { server, baseUrl } = await startHttp({ projectId: 'abc', token, api, manualPort: 0, readOnly: true });
-  t.after(() => server.close());
-  for (const [key, code] of [[token, 'READ_ONLY_MODE'], ['wrong', 'VIEWER_TOKEN_INVALID']]) {
-    const res = await fetch(baseUrl + '/api/' + scope + '/apply', { method: 'POST', body: 'invalid JSON',
-      headers: { 'Content-Type': 'application/json', 'X-Viewer-Token': key, Origin: baseUrl } });
-    assert.equal(res.status, 403);
-    assert.equal((await res.json()).error_code, code);
-  }
-  const preview = await fetch(baseUrl + '/api/' + scope + '/apply', { method: 'POST', body: '{"dry_run":true}',
-    headers: { 'Content-Type': 'application/json', 'X-Viewer-Token': token } });
-  assert.equal(preview.status, 403);
-  assert.equal((await preview.json()).error_code, 'READ_ONLY_MODE');
-  assert.equal(calls, 0);
 });

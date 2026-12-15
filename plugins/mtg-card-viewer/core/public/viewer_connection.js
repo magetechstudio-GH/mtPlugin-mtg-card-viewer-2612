@@ -2,7 +2,7 @@
 
 // All three pages use the project in their link, including for reconnect probes.
 window.createViewerConnection = function ({
-  project, host, meta, manual, preserveDraft, inactive, stop, recover, onEvent, onStreamState, eventQuery, keepAliveWhenHidden,
+  project, host, meta, inactive, stop, recover, onEvent, onStreamState, eventQuery, keepAliveWhenHidden,
 }) {
   const businessConflictPaths = new Set(['/api/binders/apply', '/api/decks/apply']);
   const businessConflictResponses = new WeakSet();
@@ -10,11 +10,7 @@ window.createViewerConnection = function ({
   const offlineNotice = document.getElementById('server-offline');
   let serverOffline = false, conflict = false;
   let streamController, reconnectTimer, streamConnected = false, initial = true;
-  const conflictMessage = manual ? '此地址现在属于另一项目，请核对终端显示的面板链接。' : '该链接属于另一项目，请在当前对话重新打开';
-  if (manual) {
-    offlineNotice.textContent = '独立面板服务已断开。' + (preserveDraft ? '未保存草稿已保留。' : '') + '请在终端用原命令重新启动，本页会自动重连。';
-    document.getElementById('conflict').textContent = conflictMessage;
-  }
+  const conflictMessage = '该链接属于另一项目，请在当前对话重新打开';
   function resetOffline() {
     serverOffline = false;
     offlineNotice.hidden = true;
