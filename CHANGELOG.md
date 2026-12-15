@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.5] - 2026-12-15
+
+- Add single-transaction balanced paired deck swap (`换牌`) modal to the `/decks` toolbar (shared by both the WorkBuddy conversation viewer and standalone `manual_viewer.mjs`), enforcing equal outgoing and incoming totals, forbidding commander edits and cross-deck transfers, showing live binder/proxy/transit/precon-maybe stock hints (with double-faced front-face lookup fallback), and supporting frozen two-phase preview-then-commit with stale preview discarding and busy-state takeover protection (#64, #54).
+- Extend `deck apply --payload-stdin [--dry-run]` (`deck_edits.py`) and `deck_payload.mjs` with `op: "swap"`: full-deck canonical name and double-faced multi-alias conflict detection (`AMBIGUOUS_CARD_ALIAS`, covering incoming, outgoing, and retained main/commander slots), server-verified `upsert_cards` and fail-closed catalog printing validation for `new`/`proxy_new` (preserving exact inventory collector numbers such as `0287`), batched `CATEGORY_REQUIRED` selection for missing categories, mixed-printing partial outgoing allocation (`printing_allocations` / `AMBIGUOUS_PRINTING`), multi-order transit rejection (`TRANSIT_MULTI_ORDER`), live `binder_entries` truth for same-transaction out-and-in transfers, and preservation of notes/categories/printings on repeatable slot quantity increases.
+
 ## [1.7.4] - 2026-12-15
 
 - Add single-transaction, preview-then-commit deck slot editing (`调整槽位`) and explicit single-order transit arrival confirmation (`确认在途到货`) to the `/decks` card modal, shared by both the WorkBuddy conversation viewer and standalone `manual_viewer.mjs` with full write authentication, read-only enforcement, and graceful shutdown draining (#62, #54).
