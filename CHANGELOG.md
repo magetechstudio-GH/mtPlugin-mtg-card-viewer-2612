@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.6] - 2026-12-15
+
+- Add multilingual MTG keyword hover and keyboard-focus tooltips (`core/public/keyword_tooltips.js`) to card rules text across `/`, `/decks`, and `/binders`, covering 207 official Comprehensive Rules (CR 701/702/207.2c) keywords in English, Simplified Chinese, and Traditional Chinese with mana/tap symbol rendering inside tooltip bodies, top-layer `popover="manual"` modal support, viewport clamping, layered `Escape` dismissal, clean rules text copy (`MTGManaSymbols.extractText`), full lifecycle cleanup, and graceful host fallback (#66).
+- Preserve `zh_print_lang` across Scryfall `zhs`/`zht`, `mtgch.com`, and background Chinese prefetching (`core/scryfall_client.mjs`) so hover tooltip language matches each rendered face's language (with per-face mixed-language support and legacy-cache fallback).
+
 ## [1.7.5] - 2026-12-15
 
 - Add single-transaction balanced paired deck swap (`换牌`) modal to the `/decks` toolbar (shared by both the WorkBuddy conversation viewer and standalone `manual_viewer.mjs`), enforcing equal outgoing and incoming totals, forbidding commander edits and cross-deck transfers, showing live binder/proxy/transit/precon-maybe stock hints (with double-faced front-face lookup fallback), and supporting frozen two-phase preview-then-commit with stale preview discarding and busy-state takeover protection (#64, #54).
