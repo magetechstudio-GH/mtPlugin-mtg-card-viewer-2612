@@ -703,12 +703,12 @@ exportModal.onclose = () => {
 exportModal.onclick = e => { if (e.target === exportModal) exportModal.close(); };
 $('export-dismiss').onclick = () => exportModal.close();
 
-const editModal = $('slot-edit-modal');
+const editModal = $('slot-edit-modal'), swapModal = $('swap-modal');
 const canEditDeck = () => !manualReadOnly && Boolean(data?.deck?.is_owner_deck) &&
   !data?.migration_required && Boolean(data?.deck_edit_revision);
 let previewSeq = 0, frozenPreview = null, deckSaving = false;
 let pendingFocusDeckId = '', editBlock = '', slotCatalog = [], catalogSeq = 0;
-function isDeckEditBusy() { return editModal.open || deckSaving; }
+function isDeckEditBusy() { return Boolean(editModal?.open || swapModal?.open || deckSaving); }
 function syncEditVisibility() {
   singleton?.busyChanged();
   connection.updateStreamVisibility();
@@ -719,6 +719,7 @@ function syncDeckAccess() {
   banner.textContent = manualReadOnly ? '独立面板当前为只读模式，仅支持查看'
     : data?.migration_required ? '当前牌册数据库为旧版 Schema，请在终端执行迁移后再编辑' : '';
   banner.hidden = !banner.textContent;
+  $('open-swap').hidden = $('open-swap').disabled = !canEditDeck();
   $('edit-slot').hidden = !canEditDeck() || !selectedSlot;
 }
 const sources = {
@@ -734,7 +735,7 @@ const destinations = {
   unowned: [],
 };
 function slotOptions(id, options) {
-  const select = $(id);
+  const select = typeof id === 'string' ? $(id) : id;
   select.replaceChildren(...options.map(([key, label]) => {
     const option = el('option', label);
     option.value = key;
@@ -792,11 +793,10 @@ function showSlotContext() {
     : '该槽位含多笔或数量不匹配的在途订单，确认到货请交由 Agent 或 CLI 处理';
   updateSlotFields();
 }
-function updatePrintOptions() {
-  const item = slotCatalog[$('slot-printing').value];
+function updatePrintOptions(item = slotCatalog[$('slot-printing').value], lang = 'slot-lang', finish = 'slot-finish') {
   const choices = values => [['','未指定'], ...values.map(v => [v,v])];
-  slotOptions('slot-lang', choices(item?.langs.size ? [...item.langs] : ['en','zhs','zht','ja']));
-  slotOptions('slot-finish', choices(item?.finishes.size ? [...item.finishes] : ['nonfoil','foil','etched','glossy']));
+  slotOptions(lang, choices(item?.langs.size ? [...item.langs] : ['en','zhs','zht','ja']));
+  slotOptions(finish, choices(item?.finishes.size ? [...item.finishes] : ['nonfoil','foil','etched','glossy']));
 }
 function mergeSlotPrintings(catalog, slot, stock) {
   const versions = new Map();
@@ -898,28 +898,42 @@ const printList = rows => rows.map(printText).join('、') || '无印次';
 const transitActions = { arrived:'到货', created:'新建', merged:'合并', split:'拆分',
   unbound:'解绑', cancelled:'取消', rebound:'重新绑定' };
 function showPreview({ payload, summary, warnings }) {
-  const result = $('slot-summary');
+  const swap = payload.op === 'swap';
+  const result = $(swap ? 'swap-summary' : 'slot-summary');
   const line = (text, warning = false) => result.append(el('p', text, warning ? 'slot-warning' : ''));
   const arrive = payload.op === 'transit_arrive';
   result.replaceChildren(el('h3', arrive ? '到货预演 · 转为正版' : '变更预演'));
-  if (!arrive) {
+  if (swap) {
+    for (const row of summary.outgoing || []) {
+      const dest = destinations[row.physical_status]?.find(([key]) => key === row.out_dest);
+      line(['换出', row.en_name, states[row.physical_status] + ' ×' + row.qty, dest?.[1]].filter(Boolean).join(' · '),
+        row.out_dest === 'remove');
+    }
+    if (payload.reason) line('移除原因 · ' + payload.reason, true);
+    for (const row of summary.incoming || []) {
+      const source = sources[row.physical_status]?.find(([key]) => key === row.source);
+      line('换入 · ' + row.en_name + ' · ' + (source?.[1] || row.source) + ' ×' + row.qty);
+    }
+  } else if (!arrive) {
     line(states[selectedSlot.physical_status] + ' → ' + states[payload.status] + ' ×' + selectedSlot.qty);
     if (payload.source) line('来源 · ' + sources[payload.status].find(([key]) => key === payload.source)[1]);
     if (payload.out_dest) line('原实体 · ' + destinations[selectedSlot.physical_status].find(([key]) => key === payload.out_dest)[1]
       + (payload.reason ? ' · ' + payload.reason : ''), payload.out_dest === 'remove');
     if (payload.slot_note !== (selectedSlot.note || '')) line('槽位备注 · ' + (selectedSlot.note || '无') + ' → ' + (payload.slot_note || '清空'));
   }
+  const prefix = row => swap && row.en_name ? row.en_name + ' · ' : '';
   for (const m of summary.binder_movements || []) {
-    line(binderLocationGroups([m])[0].label + ' · ' + (m.action === 'take' ? '取出' : '退回') +
+    line(prefix(m) + binderLocationGroups([m])[0].label + ' · ' + (m.action === 'take' ? '取出' : '退回') +
       ' ×' + m.qty + ' · ' + (m.printing ? printingLabel(m.printing) : '无印次'));
   }
   for (const t of summary.transit_updates || []) {
-    line('订单 #' + t.order_id + ' · ' + (transitActions[t.action] || t.action) + ' · ' +
+    line(prefix(t) + '订单 #' + t.order_id + ' · ' + (transitActions[t.action] || t.action) + ' · ' +
       t.qty_before + ' → ' + t.qty_after + ' 张 · ' + (t.note || '无备注'));
   }
-  for (const p of summary.proxy_updates || []) line('闲置代牌 · ' + p.qty_before + ' → ' + p.qty_after + ' 张');
+  for (const p of summary.proxy_updates || []) line(prefix(p) + '闲置代牌 · ' + p.qty_before + ' → ' + p.qty_after + ' 张');
   for (const p of summary.printing_changes || []) {
-    if (p.before.length) line('原有印次将被清除或替换', true);
+    if (swap) line('印次 · ' + p.en_name);
+    else if (p.before.length) line('原有印次将被清除或替换', true);
     line('变更前 · ' + printList(p.before));
     line('变更后 · ' + printList(p.after));
   }
@@ -927,7 +941,7 @@ function showPreview({ payload, summary, warnings }) {
   result.hidden = false;
   result.scrollIntoView?.({ block:'nearest' });
 }
-function slotError(error) {
+function editErrorMessage(error, reason) {
   const { code, details } = error;
   let message = error.message;
   switch (code) {
@@ -943,7 +957,7 @@ function slotError(error) {
       break;
     case 'REASON_REQUIRED':
       message = '移除原因必填';
-      $('slot-reason').focus();
+      reason.focus();
       break;
     case 'VIEWER_TOKEN_INVALID':
       message = '服务已重启，写入令牌已失效，请刷新页面后重试';
@@ -952,13 +966,19 @@ function slotError(error) {
       message = '写入耗时超时，服务端可能已完成保存，请刷新核对最终状态';
       break;
   }
+  return message;
+}
+function blockEdit(code) {
   if (['VAULT_CONFLICT','EXTERNAL_DRIFT','VAULT_WRITE_TIMEOUT','VIEWER_TOKEN_INVALID'].includes(code)) {
     editBlock = code;
     $('slot-refresh').hidden = code === 'VIEWER_TOKEN_INVALID';
     $('slot-reload').hidden = code !== 'VIEWER_TOKEN_INVALID';
   }
+}
+function slotError(error) {
+  blockEdit(error.code);
   invalidatePreview();
-  $('slot-feedback').textContent = message;
+  $('slot-feedback').textContent = editErrorMessage(error, $('slot-reason'));
 }
 async function previewSlot(arrive) {
   if (deckSaving || editBlock || !editModal.open || !canEditDeck() || (arrive && !arrivalOrder(selectedSlot))) return;
@@ -983,6 +1003,7 @@ $('slot-reload').onclick = () => host.reload ? host.reload() : location.reload()
 function setDeckSaving(value) {
   deckSaving = value;
   syncSlotControls();
+  syncSwapControls();
   syncEditVisibility();
 }
 $('slot-confirm').onclick = async () => {
@@ -1022,6 +1043,486 @@ editModal.onclose = () => {
   syncEditVisibility();
   flushSlotEvents();
 };
+
+// Keep both sides independent so the same card can be released and acquired in one transaction.
+const swapOutgoing = new Map(), swapIncoming = new Map();
+let swapPreviewSeq = 0, frozenSwapPreview = null, swapSearchSeq = 0, swapSearchTimer;
+let swapRefreshing = false;
+const swapKey = name => name.normalize('NFC').trim().replace(/\s+/gu, ' ').split(/\/\/| \/ /)[0].trim().toLowerCase();
+const swapLabel = card => [card.zh_name, card.en_name].filter(Boolean).join(' · ');
+const mainSlots = () => data.cards.filter(c => c.role === 'main');
+const sumQty = rows => rows.reduce((sum, row) => sum + row.qty, 0);
+
+function syncSwapControls() {
+  const total = rows => [...rows.values()].reduce((sum, row) => sum + Number(row.qty.value), 0);
+  const out = total(swapOutgoing), into = total(swapIncoming);
+  $('swap-balance').textContent = '换出 ' + out + ' 张 / 换入 ' + into + ' 张';
+  $('swap-gap').textContent = out !== into ? '差 ' + Math.abs(out - into) + ' 张，换出与换入总张数必须相等'
+    : !out ? '请添加换出和换入的牌' : '';
+  const reason = [...swapOutgoing.values()].some(row =>
+    row.card.physical_status === 'genuine' && row.dest.value === 'remove');
+  $('swap-reason').required = reason;
+  $('swap-reason-row').hidden = !reason;
+  const busy = deckSaving || swapRefreshing;
+  const blocked = busy || Boolean(editBlock) || !canEditDeck() || connection.conflict;
+  $('swap-fields').disabled = $('swap-dismiss').disabled = $('swap-refresh').disabled = busy;
+  $('swap-preview').disabled = blocked || !(out > 0 && out === into);
+  $('swap-confirm').disabled = blocked || !frozenSwapPreview;
+  $('swap-refresh').hidden = !editBlock || editBlock === 'VIEWER_TOKEN_INVALID';
+  $('swap-reload').hidden = editBlock !== 'VIEWER_TOKEN_INVALID';
+}
+function invalidateSwapPreview() {
+  ++swapPreviewSeq;
+  clearSwapPreview();
+}
+function clearSwapPreview() {
+  frozenSwapPreview = null;
+  $('swap-summary').replaceChildren();
+  $('swap-summary').hidden = true;
+  if (!editBlock) $('swap-feedback').textContent = '';
+  syncSwapControls();
+}
+function swapPickers() {
+  const slots = mainSlots();
+  for (const [id, label, rows] of [['swap-out','选择要换出的主牌',swapOutgoing],['swap-in','从当前主牌快速添加',swapIncoming]]) {
+    slotOptions(id, [['', label], ...slots.filter(c => !rows.has(swapKey(c.en_name)))
+      .map(c => [c.en_name, swapLabel(c) + ' ×' + c.qty])]);
+  }
+}
+function swapField(parent, label, name, options, wide = false) {
+  const wrap = el('label', '', wide ? 'slot-wide' : '');
+  const input = el(options ? 'select' : 'input', '', 'swap-' + name);
+  wrap.append(el('span', label), input);
+  parent.append(wrap);
+  if (options) {
+    slotOptions(input, options);
+    input.onchange = invalidateSwapPreview;
+  } else {
+    input.maxLength = 300;
+    input.oninput = invalidateSwapPreview;
+  }
+  return { wrap, input };
+}
+function swapNumber(parent, label, name, min, max) {
+  const { input } = swapField(parent, label, name);
+  input.type = 'number';
+  input.min = input.value = String(min);
+  input.step = '1';
+  if (max != null) input.max = String(max);
+  return input;
+}
+function swapRow(card, rows, container) {
+  const key = swapKey(card.en_name);
+  const box = el('article', '', 'swap-row slot-grid');
+  const header = el('div', '', 'bar slot-wide'), remove = el('button', '删除', 'swap-remove');
+  remove.type = 'button';
+  remove.setAttribute('aria-label', '删除' + swapLabel(card));
+  remove.onclick = () => {
+    rows.delete(key);
+    box.remove();
+    swapPickers();
+    invalidateSwapPreview();
+  };
+  const title = el('strong', swapLabel(card));
+  header.append(title, remove);
+  box.append(header);
+  $(container).append(box);
+  const row = { card, box, title };
+  rows.set(key, row);
+  return row;
+}
+function printingSpec({ set_code, collector_number, lang = '', finish = '' }) {
+  return { set_code, collector_number, lang, finish };
+}
+function allocationGroups(slot) {
+  const groups = (slot.printings || []).map(p => ({ ...printingSpec(p), available:p.qty }));
+  const remaining = slot.qty - sumQty(slot.printings || []);
+  if (remaining > 0 && groups.length) groups.push({ unassigned:true, available:remaining });
+  return groups;
+}
+function updateAllocations(row, candidates) {
+  const qty = Number(row.qty.value);
+  const groups = candidates || allocationGroups(row.card);
+  const needed = candidates || (qty < row.card.qty && groups.length > 1);
+  row.allocations.hidden = !needed;
+  if (!needed) return;
+  if (!row.parts || candidates) {
+    row.allocations.replaceChildren(el('strong','分配换出印次'));
+    row.parts = groups.map(group => {
+      const label = group.unassigned ? '未标注版本' : printingLabel(group);
+      const input = swapNumber(row.allocations, label + '（可用 ' + group.available + '）', 'allocation', 0, group.available);
+      input.oninput = () => { updateAllocationCount(row); invalidateSwapPreview(); };
+      return { input, spec:group.unassigned ? { unassigned:true } : printingSpec(group) };
+    });
+    row.count = el('p');
+    row.allocations.append(row.count);
+  }
+  updateAllocationCount(row);
+}
+function updateAllocationCount(row) {
+  const total = row.parts.reduce((sum, part) => sum + Number(part.input.value), 0);
+  row.count.textContent = '已分配 ' + total + ' / 需换出 ' + row.qty.value + ' 张';
+  row.count.className = total === Number(row.qty.value) ? '' : 'slot-warning';
+}
+function setOutgoingSlot(row, slot) {
+  if (!slot) {
+    row.missing = true;
+    row.title.textContent = swapLabel(row.card) + ' · 已不在主牌中，请删除';
+    return;
+  }
+  row.missing = false;
+  const status = slot.physical_status;
+  row.title.textContent = swapLabel(slot) + ' · ' + states[status] + ' ×' + slot.qty;
+  row.qty.max = String(slot.qty);
+  if (row.card.physical_status !== status || !row.dest.children.length) {
+    slotOptions(row.dest, destinations[status]);
+    row.destRow.hidden = status === 'unowned';
+  }
+  if (JSON.stringify(allocationGroups(row.card)) !== JSON.stringify(allocationGroups(slot))) row.parts = null;
+  row.card = slot;
+  updateAllocations(row);
+}
+function addOutgoing(card) {
+  if (swapOutgoing.has(swapKey(card.en_name))) return;
+  const row = swapRow(card, swapOutgoing, 'swap-outgoing');
+  row.qty = swapNumber(row.box, '换出张数', 'qty', 1, card.qty);
+  const dest = swapField(row.box, '原实体去向', 'dest', []);
+  row.dest = dest.input;
+  row.destRow = dest.wrap;
+  row.allocations = el('div', '', 'swap-allocations slot-wide');
+  row.box.append(row.allocations);
+  row.qty.oninput = () => { updateAllocations(row); invalidateSwapPreview(); };
+  setOutgoingSlot(row, card);
+  swapPickers();
+  invalidateSwapPreview();
+}
+
+function updateIncoming(row) {
+  const source = row.source.value;
+  row.transitRow.hidden = source !== 'in_transit';
+  row.printing.disabled = source === 'unowned';
+  row.attributes.hidden = row.printing.disabled || !row.printing.value;
+  row.hint.textContent = ['binder','idle_proxy','in_transit'].includes(source)
+    ? '指定版本时按系列、编号、语言和工艺核验实物库存' : '';
+  row.shortage.textContent = source === 'binder' && row.available < Number(row.qty.value)
+    ? '卡本库存不足，当前可用 ' + row.available + ' 张。同名牌先换出再换入，以预演为准。' : '';
+}
+function showSwapStock(row, stock) {
+  const locations = binderLocationGroups(stock.binder_entries);
+  row.available = sumQty(locations);
+  const transit = (stock.in_transit_items || []).filter(order => order.target_deck_id == null);
+  row.stock.replaceChildren(el('p', [
+    ...locations.map(g => g.label + ' ×' + g.qty),
+    ...(!locations.length ? ['卡本 0 张'] : []),
+    '闲置代牌 ' + sumQty(stock.idle_proxies || []) + ' 张', '通用在途 ' + sumQty(transit) + ' 张',
+  ].join(' · ')));
+  for (const item of stock.precon_maybe_items || []) {
+    row.stock.append(badge('可能存在（预组：' + item.precon_sources + '）'));
+  }
+  updateIncoming(row);
+}
+function swapVersions(row, catalog, stock) {
+  // Keep an explicit choice stable when the other request completes or stock changes.
+  const previous = row.versions?.[row.printing.value];
+  row.versions = mergeSlotPrintings(catalog, {}, stock);
+  let index = previous ? row.versions.findIndex(p => p.set_code === previous.set_code &&
+    p.collector_number === previous.collector_number) : -1;
+  if (previous && index < 0) index = row.versions.push({ ...previous, sources:new Set(['原选择']) }) - 1;
+  slotOptions(row.printing, [['','自动跟随来源'], ...row.versions.map((p,i) =>
+    [String(i), [printingLabel(p),p.set_name,...p.sources].filter(Boolean).join(' · ')])]);
+  if (previous) {
+    row.printing.value = String(index);
+    const version = row.versions[index], lang = row.lang.value, finish = row.finish.value;
+    if (lang) version.langs.add(lang);
+    if (finish) version.finishes.add(finish);
+    updatePrintOptions(version, row.lang, row.finish);
+    row.lang.value = lang;
+    row.finish.value = finish;
+  }
+  updateIncoming(row);
+}
+function loadSwapStock(row) {
+  const seq = ++row.stockSeq, query = { name:row.card.en_name };
+  const current = () => seq === row.stockSeq && swapIncoming.get(swapKey(query.name)) === row;
+  row.stock.textContent = '正在读取库存…';
+  row.available = undefined;
+  updateIncoming(row);
+  row.printStatus.textContent = '正在读取版本…';
+  let stock = {}, catalog = [];
+  void api('stock', query).then(async result => {
+    if (!current()) return;
+    if (result?.found === false && query.name.includes(' // ')) {
+      result = await api('stock', { name:query.name.split(' // ')[0].trim() });
+      if (!current()) return;
+    }
+    if (result.error) throw Error(result.error);
+    stock = result;
+    showSwapStock(row, stock);
+    swapVersions(row, catalog, stock);
+  }).catch(error => {
+    if (current()) row.stock.textContent = '库存读取失败 · ' + error.message;
+  });
+  void api('card/printings', query).then(result => {
+    if (!current()) return;
+    catalog = result.printings || [];
+    swapVersions(row, catalog, stock);
+    row.printStatus.textContent = result.error ? '版本目录读取失败 · ' + result.error
+      : result.truncated ? '仅显示部分印刷版本' : '';
+  }).catch(error => {
+    if (current()) row.printStatus.textContent = '版本目录读取失败 · ' + error.message;
+  });
+}
+function addIncoming(card) {
+  clearSwapSearch();
+  if (swapIncoming.has(swapKey(card.en_name))) {
+    $('swap-feedback').textContent = '该牌已在换入清单中，请直接调整张数';
+    return;
+  }
+  const row = swapRow(card, swapIncoming, 'swap-incoming');
+  row.stockSeq = 0;
+  row.stock = el('div', '', 'slot-wide');
+  row.shortage = el('p', '', 'slot-wide slot-warning');
+  row.box.append(row.stock, row.shortage);
+  row.qty = swapNumber(row.box, '换入张数', 'qty', 1);
+  row.source = swapField(row.box, '来源', 'source', Object.values(sources).flat()).input;
+  const category = swapField(row.box, '新牌类别（必填）', 'category',
+    [['','请选择类别'], ...categories.slice(1).map(c => [c,c])], true);
+  row.category = category.input;
+  row.categoryRow = category.wrap;
+  row.categoryRow.hidden = true;
+  const transit = swapField(row.box, '在途备注（可选）', 'transit-note', null, true);
+  row.transit = transit.input;
+  row.transitRow = transit.wrap;
+  row.note = swapField(row.box, '槽位备注（可选）', 'note', null, true).input;
+  row.printing = swapField(row.box, '印刷版本（可选）', 'printing', [['','自动跟随来源']], true).input;
+  row.attributes = el('div', '', 'slot-grid slot-wide');
+  row.lang = swapField(row.attributes, '语言', 'lang', []).input;
+  row.finish = swapField(row.attributes, '工艺', 'finish', []).input;
+  row.hint = el('small', '', 'slot-wide');
+  row.printStatus = el('p', '', 'slot-wide meta');
+  row.box.append(row.attributes, row.hint, row.printStatus);
+  row.printing.onchange = () => {
+    if (row.printing.value) updatePrintOptions(row.versions[row.printing.value], row.lang, row.finish);
+    updateIncoming(row);
+    invalidateSwapPreview();
+  };
+  row.qty.oninput = row.source.onchange = () => { updateIncoming(row); invalidateSwapPreview(); };
+  updateIncoming(row);
+  loadSwapStock(row);
+  swapPickers();
+  invalidateSwapPreview();
+}
+function clearSwapSearch() {
+  ++swapSearchSeq;
+  clearTimeout(swapSearchTimer);
+  $('swap-search').value = '';
+  $('swap-results').replaceChildren();
+}
+$('swap-search').oninput = () => {
+  const seq = ++swapSearchSeq, q = $('swap-search').value.trim(), results = $('swap-results');
+  clearTimeout(swapSearchTimer);
+  results.replaceChildren();
+  invalidateSwapPreview();
+  if (!q) return;
+  swapSearchTimer = setTimeout(async () => {
+    if (seq !== swapSearchSeq) return;
+    try {
+      const res = await api('search', {q});
+      if (seq !== swapSearchSeq) return;
+      for (const card of res.results) {
+        const button = el('button', swapLabel(card));
+        button.type = 'button';
+        button.onclick = () => addIncoming(card);
+        results.append(button);
+      }
+      if (!res.results.length) results.textContent = '未找到此牌，请核对牌名';
+    } catch (error) { if (seq === swapSearchSeq) results.textContent = error.message; }
+  }, 200);
+};
+for (const [id, add] of [['swap-out',addOutgoing],['swap-in',addIncoming]]) {
+  $(id).onchange = () => {
+    const card = mainSlots().find(c => c.en_name === $(id).value);
+    if (card) add(card);
+  };
+}
+$('swap-reason').oninput = invalidateSwapPreview;
+
+function checkSwapField(field, valid, message) {
+  if (valid) return;
+  field.focus();
+  throw Error(message);
+}
+function swapQuantity(field) {
+  const qty = Number(field.value);
+  checkSwapField(field, field.value !== '' && Number.isSafeInteger(qty) && qty >= Number(field.min) &&
+    (!field.max || qty <= Number(field.max)), '请按可用张数填写整数数量');
+  return qty;
+}
+function swapPayload() {
+  const outgoing = [...swapOutgoing.values()].map(row => {
+    if (row.missing) throw Error('请删除已不在主牌中的换出项');
+    const qty = swapQuantity(row.qty);
+    const item = { en_name:row.card.en_name, role:'main', qty, out_dest:row.dest.value || null };
+    if (row.card.physical_status === 'in_transit') checkSwapField(row.dest, item.out_dest, '请选择在途订单去向');
+    if (!row.allocations.hidden) {
+      item.printing_allocations = row.parts.map(p => ({ ...p.spec, qty:swapQuantity(p.input) })).filter(p => p.qty);
+      checkSwapField(row.parts[0].input, sumQty(item.printing_allocations) === qty, '印次分配总数必须等于该项换出张数');
+    }
+    return item;
+  });
+  const incoming = [...swapIncoming.values()].map(row => {
+    const qty = swapQuantity(row.qty), source = row.source.value;
+    const item = { en_name:row.card.en_name, role:'main', qty, source };
+    if (!row.categoryRow.hidden) {
+      checkSwapField(row.category, row.category.value, '请补选新牌类别');
+      item.category = row.category.value;
+    }
+    if (row.note.value) item.note = row.note.value;
+    if (source === 'in_transit' && row.transit.value) item.transit_note = row.transit.value;
+    if (source !== 'unowned' && row.printing.value) {
+      const version = row.versions[row.printing.value];
+      item.printing = { ...printingSpec(version), lang:row.lang.value, finish:row.finish.value, qty };
+    }
+    return item;
+  });
+  const payload = { op:'swap', deck_id:data.deck.deck_id, expected_revision:data.deck_edit_revision, outgoing, incoming };
+  const reason = $('swap-reason');
+  if (reason.required) {
+    checkSwapField(reason, reason.value.trim(), '移除原因必填');
+    payload.reason = reason.value.trim();
+  }
+  return payload;
+}
+function swapError(error) {
+  blockEdit(error.code);
+  invalidateSwapPreview();
+  const { code, details } = error;
+  let message = editErrorMessage(error, $('swap-reason'));
+  if (code === 'CATEGORY_REQUIRED') {
+    let first;
+    for (const name of details.cards) {
+      const row = swapIncoming.get(swapKey(name));
+      if (!row) continue;
+      row.categoryRow.hidden = false;
+      first ||= row.category;
+    }
+    first?.focus();
+    message = '请补选新牌类别后重新预演 · ' + details.cards.join('、');
+  } else if (code === 'AMBIGUOUS_PRINTING' && details?.en_name) {
+    const key = swapKey(details.en_name);
+    if (details.side === 'source') {
+      swapIncoming.get(key)?.printing.focus();
+      message = details.en_name + ' 的来源包含多个印次，请指定换入版本';
+    } else {
+      const row = swapOutgoing.get(key);
+      if (row && details.candidates?.length) {
+        updateAllocations(row, details.candidates);
+        row.parts[0].input.focus();
+      }
+      message = '请分配换出印次 · ' + details.en_name;
+    }
+  } else if (code === 'AMBIGUOUS_CARD_ALIAS') {
+    message = '牌库存在双面牌多个别名，请交由 Agent 或 CLI 核对 · ' + details.candidates.join('、');
+  } else if (code === 'TRANSIT_MULTI_ORDER') {
+    message = '多笔在途订单无法唯一对应，请交由 Agent 或 CLI 核对 · ' + error.message;
+  } else if (code === 'STATUS_MISMATCH') {
+    message = '同一槽位不能混存不同实体状态，请调整换入来源或整槽换出';
+  }
+  $('swap-feedback').textContent = message;
+}
+$('swap-preview').onclick = async () => {
+  if (!swapModal.open || $('swap-preview').disabled) return;
+  const seq = ++swapPreviewSeq;
+  clearSwapPreview();
+  try {
+    const payload = swapPayload();
+    $('swap-feedback').textContent = '正在预演…';
+    const res = await api('decks/apply', {}, { ...payload, dry_run:true });
+    if (seq !== swapPreviewSeq || !swapModal.open) return;
+    frozenSwapPreview = { payload:res.normalized_payload, expected_revision:payload.expected_revision };
+    showPreview({ ...frozenSwapPreview, summary:res.summary, warnings:res.warnings || [] });
+    $('swap-feedback').textContent = '';
+    syncSwapControls();
+  } catch (error) { if (seq === swapPreviewSeq && swapModal.open) swapError(error); }
+};
+$('swap-confirm').onclick = async () => {
+  if (!swapModal.open || !frozenSwapPreview || $('swap-confirm').disabled || deckSaving) return;
+  const { payload, expected_revision } = frozenSwapPreview;
+  const seq = swapPreviewSeq;
+  let failure;
+  setDeckSaving(true);
+  $('swap-feedback').textContent = '正在写入…';
+  try {
+    await api('decks/apply', {}, { ...payload, expected_revision, dry_run:false, skip_enrich:true });
+    if (seq !== swapPreviewSeq) return;
+    swapModal.close();
+    await refreshOpenSlot(true);
+  } catch (error) {
+    if (seq === swapPreviewSeq) failure = error;
+  } finally {
+    setDeckSaving(false);
+    if (failure) swapError(failure);
+    flushSlotEvents();
+  }
+};
+$('swap-refresh').onclick = async () => {
+  if (swapRefreshing || deckSaving || !swapModal.open) return;
+  swapRefreshing = true;
+  invalidateSwapPreview();
+  const seq = ++deckSeq;
+  pendingBinderRefresh = false;
+  clearTimeout(timer);
+  $('swap-feedback').textContent = '正在刷新…';
+  try {
+    const result = await api('deck', { id:data.deck.deck_id });
+    if (seq !== deckSeq || !swapModal.open) return;
+    if (!result.deck) throw Error('项目尚未建册');
+    applyDeck(result, seq, false);
+    if (!canEditDeck()) {
+      swapModal.close();
+      $('deck-status').textContent = '该套牌已不可编辑';
+      return;
+    }
+    const slots = mainSlots();
+    for (const row of swapOutgoing.values()) setOutgoingSlot(row, slots.find(c => c.en_name === row.card.en_name));
+    for (const row of swapIncoming.values()) loadSwapStock(row);
+    swapPickers();
+    $('swap-feedback').textContent = '已刷新最新数据，请核对换牌清单后重新预演';
+  } catch (error) {
+    if (seq === deckSeq) swapError(error);
+  } finally {
+    if (seq === deckSeq) {
+      swapRefreshing = false;
+      syncSwapControls();
+    }
+  }
+};
+$('open-swap').onclick = () => {
+  if (!canEditDeck() || isDeckEditBusy()) return;
+  $('swap-deck').textContent = data.deck.title;
+  $('swap-reason').value = '';
+  $('swap-feedback').textContent = editBlock ? '请先刷新并核对最新数据' : '';
+  swapPickers();
+  invalidateSwapPreview();
+  swapModal.showModal();
+  syncEditVisibility();
+};
+$('swap-reload').onclick = $('slot-reload').onclick;
+$('swap-dismiss').onclick = () => { if (!deckSaving && !swapRefreshing) swapModal.close(); };
+swapModal.oncancel = event => { if (deckSaving || swapRefreshing) event.preventDefault(); };
+swapModal.onclose = () => {
+  if (swapModal.open) return;
+  swapRefreshing = false;
+  clearSwapSearch();
+  swapOutgoing.clear();
+  swapIncoming.clear();
+  $('swap-outgoing').replaceChildren();
+  $('swap-incoming').replaceChildren();
+  invalidateSwapPreview();
+  syncEditVisibility();
+  flushSlotEvents();
+};
+
 function flushSlotEvents() {
   if (hiddenPage || isDeckEditBusy() || singleton?.isDormant() || connection.conflict || connection.offline) return;
   if (pendingFocusDeckId) {
@@ -1051,7 +1552,7 @@ async function refreshOpenSlot(saved) {
   try {
     const result = await api('deck', { id:data.deck.deck_id });
     if (seq !== deckSeq || (editing && !editModal.open)) return;
-    if (!editing && editModal.open) { pendingBinderRefresh = true; return; }
+    if (!editing && (editModal.open || swapModal.open)) { pendingBinderRefresh = true; return; }
     const previous = selectedSlot;
     if (!result.deck) throw Error('项目尚未建册');
     applyDeck(result, seq, false);
@@ -1356,7 +1857,8 @@ document.addEventListener('keydown', e => {
 });
 function refreshSelectedDeck() {
   const deckId = data?.deck?.deck_id;
-  if (!deckId || document.hidden || hiddenPage || singleton?.isDormant() || connection.offline || connection.conflict) return;
+  if (!deckId || hiddenPage || singleton?.isDormant() || connection.offline || connection.conflict) return;
+  if (document.hidden && !isDeckEditBusy()) return;
   if (isDeckEditBusy() || modal.open || exportModal.open) pendingBinderRefresh = true;
   else void selectDeck(deckId);
 }
@@ -1421,6 +1923,8 @@ function onSuspend() {
   ++deckSeq; ++listSeq; ++modalSeq;
   invalidatePreview();
   if (editModal.open) editModal.close();
+  invalidateSwapPreview();
+  if (swapModal.open) swapModal.close();
   clearRefreshes();
   clearTimeout(timer); connection.stopStream(); clearImages();
   if (modal.open) modal.close();
@@ -1448,7 +1952,8 @@ const singleton = window.MTGViewerSingleton?.createController({
 const navigationGuard = {
   canNavigateSameWindow: () => !isDeckEditBusy(),
   onSameWindowBlocked() {
-    const message = '请先完成或关闭当前槽位调整弹窗，再切换页面';
+    const message = swapModal.open ? '请先完成或关闭换牌弹窗，再切换页面' : '请先完成或关闭当前槽位调整弹窗，再切换页面';
+    if (swapModal.open) $('swap-feedback').textContent = message;
     $('deck-status').textContent = message;
     if (editModal.open) $('slot-feedback').textContent = message;
   },

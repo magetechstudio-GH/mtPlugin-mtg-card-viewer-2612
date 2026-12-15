@@ -111,7 +111,7 @@ function element(tag) {
 }
 
 const reply = data => ({ok:true,json:async()=>structuredClone(data)});
-async function startPanel(detail, { apply, printings = [], stock = {}, pageServer, imageResponse, urlClass = URL, deckList = () => [deck], deckDetail = () => detail, host, singleton, events, health = assert.fail, search = '?deck=01&project=p', metaValue = 'p', viewerMode = 'mcp' } = {}) {
+async function startPanel(detail, { apply, searchCards, printings = [], stock = {}, pageServer, imageResponse, urlClass = URL, deckList = () => [deck], deckDetail = () => detail, host, singleton, events, health = assert.fail, search = '?deck=01&project=p', metaValue = 'p', viewerMode = 'mcp' } = {}) {
   const nodes = new Map(), observed = new Set(), timers = [], calls = [], signals = [], pending = [];
   const listeners = new Map();
   const get = id => {
@@ -144,8 +144,9 @@ async function startPanel(detail, { apply, printings = [], stock = {}, pageServe
         assert.equal(opts.headers['X-Viewer-Token'],metaValue);
         return apply(JSON.parse(opts.body));
       }
-      if (u.pathname === '/api/card/printings') return reply({ printings });
-      if (u.pathname === '/api/stock') return reply(stock);
+      if (u.pathname === '/api/card/printings') return reply(Array.isArray(printings) ? { printings } : printings);
+      if (u.pathname === '/api/search') return reply({ results:await searchCards(u.searchParams.get('q')) });
+      if (u.pathname === '/api/stock') return reply(typeof stock === 'function' ? await stock(u.searchParams.get('name')) : stock);
       if (pageServer && ['/api/events','/api/viewer-page'].includes(u.pathname)) return pageServer(path, opts);
       if (u.pathname === '/api/health') return health(u.searchParams);
       if (u.pathname === '/api/events') { eventSignal = opts.signal; return events ? events(opts) : new Promise(()=>{}); }
@@ -1553,11 +1554,19 @@ test('调整槽位只对有修订号的本人套牌开放，旧库和只读面�
   ]) {
     const {get,context} = await editPanel({...editable(),...extra},preview,{viewerMode});
     assert.equal(get('edit-slot').hidden,!enabled);
+    assert.equal(get('open-swap').hidden,!enabled);
+    assert.equal(get('open-swap').disabled,!enabled);
+    get('open-swap').click();
+    assert.ok(!get('swap-modal').open); // 只读或单槽编辑中
     assert.equal(Boolean(get('slot-edit-modal').open),enabled);
     assert.equal(get('readonly-mode-banner').hidden,!message);
     assert.equal(get('readonly-mode-banner').textContent,message);
     if (enabled) {
       get('slot-dismiss').click();
+      get('card-modal').close();
+      get('open-swap').click();
+      assert.ok(get('swap-modal').open);
+      get('swap-dismiss').click();
       void context.openCard('Other');
       assert.equal(get('edit-slot').hidden,true);
     }
@@ -1893,4 +1902,394 @@ test('写入中收到双页事件和聚焦命令，保存回读后才切换套�
   assert.deepEqual(calls.filter(u=>u.pathname === '/api/deck').map(u=>u.searchParams.get('id')),['01','01','02']);
   assert.equal(busy.at(-1),false);
   assert.ok(busy.slice(0,-1).every(Boolean));
+});
+
+function changeSwap(input, value) {
+  input.value = String(value);
+  return (input.oninput || input.onchange)();
+}
+async function swapPanel(detail = editable(), response = preview, options = {}) {
+  const requests = [];
+  const panel = await startPanel(detail, { ...options, apply(body) {
+    requests.push(body);
+    return response(body);
+  }});
+  const {get,timers} = panel;
+  get('open-swap').click();
+  const pick = (side, name = 'Island') => changeSwap(get('swap-' + side),name);
+  const field = (side, key, index = 0) => get(side === 'out' ? 'swap-outgoing' : 'swap-incoming')
+    .children[index].querySelector('.swap-' + key);
+  const search = q => {
+    changeSwap(get('swap-search'), q);
+    assert.equal(timers.at(-1).ms,200);
+    return timers.at(-1).fn();
+  };
+  return {...panel,requests,pick,field,search};
+}
+
+test('换牌入口与双栏、主牌选择、同侧去重、张数平衡和删除', async () => {
+  assert.match(html,/id="open-swap"[^>]*>换牌<\/button>\s*<button id="export-text"/);
+  assert.match(html,/<dialog id="swap-modal" aria-labelledby="swap-heading">/);
+  assert.match(asset('decks.css'),/\.swap-columns \{ display:grid; grid-template-columns:repeat\(2,/);
+  assert.match(asset('decks.css'),/@media \(max-width:720px\) \{\s*\.swap-columns \{ grid-template-columns:minmax\(0,1fr\)/);
+  const detail = editable({qty:2,zh_name:'海岛'});
+  detail.cards.push(slot('Commander','主将',4,{role:'commander'}));
+  const {get,field,pick,requests} = await swapPanel(detail);
+  for (const side of ['out','in']) {
+    assert.deepEqual(get('swap-' + side).children.map(o => o.value),['','Island']);
+    pick(side,'Commander');
+  }
+  assert.ok(get('swap-preview').disabled);
+  pick('out'); pick('out');
+  assert.equal(get('swap-outgoing').children.length,1);
+  assert.match(get('swap-outgoing').textContent,/海岛.*Island.*正版 ×2/);
+  changeSwap(field('out','qty'),2);
+  pick('in'); pick('in');
+  assert.equal(get('swap-incoming').children.length,1);
+  assert.match(get('swap-balance').textContent,/换出 2 张 \/ 换入 1 张/);
+  assert.match(get('swap-gap').textContent,/差 1 张/);
+  await get('swap-preview').click();
+  assert.equal(requests.length,0);
+  changeSwap(field('in','qty'),2);
+  assert.equal(get('swap-preview').disabled,false);
+  assert.deepEqual(field('in','source').children.map(o=>o.value),
+    ['binder','new','idle_proxy','proxy_new','in_transit','unowned']);
+  await get('swap-preview').click();
+  assert.equal(get('swap-confirm').disabled,false);
+  field('out','remove').click();
+  assert.ok(get('swap-confirm').disabled && get('swap-preview').disabled);
+  field('in','remove').click();
+  assert.equal(get('swap-incoming').children.length,0);
+  assert.equal(get('swap-out').children[1].value,'Island');
+});
+
+test('换牌预演展示两侧和库存变动，旧预演迟到无效，按冻结的规范载荷和原修订号写入一次', async () => {
+  let release, save;
+  const version = {...printing('m21','265'),lang:'en',finish:'foil'};
+  const summary = {
+    outgoing:[{en_name:'Island',physical_status:'genuine',qty:1,out_dest:'binder'}],
+    incoming:[{en_name:'Forest',physical_status:'genuine',qty:1,source:'binder'}],
+    binder_movements:[{en_name:'Forest',action:'take',binder_id:'b',binder_name:'绿本',page:2,pocket:4,qty:1,printing:version},
+      {en_name:'Island',action:'return',binder_id:null,qty:1}],
+    printing_changes:[{en_name:'Forest',before:[],after:[version]}],
+    proxy_updates:[{en_name:'Island',qty_before:0,qty_after:1}],
+    transit_updates:[{en_name:'Forest',order_id:3,action:'rebound',qty_before:1,qty_after:1,note:'到店'}],
+  };
+  const detail = editable();
+  detail.cards.push(slot('Forest','地牌',0));
+  const {get,pick,field,requests,context,calls} = await swapPanel(detail, body => {
+    if (!body.dry_run) return new Promise(resolve => { save = () => resolve(reply({deck_edit_revision:nextRevision})); });
+    if (!body.incoming[0].note) return new Promise(resolve => { release = () => resolve(preview(body,{},['已过期'])); });
+    return preview({...body,upsert_cards:[],incoming:[{...body.incoming[0],note:body.incoming[0].note.trim()}]},summary,['库存警告']);
+  });
+  pick('out'); pick('in','Forest');
+  const old = get('swap-preview').click();
+  changeSwap(field('in','note'),' 留意 ');
+  await get('swap-preview').click();
+  release(); await old;
+  assert.deepEqual(requests[0],{op:'swap',deck_id:'01',expected_revision:revision,dry_run:true,
+    outgoing:[{en_name:'Island',role:'main',qty:1,out_dest:'binder'}],
+    incoming:[{en_name:'Forest',role:'main',qty:1,source:'binder'}]});
+  const text = get('swap-summary').textContent;
+  for (const pattern of [/换出.*Island/,/换入.*Forest/,/绿本 P2-#4 · 取出 ×1/,/未入册牌仓 · 退回/,
+    /变更前 · 无印次/,/变更后 · M21 #265/,/闲置代牌 · 0 → 1/,/订单 #3 · 重新绑定/,/库存警告/]) assert.match(text,pattern);
+  assert.doesNotMatch(text,/已过期/);
+  for (const [input,value] of [[field('in','source'),'new'],[field('in','note'),' 新备注 '],[field('out','dest'),'remove'],
+    [get('swap-reason'),'折损'],[field('out','dest'),'binder']]) {
+    changeSwap(input,value);
+    assert.ok(get('swap-summary').hidden && get('swap-confirm').disabled);
+    await get('swap-confirm').click();
+    if (value !== 'remove') await get('swap-preview').click();
+  }
+  assert.ok(requests.every(row => row.dry_run));
+  runInNewContext('data.deck_edit_revision = "c".repeat(64)',context);
+  const writing = get('swap-confirm').click();
+  assert.ok(get('swap-fields').disabled && get('swap-confirm').disabled);
+  get('swap-dismiss').click();
+  await get('swap-confirm').click();
+  assert.ok(get('swap-modal').open);
+  assert.equal(requests.filter(r => !r.dry_run).length,1);
+  assert.deepEqual(requests.at(-1),{...requests[0],upsert_cards:[],dry_run:false,skip_enrich:true,
+    incoming:[{...requests[0].incoming[0],source:'new',note:'新备注'}]});
+  context.receiveEvent('deck_updated',{}); context.receiveEvent('binder_updated',{});
+  save(); await writing;
+  assert.equal(get('swap-modal').open,false);
+  assert.equal(calls.filter(u=>u.pathname === '/api/deck').length,2);
+  assert.match(get('deck-status').textContent,/套牌已更新.*战术指导/);
+});
+
+test('搜索迟到丢弃，批量补选新牌类别，双面牌按正面名匹配并去重', async () => {
+  let release;
+  const cards = ['Front // Back','Forest'];
+  const {get,pick,search,field,requests} = await swapPanel(editable({qty:2}),body =>
+    body.incoming.every(r=>r.category) ? preview(body) : rejected(400,'CATEGORY_REQUIRED',{cards}),{
+    searchCards:q=>q === 'old' ? new Promise(resolve=>{release=()=>resolve([{en_name:'Old'}]);}) : [{en_name:q}],
+  });
+  pick('out'); changeSwap(field('out','qty'),2);
+  const old = search('old');
+  await search('Front');
+  release(); await old;
+  assert.equal(get('swap-results').textContent,'Front');
+  get('swap-results').children[0].click();
+  for (const name of cards) {
+    await search(name);
+    get('swap-results').children[0].click();
+  }
+  assert.equal(get('swap-incoming').children.length,2);
+  const labels = get('swap-incoming').children.map(row => row.children.find(c => c.querySelector('.swap-category')));
+  assert.ok(labels.every(c=>c.hidden));
+  changeSwap(field('in','source'),'new'); changeSwap(field('in','source',1),'new');
+  await get('swap-preview').click();
+  assert.ok(labels.every(c=>!c.hidden));
+  assert.ok(field('in','category').focused);
+  assert.deepEqual(field('in','category').children.map(c=>c.value),['','生物','鹏洛客','结界','神器','瞬间与法术','战役','地牌']);
+  changeSwap(field('in','category'),'生物'); changeSwap(field('in','category',1),'地牌');
+  await get('swap-preview').click();
+  assert.deepEqual(requests.at(-1).incoming.map(r=>r.category),['生物','地牌']);
+  assert.equal(get('swap-confirm').disabled,false);
+  changeSwap(field('in','category'),'神器');
+  assert.ok(get('swap-confirm').disabled);
+});
+
+test('部分换出自动展开混合印次，校验分配总数和可用量，整槽不传分配', async () => {
+  const version = {...printing('m21','265',2),lang:'en',finish:'foil'};
+  for (const extra of [[],[printing('abc','9')]]) {
+    const {get,pick,field,requests} = await swapPanel(editable({qty:3,printings:[version,...extra]}));
+    pick('out'); pick('in');
+    const box = field('out','allocations'), first = field('out','allocation');
+    assert.equal(box.hidden,false);
+    assert.match(box.textContent,/M21 #265.*可用 2.*已分配 0 \/ 需换出 1 张/);
+    assert.match(box.textContent,extra.length ? /ABC #9/ : /未标注版本/);
+    await get('swap-preview').click();
+    assert.match(get('swap-feedback').textContent,/分配总数/);
+    changeSwap(first,3);
+    await get('swap-preview').click();
+    assert.equal(requests.length,0);
+    changeSwap(first,1);
+    await get('swap-preview').click();
+    assert.deepEqual(requests[0].outgoing[0].printing_allocations,[{...version,qty:1}]);
+    changeSwap(first,0);
+    assert.ok(get('swap-confirm').disabled);
+    changeSwap(field('out','qty'),3); changeSwap(field('in','qty'),3);
+    assert.equal(box.hidden,true);
+    await get('swap-preview').click();
+    assert.ok(!('printing_allocations' in requests[1].outgoing[0]));
+  }
+});
+
+test('换牌按双面牌全名查无库存时回查前脸，保留库内位置、原始印次与预组提示', async () => {
+  const full = 'Front // Back';
+  const exact = {set_code:'m21',collector_number:'0287',lang:'fr',finish:'etched'};
+  const {get,search,field,calls,pick,requests} = await swapPanel(editable(),preview,{
+    searchCards:()=>[{en_name:full}],
+    stock:name=>name === full ? {found:false} : {found:true,
+      binder_entries:[{...exact,binder_id:'b',binder_name:'蓝本',page:3,pocket:7,qty:1}],
+      precon_maybe_items:[{precon_sources:'海洋预组'}]},
+    printings:[{...exact,collector_number:'287'}],
+  });
+  pick('out');
+  await search('Front');
+  get('swap-results').children[0].click();
+  await wait();
+  assert.deepEqual(calls.filter(u=>u.pathname === '/api/stock').map(u=>u.searchParams.get('name')),[full,'Front']);
+  assert.match(get('swap-incoming').textContent,/蓝本 P3-#7 ×1.*可能存在（预组：海洋预组）/);
+  const versions = field('in','printing');
+  changeSwap(versions,versions.children.find(o=>/#0287.*库内现货/.test(o.textContent)).value);
+  await get('swap-preview').click();
+  assert.equal(requests[0].incoming[0].en_name,full);
+  assert.equal(requests[0].incoming[0].printing.collector_number,'0287');
+});
+
+test('换出印次冲突就地分配，换入库存显示精确位置、预组与原始编号，缺货仍可预演', async () => {
+  const a = {set_code:'m21',collector_number:'265',lang:'en',finish:'nonfoil'};
+  const b = {...a,collector_number:'0265'};
+  const exact = {...a,collector_number:'0287',lang:'fr',finish:'etched'};
+  const stock = {binder_entries:[{...exact,binder_id:'b',binder_name:'蓝本',page:3,pocket:7,qty:1},
+    {binder_id:null,qty:1}],idle_proxies:[{qty:4}],in_transit_items:[{qty:2,target_deck_id:null},{qty:7,target_deck_id:'01'}],
+    precon_maybe_items:[{precon_sources:'海洋预组'}]};
+  const candidates = [{...a,available:2},{...b,available:1},{unassigned:true,available:1}];
+  const {get,pick,field,requests,calls,eventSignal} = await swapPanel(editable({qty:4}),body =>
+    body.outgoing[0].printing_allocations ? preview(body) :
+      rejected(409,'AMBIGUOUS_PRINTING',{en_name:'Island',side:'outgoing',qty:3,candidates}),
+  {stock,printings:[{...a,collector_number:'287'}]});
+  pick('out'); pick('in'); await wait();
+  changeSwap(field('out','qty'),3); changeSwap(field('in','qty'),3);
+  assert.equal(calls.find(u=>u.pathname === '/api/stock').searchParams.get('name'),'Island');
+  assert.match(get('swap-incoming').textContent,/蓝本 P3-#7 ×1.*未入册牌仓 ×1.*闲置代牌 4 张.*通用在途 2 张/);
+  assert.match(get('swap-incoming').textContent,/可能存在（预组：海洋预组）.*卡本库存不足/);
+  const versions = field('in','printing');
+  assert.ok(versions.children.some(o=>/#287/.test(o.textContent)));
+  changeSwap(versions,versions.children.find(o=>/#0287.*库内现货/.test(o.textContent)).value);
+  changeSwap(field('in','lang'),'fr'); changeSwap(field('in','finish'),'etched');
+  await get('swap-preview').click();
+  assert.equal(eventSignal.aborted,false);
+  assert.match(get('swap-feedback').textContent,/分配换出印次/);
+  const box = field('out','allocations');
+  assert.match(box.textContent,/M21 #265.*M21 #0265.*未标注版本/);
+  const inputs = box.children.filter(n=>n.tag === 'label').map(n=>n.querySelector('input'));
+  assert.deepEqual(inputs.map(n=>n.max),['2','1','1']);
+  changeSwap(inputs[0],2); changeSwap(inputs[2],1);
+  assert.match(box.textContent,/已分配 3 \/ 需换出 3 张/);
+  await get('swap-preview').click();
+  assert.deepEqual(requests[1].outgoing[0].printing_allocations,[{...a,qty:2},{unassigned:true,qty:1}]);
+  assert.deepEqual(requests[1].incoming[0].printing,{...exact,qty:3});
+  assert.equal(get('swap-confirm').disabled,false);
+  changeSwap(field('in','source'),'unowned');
+  assert.ok(versions.disabled);
+  await get('swap-preview').click();
+  assert.ok(!('printing' in requests.at(-1).incoming[0]));
+});
+
+test('换出按原实体限制去向，未持有用 null，在途备注只随在途提交', async () => {
+  for (const [physical_status,dests] of [['unowned',[]],['genuine',['binder','remove']],
+    ['proxy',['idle_proxy','remove']],['in_transit',['','binder','remove']]]) {
+    const {get,pick,field,requests} = await swapPanel(editable({physical_status}));
+    pick('out'); pick('in');
+    const dest = field('out','dest');
+    assert.deepEqual(dest.children.map(o=>o.value),dests);
+    if (physical_status === 'in_transit') {
+      await get('swap-preview').click();
+      assert.ok(dest.focused && !requests.length);
+      changeSwap(dest,'binder');
+    }
+    changeSwap(field('in','source'),'in_transit');
+    changeSwap(field('in','transit-note'),'补单');
+    await get('swap-preview').click();
+    assert.equal(requests[0].outgoing[0].out_dest,dest.value || null);
+    assert.equal(requests[0].incoming[0].transit_note,'补单');
+    changeSwap(field('in','source'),'proxy_new');
+    await get('swap-preview').click();
+    assert.ok(!('transit_note' in requests[1].incoming[0]));
+  }
+});
+
+test('移除正版需填写原因，业务错误就地恢复，刷新冲突保留输入并丢弃迟到的库存', async () => {
+  const detail = editable();
+  let release, reads = 0;
+  const errors = [
+    rejected(400,'REASON_REQUIRED'),rejected(409,'AMBIGUOUS_CARD_ALIAS',{candidates:['Front','Front // Back']}),
+    rejected(409,'TRANSIT_MULTI_ORDER'),rejected(422,'STATUS_MISMATCH'),
+    rejected(422,'PRINTING_STOCK_INSUFFICIENT',{available:1,required:2}),
+    rejected(409,'EXTERNAL_DRIFT',{path:'vault/demo.md'}),rejected(409,'VAULT_CONFLICT'),
+  ];
+  const {get,pick,field,requests,eventSignal,context} = await swapPanel(detail,body => errors.shift() || preview(body),{
+    stock:()=> ++reads === 1 ? new Promise(resolve=>{release=()=>resolve({idle_proxies:[{qty:9}]});}) : {idle_proxies:[{qty:3}]},
+  });
+  pick('out'); pick('in');
+  changeSwap(field('out','dest'),'remove');
+  assert.ok(get('swap-reason').required && !get('swap-reason-row').hidden);
+  await get('swap-preview').click();
+  assert.ok(get('swap-reason').focused);
+  assert.equal(requests.length,0);
+  changeSwap(get('swap-reason'),'损坏');
+  changeSwap(field('in','source'),'new');
+  changeSwap(field('in','note'),'保留');
+  for (const pattern of [/移除原因必填/,/双面牌.*Agent.*Front、Front \/\/ Back/,/多笔在途订单/,/不同实体状态/,
+    /库存不足.*1.*2/,/Agent.*vault\/demo.md/,/外部修改.*重新预演/]) {
+    await get('swap-preview').click();
+    assert.match(get('swap-feedback').textContent,pattern);
+    assert.equal(runInNewContext('connection.conflict',context),false);
+    assert.ok(!eventSignal.aborted && get('swap-modal').open && get('swap-confirm').disabled);
+    if (!get('swap-refresh').hidden) {
+      if (!errors.length) detail.deck_edit_revision = nextRevision;
+      await get('swap-refresh').click();
+      assert.ok(get('swap-confirm').disabled);
+      assert.equal(field('in','note').value,'保留');
+      assert.equal(field('out','dest').value,'remove');
+    }
+  }
+  release(); await wait();
+  assert.match(get('swap-incoming').textContent,/闲置代牌 3 张/);
+  await get('swap-preview').click();
+  assert.equal(requests[0].reason,'损坏');
+  assert.deepEqual(requests.at(-1),{...requests[0],expected_revision:nextRevision});
+  assert.equal(get('swap-confirm').disabled,false);
+});
+
+for (const [status,code] of [[403,'VIEWER_TOKEN_INVALID'],[504,'VAULT_WRITE_TIMEOUT']]) {
+  test('换牌写入失败后刷新前禁止重复提交 · ' + code, async () => {
+    let reloads = 0;
+    const {get,pick,field,requests,eventSignal} = await swapPanel(editable(),body => body.dry_run ? preview(body) : rejected(status,code),
+      {host:{reload:()=>reloads++}});
+    pick('out'); pick('in');
+    await get('swap-preview').click();
+    await get('swap-confirm').click();
+    assert.match(get('swap-feedback').textContent,status === 403 ? /令牌已失效/ : /可能已完成保存/);
+    changeSwap(field('in','note'),'待核对');
+    await get('swap-preview').click();
+    await get('swap-confirm').click();
+    assert.equal(requests.length,2);
+    assert.ok(get('swap-confirm').disabled && !eventSignal.aborted);
+    if (status === 403) {
+      assert.equal(get('swap-reload').hidden,false);
+      get('swap-reload').click();
+      assert.equal(reloads,1);
+    } else {
+      assert.equal(get('swap-refresh').hidden,false);
+      await get('swap-refresh').click();
+      assert.ok(get('swap-confirm').disabled);
+      await get('swap-preview').click();
+      assert.equal(get('swap-confirm').disabled,false);
+    }
+  });
+}
+
+for (const event of ['deck_focus','command']) test('换牌期间保活、拦截同窗跳转和接管，关窗后切换 · ' + event,async () => {
+  let owner;
+  const busy = [];
+  const {get,context,setHidden,eventSignal} = await swapPanel(editable(),preview,{
+    singleton(options) {
+      owner = options;
+      return {isDormant:()=>false,isTopLevel:()=>true,windowTarget:k=>'test:'+k,
+        openPeer:()=>false,busyChanged:()=>busy.push(!owner.canYield())};
+    },
+    deckList:()=>[deck,{...deck,deck_id:'02'}],
+    deckDetail:id=>({...editable(),deck:{...deck,deck_id:id}}),
+  });
+  assert.equal(owner.canYield(),false);
+  const href = context.location.href;
+  get('nav-binders').onclick({button:0,preventDefault(){}});
+  assert.equal(context.location.href,href);
+  assert.match(get('swap-feedback').textContent,/请先完成或关闭换牌/);
+  setHidden(true);
+  assert.equal(eventSignal.aborted,false);
+  if (event === 'deck_focus') context.receiveEvent(event,{deck_id:'02',seq:1});
+  else owner.onCommand({action:'focus_deck',deckId:'02'});
+  await wait();
+  assert.equal(get('deck-select').value,'01');
+  get('swap-dismiss').click(); await wait();
+  assert.equal(get('deck-select').value,'02');
+  assert.equal(owner.canYield(),true);
+  assert.equal(eventSignal.aborted,true);
+  assert.deepEqual(busy,[true,false]);
+});
+
+test('换牌期间合并双页更新，关闭后刷新，挂起清空预演并丢弃迟到响应', async () => {
+  let release;
+  const {get,pick,context,calls} = await swapPanel(editable(),body =>
+    new Promise(resolve=>{release=()=>resolve(preview(body));}));
+  const reads = () => calls.filter(u=>u.pathname === '/api/deck').length;
+  context.receiveEvent('deck_updated',{}); context.receiveEvent('binder_updated',{});
+  await wait();
+  assert.equal(reads(),1);
+  get('swap-dismiss').click(); await wait();
+  assert.equal(reads(),2);
+  get('open-swap').click();
+  pick('out'); pick('in');
+  const pending = get('swap-preview').click();
+  context.onSuspend();
+  release(); await pending;
+  assert.ok(!get('swap-modal').open && get('swap-summary').hidden && get('swap-confirm').disabled);
+  assert.equal(runInNewContext('frozenSwapPreview',context),null);
+});
+
+test('库存和印次目录读取失败时展示错误，不把未知库存当成缺货', async () => {
+  const {get,pick} = await swapPanel(editable(),preview,{stock:{error:'库存暂不可用'},
+    printings:{printings:[],error:'目录离线'}});
+  pick('out'); pick('in');
+  await wait();
+  assert.match(get('swap-incoming').textContent,/版本目录读取失败.*目录离线/);
+  assert.match(get('swap-incoming').textContent,/库存读取失败.*库存暂不可用/);
+  assert.doesNotMatch(get('swap-incoming').textContent,/卡本 0 张|库存不足/);
+  assert.equal(get('swap-preview').disabled,false);
 });

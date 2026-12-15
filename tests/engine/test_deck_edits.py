@@ -1,4 +1,4 @@
-"""Whole-slot edit contracts against disposable project vaults."""
+"""Slot edit and swap contracts against disposable project vaults."""
 import io
 import json
 import sys
@@ -13,6 +13,14 @@ from card_vault import binders, cli, db, deck_edits, operations, printings
 
 FIRST = dict(set_code="m21", collector_number="265", lang="en", finish="foil")
 SECOND = dict(FIRST, collector_number="266")
+
+
+def outgoing(name="Alpha", qty=1, dest="binder", **fields):
+    return dict(en_name=name, qty=qty, out_dest=dest, **fields)
+
+
+def incoming(name="Beta", qty=1, source="binder", **fields):
+    return dict(en_name=name, qty=qty, source=source, **fields)
 
 
 class DeckEditTest(unittest.TestCase):
@@ -46,6 +54,19 @@ class DeckEditTest(unittest.TestCase):
     def edit(self, name="Alpha", *, error=None, dry=False, **kwargs):
         payload = dict(op="update_slot", deck_id="01", en_name=name, role="main")
         payload.update(kwargs)
+        return self.apply(payload, error=error, dry=dry)
+
+    def swap(self, out, into, *, error=None, dry=False, **kwargs):
+        payload = dict(op="swap", deck_id="01", outgoing=out, incoming=into)
+        payload.update(kwargs)
+        result = self.apply(payload, error=error, dry=dry)
+        if not error:
+            self.assertEqual((result["deck_id"], result["op"]), ("01", "swap"))
+            self.assertEqual(set(result["summary"]), {"outgoing", "incoming", "binder_movements",
+                                                      "transit_updates", "proxy_updates", "printing_changes"})
+        return result
+
+    def apply(self, payload, *, error=None, dry=False):
         if "expected_revision" not in payload:
             payload["expected_revision"] = self.show()["deck_edit_revision"]
         result = self.call("deck", "apply", "--payload-stdin", *(["--dry-run"] if dry else []),
@@ -420,4 +441,332 @@ class DeckEditTest(unittest.TestCase):
         self.assertTrue(data["migration_required"])
         self.assertIsNone(data["deck_edit_revision"])
         self.edit(expected_revision="0" * 64, slot_note="旧库", error="SCHEMA_MIGRATION_REQUIRED")
+        self.assertEqual(tree(self.root), before)
+
+    def test_swap_binder_preview_and_commit(self):
+        with closing(db.connect(self.path)) as conn:
+            bid = binders.create_binder(conn, "现货")["binder_id"]
+            binders.entries_add(conn, "Beta", 1, printing=FIRST, binder_id=bid, page=3, pocket=5)
+            printings.assign(conn, ("01", "main"), "Alpha", SECOND, 1)
+        before = tree(self.root)
+        preview = self.swap([outgoing()], [incoming("  beta ", printing=dict(FIRST, set_code="M21"),
+                                                   slot_note="  已核对  ")], dry=True)
+        self.assertIsNone(preview["deck_edit_revision"])
+        self.assertIsNone(preview["binder_state_revision"])
+        self.assertEqual(tree(self.root), before)
+        frozen = preview["normalized_payload"]
+        self.assertEqual(frozen["incoming"], [incoming(printing=dict(FIRST, qty=1), note="已核对", role="main")])
+        result = self.apply(frozen)
+        self.assertEqual(result["normalized_payload"], frozen)
+        returned, taken = result["summary"]["binder_movements"]
+        self.assertEqual((returned["action"], returned["binder_id"], returned["printing"]), ("return", None, SECOND))
+        self.assertEqual((taken["action"], taken["binder_id"], taken["page"], taken["pocket"], taken["printing"]),
+                         ("take", bid, 3, 5, FIRST))
+        self.assertEqual(self.slot("Beta")["note"], "已核对")
+        with closing(db.connect(self.path)) as conn:
+            row = db.one(conn, "SELECT * FROM binder_entries WHERE en_name='Alpha'")
+            self.assertEqual((row["binder_id"], row["collector_number"], row["qty"]), (None, "266", 1))
+            self.assertEqual(printings.capacity(conn, "binder", "Beta"), 2)
+            self.assertFalse(db.rows(conn, "SELECT * FROM binder_entries WHERE binder_id=?", (bid,)))
+        self.apply(frozen, error="VAULT_CONFLICT")
+
+    def test_swap_multiple_sources_and_destinations(self):
+        with closing(db.connect(self.path)) as conn:
+            printings.assign(conn, "proxy", "Ancient Tomb", FIRST, 1)
+            printings.assign(conn, ("01", "main"), "Chrome Mox", SECOND, 1)
+        out = [outgoing("Chrome Mox", dest="idle_proxy"), outgoing("Darksteel Mutation"), outgoing("Forest", 2)]
+        into = [incoming("Ancient Tomb", source="idle_proxy", printing=FIRST), incoming(),
+                incoming("Academy Ruins"), incoming("Maybe", source="unowned")]
+        self.swap(out, [dict(into[0], printing=SECOND), *into[1:]], error="PRINTING_STOCK_INSUFFICIENT")
+        data = self.swap(out, into)["summary"]
+        self.assertEqual([r["qty"] for r in data["outgoing"]], [1, 1, 2])
+        self.assertEqual([r["qty"] for r in data["incoming"]], [1, 1, 1, 1])
+        self.assertEqual(data["transit_updates"][0]["action"], "unbound")
+        self.assertEqual({r["en_name"]: r["qty_after"] for r in data["proxy_updates"]},
+                         {"Chrome Mox": 1, "Ancient Tomb": 0})
+        self.assertEqual(self.slot("Ancient Tomb")["printings"][0]["collector_number"], "265")
+        self.assertEqual(self.slot("Maybe")["physical_status"], "unowned")
+        with closing(db.connect(self.path)) as conn:
+            self.assertEqual(deck_edits._allocations(conn, "proxy", "Chrome Mox"), [dict(SECOND, qty=1)])
+            self.assertEqual(printings.capacity(conn, "binder", "Forest"), 2)
+            self.assertEqual(printings.capacity(conn, "binder", "Beta"), 1)
+
+    def test_swap_structure(self):
+        for out, into, code in (
+                ([], [incoming()], "INVALID_INPUT"),
+                ([outgoing()], [incoming()] * 101, "INVALID_INPUT"),
+                ([outgoing()] * 101, [incoming()], "INVALID_INPUT"),
+                ([outgoing()], [], "INVALID_INPUT"),
+                ([outgoing()], [incoming(qty=2)], "SWAP_QTY_MISMATCH"),
+                ([outgoing("Captain", role="commander")], [incoming()], "COMMANDER_EDIT_UNSUPPORTED"),
+                ([outgoing()], [incoming(role="commander")], "COMMANDER_EDIT_UNSUPPORTED"),
+                ([outgoing()], [incoming(source="deck:14")], "CROSS_DECK_UNSUPPORTED"),
+                ([outgoing(), outgoing(" alpha / Back ")], [incoming(qty=2)], "DUPLICATE_SWAP_ENTRY"),
+                ([outgoing("Forest", 2)], [incoming(), incoming("BETA")], "DUPLICATE_SWAP_ENTRY"),
+                ([outgoing("Captain")], [incoming()], "SLOT_NOT_FOUND"),
+                ([outgoing(qty=2)], [incoming(qty=2)], "INVALID_INPUT"),
+                ([outgoing(dest="idle_proxy")], [incoming()], "INVALID_INPUT"),
+                ([outgoing(qty=True)], [incoming()], "INVALID_INPUT"),
+                ([outgoing(role="side")], [incoming()], "INVALID_INPUT"),
+                ([outgoing()], [incoming(source="unowned", printing=FIRST)], "UNOWNED_DECK_PRINTING"),
+                ([outgoing("Forest", 2)], [incoming(qty=2, printing=dict(FIRST, qty=1))], "INVALID_PRINTING_QTY")):
+            with self.subTest(out=out, into=into):
+                self.swap(out, into, error=code)
+        for item in (None, {}, incoming(" "), incoming(qty=0), incoming(source="other"), incoming(note="a\nb"),
+                     incoming(slot_note=10), incoming(transit_note={}), incoming(category="主将"), incoming(category="X")):
+            with self.subTest(item=item):
+                self.swap([outgoing()], [item], error="INVALID_INPUT")
+        self.swap([outgoing()], [incoming()], deck_id="14", error="FRIEND_DECK_READONLY")
+
+    def test_swap_alias_ambiguity_on_both_sides(self):
+        with closing(db.connect(self.path)) as conn:
+            binders.upsert_card(conn, dict(en_name="Alpha // Back", primary_category="生物"))
+        before = tree(self.root)
+        for out, into in ((outgoing("Alpha"), incoming()), (outgoing("Forest"), incoming("ALPHA  /  Back"))):
+            error = self.swap([out], [into], error="AMBIGUOUS_CARD_ALIAS")
+            self.assertEqual(error["candidates"], ["Alpha", "Alpha // Back"])
+        self.assertEqual(tree(self.root), before)
+
+    def test_swap_unrelated_retained_main_aliases(self):
+        with closing(db.connect(self.path)) as conn:
+            binders.upsert_card(conn, dict(en_name="Alpha // Back", primary_category="生物"))
+            conn.execute("UPDATE deck_cards SET en_name='Alpha // Back' WHERE deck_id='01' AND en_name='Chrome Mox'")
+        before = tree(self.root)
+        error = self.swap([outgoing("Forest")], [incoming()], error="AMBIGUOUS_CARD_ALIAS")
+        self.assertEqual(error["candidates"], ["Alpha", "Alpha // Back"])
+        self.assertEqual(tree(self.root), before)
+
+    def test_swap_unrelated_commander_alias_in_catalog(self):
+        with closing(db.connect(self.path)) as conn:
+            binders.upsert_card(conn, dict(en_name="Captain // Back", primary_category="生物"))
+        error = self.swap([outgoing()], [incoming()], error="AMBIGUOUS_CARD_ALIAS")
+        self.assertEqual(error["en_name"], "Captain")
+        self.assertEqual(error["candidates"], ["Captain", "Captain // Back"])
+
+    def test_swap_singleton_including_retained_aliases_and_commander(self):
+        before = tree(self.root)
+        for name, expected in (("Alpha", "Alpha"), ("ALPHA / Back", "Alpha"), ("Captain // Back", "Captain")):
+            data = self.swap([outgoing("Forest")], [incoming(name, source="new")],
+                             upsert_cards=[dict(en_name=name, primary_category="生物")], error="INVARIANT_VIOLATION")
+            self.assertIn(dict(code="SINGLETON", deck_id="01", en_name=expected, qty=2), data["issues"])
+        self.assertEqual(tree(self.root), before)
+
+    def test_swap_register_and_resolve_full_name(self):
+        card = dict(en_name="Front / Back", zh_name="正面", primary_category="生物", is_mdfc=1,
+                    mana_cost="{G}", color_identity="G")
+        result = self.swap([outgoing()], [incoming("front", source="new")], upsert_cards=[card], skip_enrich=True)
+        payload = result["normalized_payload"]
+        self.assertEqual(payload["incoming"][0]["en_name"], "Front // Back")
+        self.assertEqual(payload["upsert_cards"], [dict(card, en_name="Front // Back")])
+        with closing(db.connect(self.path)) as conn:
+            row = db.one(conn, "SELECT * FROM cards WHERE en_name='Front // Back'")
+            self.assertEqual((row["zh_name"], row["primary_category"], row["is_mdfc"]), ("正面", "生物", 1))
+        self.swap([outgoing("FRONT")], [incoming("Alpha")])
+        self.swap([outgoing("Forest")], [incoming("front", source="new")],
+                  upsert_cards=[dict(en_name="Front // Different")], error="INVALID_INPUT")
+        preview = self.swap([outgoing("Forest")], [incoming("front", source="new")],
+                            upsert_cards=[dict(en_name="front", zh_name="覆盖")], dry=True)
+        self.assertEqual(preview["normalized_payload"]["incoming"][0]["en_name"], "Front // Back")
+
+    def test_swap_existing_cards_missing_categories(self):
+        with closing(db.connect(self.path)) as conn:
+            for name in ("First", "Second"):
+                binders.upsert_card(conn, dict(en_name=name))
+        before = tree(self.root)
+        into = [incoming(name, source="new") for name in ("First", "Second")]
+        error = self.swap([outgoing("Forest", 2)], into, error="CATEGORY_REQUIRED")
+        self.assertEqual(error["cards"], ["First", "Second"])
+        self.assertEqual(tree(self.root), before)
+        self.swap([outgoing("Forest", 2)], [dict(item, category="生物") for item in into], dry=True)
+
+    def test_swap_rejects_incoming_allocations(self):
+        self.swap([outgoing()], [incoming(printing_allocations=[dict(FIRST, qty=1)])],
+                  error="INVALID_PRINTING_SPEC")
+
+    def test_swap_category_batch_and_metadata_validation(self):
+        before = tree(self.root)
+        data = self.swap([outgoing("Forest", 3)], [incoming(n, source="new") for n in ("Z", "A", "z")],
+                         upsert_cards=[dict(en_name="Z // Q")], error="CATEGORY_REQUIRED")
+        self.assertEqual(data["cards"], ["Z // Q", "A"])
+        for raw in (None, [None], [dict(en_name="Alpha")], [dict(en_name="Beta", is_game_changer=1)],
+                    [dict(en_name="Beta", zh_name=1)], [dict(en_name="Beta", is_mdfc=True)],
+                    [dict(en_name="Beta", color_identity="GG")], [dict(en_name="Beta", binder_bucket="X")],
+                    [dict(en_name="Beta", scryfall_uri="https://example.test/")], [dict(en_name="Beta", cmc=1)],
+                    [dict(en_name="Beta", primary_category="无效")], [dict(en_name="Beta", type_line="Creature")],
+                    [dict(en_name="Beta", note_section_label="生物")]):
+            with self.subTest(raw=raw):
+                self.swap([outgoing()], [incoming()], upsert_cards=raw, skip_enrich=True, error="INVALID_INPUT")
+        self.assertEqual(tree(self.root), before)
+        with closing(db.connect(self.path)) as conn:
+            original = db.one(conn, "SELECT * FROM cards WHERE en_name='Beta'")
+        self.swap([outgoing("Forest", 2)], [incoming("Beta / Back"), incoming("Fresh", source="new", category="神器")],
+                  upsert_cards=[dict(en_name="Beta // Back", zh_name="覆盖", primary_category="神器")])
+        with closing(db.connect(self.path)) as conn:
+            self.assertEqual(db.one(conn, "SELECT * FROM cards WHERE en_name='Beta'"), original)
+            self.assertFalse(db.one(conn, "SELECT * FROM cards WHERE en_name='Beta // Back'"))
+            self.assertEqual(db.one(conn, "SELECT primary_category FROM cards WHERE en_name='Fresh'"),
+                             dict(primary_category="神器"))
+
+    def test_swap_whole_mixed_slot(self):
+        with closing(db.connect(self.path)) as conn:
+            printings.assign(conn, ("01", "main"), "Forest", FIRST, 94)
+            printings.assign(conn, ("01", "main"), "Forest", SECOND, 1)
+        into = [incoming("Island", 96, "new", category="地牌")]
+        before = tree(self.root)
+        self.swap([outgoing("Forest", 96, printing=FIRST)], into, error="INVALID_PRINTING_SPEC")
+        self.assertEqual(tree(self.root), before)
+        allocations = [dict(SECOND, qty=1), dict(unassigned=True, qty=1), dict(FIRST, qty=94)]
+        self.swap([outgoing("Forest", 96, printing_allocations=allocations)], into, dry=True)
+        summary = self.swap([outgoing("Forest", 96)], into)["summary"]
+        self.assertTrue(summary["printing_changes"][0]["cleared"])
+        with closing(db.connect(self.path)) as conn:
+            rows = db.rows(conn, "SELECT * FROM binder_entries WHERE en_name='Forest'")
+            self.assertTrue(all(r["binder_id"] is None for r in rows))
+            self.assertEqual({r["collector_number"]: r["qty"] for r in rows}, {"265": 94, "266": 1, None: 1})
+            self.assertEqual(printings.capacity(conn, "binder", "Forest"), 96)
+
+    def test_swap_partial_mixed_slot(self):
+        third = dict(FIRST, lang="fr")
+        with closing(db.connect(self.path)) as conn:
+            for spec in (FIRST, SECOND, third):
+                printings.assign(conn, ("01", "main"), "Forest", spec, 1)
+        into = [incoming("Island", 2, "new", category="地牌")]
+        data = self.swap([outgoing("Forest", 2)], into, error="AMBIGUOUS_PRINTING")
+        self.assertEqual((data["side"], data["en_name"], data["qty"]), ("outgoing", "Forest", 2))
+        self.assertCountEqual(data["candidates"], [dict(r, available=1) for r in (FIRST, SECOND, third)] +
+                              [dict(unassigned=True, available=93)])
+        one = dict(FIRST, qty=1)
+        unmarked = dict(unassigned=True, qty=1)
+        for fields, code in (
+                (dict(printing=FIRST, printing_allocations=[one, unmarked]), "INVALID_PRINTING_SPEC"),
+                (dict(printing_allocations=[one, dict(one, set_code="M21")]), "INVALID_PRINTING_SPEC"),
+                (dict(printing_allocations=[unmarked, unmarked]), "INVALID_PRINTING_SPEC"),
+                (dict(printing_allocations=[dict(one, qty=True)]), "INVALID_PRINTING_QTY"),
+                (dict(printing_allocations=[one]), "INVALID_PRINTING_QTY"),
+                (dict(printing=FIRST), "PRINTING_STOCK_INSUFFICIENT")):
+            with self.subTest(fields=fields):
+                self.swap([outgoing("Forest", 2, **fields)], into, error=code)
+        self.swap([outgoing("Forest", 94, printing_allocations=[dict(unmarked, qty=94)])],
+                  [incoming("Island", 94, "new", category="地牌")], error="PRINTING_STOCK_INSUFFICIENT")
+        self.swap([outgoing("Forest", 2, printing_allocations=[one, dict(third, qty=1)])], into)
+        with closing(db.connect(self.path)) as conn:
+            self.assertEqual(deck_edits._allocations(conn, ("01", "main"), "Forest"), [dict(SECOND, qty=1)])
+            self.assertCountEqual(deck_edits._allocations(conn, "binder", "Forest"), [one, dict(third, qty=1)])
+        self.swap([outgoing("Forest", 2, printing_allocations=[dict(SECOND, qty=1), unmarked])], into)
+        self.assertEqual((self.slot("Forest")["qty"], self.slot("Forest")["printings"]), (92, []))
+        with closing(db.connect(self.path)) as conn:
+            self.assertEqual(printings.capacity(conn, "binder", "Forest"), 4)
+            self.assertCountEqual(deck_edits._allocations(conn, "binder", "Forest"),
+                                  [dict(r, qty=1) for r in (FIRST, SECOND, third)])
+            self.assertEqual(db.one(conn, "SELECT qty FROM binder_entries WHERE set_code IS NULL AND en_name='Forest'"),
+                             dict(qty=1))
+
+    def test_swap_same_card_reacquire_and_change_status(self):
+        self.edit(printing=FIRST)
+        result = self.swap([outgoing(printing=FIRST)], [incoming("Alpha", printing=FIRST)])
+        returned, taken = result["summary"]["binder_movements"]
+        self.assertEqual((returned["entry_id"], returned["printing"]), (taken["entry_id"], FIRST))
+        self.assertEqual(self.slot("Alpha")["printings"][0]["collector_number"], "265")
+        with closing(db.connect(self.path)) as conn:
+            self.assertEqual(printings.capacity(conn, "binder", "Alpha"), 0)
+        self.swap([outgoing()], [incoming("Alpha", source="proxy_new", printing=SECOND)])
+        slot = self.slot("Alpha")
+        self.assertEqual((slot["physical_status"], slot["printings"][0]["collector_number"]), ("proxy", "266"))
+        self.swap([outgoing(dest="idle_proxy")], [incoming("Alpha", source="unowned")])
+        self.swap([outgoing(dest=None)], [incoming("Alpha", source="idle_proxy", printing=SECOND)])
+        self.assertEqual(self.slot("Alpha")["physical_status"], "proxy")
+
+    def test_swap_increment_preserves_slot_and_adds_printings(self):
+        self.edit("Forest", slot_note="留存", printing=FIRST)
+        self.swap([outgoing()], [incoming("Forest", source="proxy_new")], error="STATUS_MISMATCH")
+        self.swap([outgoing("Forest", 2)], [incoming("Forest", 2, "proxy_new")], error="STATUS_MISMATCH")
+        self.swap([outgoing("Forest", 2)], [incoming("Forest", 2, "new", printing=dict(SECOND, qty=1))])
+        result = self.swap([outgoing()], [incoming("Forest", source="new", category="神器", note=" ", printing=FIRST)])
+        self.assertEqual(result["summary"]["incoming"][0]["printings"], [dict(FIRST, qty=1)])
+        slot = self.slot("Forest")
+        self.assertEqual((slot["qty"], slot["note"], slot["note_section_label"]), (97, "留存", "地牌"))
+        self.assertEqual({r["collector_number"]: r["qty"] for r in slot["printings"]}, {"265": 95, "266": 1})
+        self.swap([outgoing("Chrome Mox", dest="idle_proxy")], [incoming("Forest", source="new", note="  改备注 ")])
+        self.assertEqual(self.slot("Forest")["note"], "改备注")
+
+    def test_swap_partial_transit_split_and_cancel(self):
+        self.edit("Forest", status="in_transit", source="in_transit", out_dest="binder",
+                  transit_note="原订单", printing=FIRST)
+        order, = self.slot("Forest")["transit_orders"]
+        into = [incoming("Island", 3, "new", category="地牌")]
+        result = self.swap([outgoing("Forest", 3)], into)
+        self.assertEqual(len(result["summary"]["transit_updates"]), 2)
+        self.swap([outgoing("Forest", 3, "remove")], into)
+        slot = self.slot("Forest")
+        self.assertEqual(slot["transit_orders"], [dict(order, qty=90)])
+        self.assertEqual((slot["qty"], slot["printings"][0]["qty"]), (90, 90))
+        with closing(db.connect(self.path)) as conn:
+            rows = db.rows(conn, "SELECT * FROM in_transit_items WHERE en_name='Forest' ORDER BY id")
+            self.assertEqual([(r["target_deck_id"], r["status"], r["qty"], r["note"]) for r in rows],
+                             [("01", "ordered", 90, "原订单"), (None, "ordered", 3, "原订单"),
+                              ("01", "cancelled", 3, "原订单")])
+            self.assertEqual(deck_edits._allocations(conn, "transit", "Forest"), [dict(FIRST, qty=3)])
+            conn.execute("UPDATE in_transit_items SET qty=89 WHERE id=?", (order["id"],))
+            db.put(conn, "in_transit_items", dict(en_name="Forest", qty=1, target_deck_id="01",
+                                                  created_at="t", updated_at="t"))
+        before = tree(self.root)
+        self.swap([outgoing("Forest", 3)], into, error="TRANSIT_MULTI_ORDER")
+        self.assertEqual(tree(self.root), before)
+
+    def test_swap_partial_transit_orders_before_mixed_printings(self):
+        self.edit("Forest", status="in_transit", source="in_transit", out_dest="binder", printing=FIRST)
+        with closing(db.connect(self.path)) as conn:
+            conn.execute("UPDATE in_transit_items SET qty=95 WHERE en_name='Forest'")
+            db.put(conn, "in_transit_items", dict(en_name="Forest", qty=1, target_deck_id="01",
+                                                  created_at="t", updated_at="t"))
+            printings.deduct(conn, ("01", "main"), "Forest", FIRST, 1)
+            printings.assign(conn, ("01", "main"), "Forest", SECOND, 1)
+        before = tree(self.root)
+        self.swap([outgoing("Forest")], [incoming()], error="TRANSIT_MULTI_ORDER")
+        self.assertEqual(tree(self.root), before)
+
+    def test_swap_incoming_transit(self):
+        with closing(db.connect(self.path)) as conn:
+            binders.upsert_card(conn, dict(en_name="Island", primary_category="地牌"))
+            operations.order(conn, "Island", 1, note="第一单")
+            printings.assign(conn, "transit", "Island", FIRST, 1)
+        result = self.swap([outgoing("Forest", 3)], [incoming("Island", 3, "in_transit", printing=FIRST)])
+        update, = result["summary"]["transit_updates"]
+        self.assertEqual((update["reused_qty"], update["created_qty"]), (1, 2))
+        self.swap([outgoing("Forest", 2)], [incoming("Island", 2, "in_transit", transit_note="第二单",
+                                                      printing=dict(SECOND, qty=1))])
+        slot = self.slot("Island")
+        self.assertEqual(slot["transit_orders"][0]["qty"], 5)
+        self.assertIn("第二单", slot["transit_orders"][0]["note"])
+        self.assertEqual({r["collector_number"]: r["qty"] for r in slot["printings"]}, {"265": 3, "266": 1})
+
+    def test_swap_removal_requires_payload_reason(self):
+        out = [outgoing("Chrome Mox", dest="remove"), outgoing(dest="remove")]
+        into = [incoming(), incoming("Izzet Charm")]
+        for fields in ({}, dict(reason="  "), dict(reason=1), dict(reason=None)):
+            self.swap(out, into, error="REASON_REQUIRED", **fields)
+        result = self.swap(out, into, reason="  已转赠  ")
+        self.assertEqual(result["normalized_payload"]["reason"], "已转赠")
+        with closing(db.connect(self.path)) as conn:
+            self.assertEqual(db.rows(conn, "SELECT DISTINCT reason FROM audit_log WHERE command='deck apply'"),
+                             [dict(reason="已转赠")])
+
+    def test_swap_limited_card_and_partial_proxy_return(self):
+        into = incoming("Seven Dwarves", 7, "proxy_new", category="生物", printing=FIRST)
+        self.swap([outgoing("Forest", 7)], [into])
+        data = self.swap([outgoing("Forest")], [dict(into, qty=1)], error="INVARIANT_VIOLATION")
+        self.assertIn(dict(code="SINGLETON", deck_id="01", en_name="Seven Dwarves", qty=8), data["issues"])
+        self.swap([outgoing("Seven Dwarves", 2, "idle_proxy", printing=FIRST)], [incoming("Forest", 2)])
+        self.assertEqual(self.slot("Seven Dwarves")["qty"], 5)
+        with closing(db.connect(self.path)) as conn:
+            self.assertEqual(deck_edits._allocations(conn, "proxy", "Seven Dwarves"), [dict(FIRST, qty=2)])
+            self.assertEqual(deck_edits._allocations(conn, ("01", "main"), "Seven Dwarves"), [dict(FIRST, qty=5)])
+
+    def test_swap_rejects_ambiguous_general_transit_after_release(self):
+        with closing(db.connect(self.path)) as conn:
+            for note in ("第一笔", "第二笔"):
+                operations.order(conn, "Beta", 1, note=note)
+            printings.assign(conn, "transit", "Beta", FIRST, 1)
+        before = tree(self.root)
+        self.swap([outgoing()], [incoming(source="in_transit", printing=FIRST)], error="TRANSIT_MULTI_ORDER")
         self.assertEqual(tree(self.root), before)
