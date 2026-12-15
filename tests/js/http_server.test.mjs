@@ -1252,8 +1252,11 @@ test('符号代理校验参数、项目和 SVG，刷新独立于牌库，三页�
   for (const path of ['/', '/decks', '/binders']) {
     const html = await (await fetch(http.baseUrl + path)).text();
     let previousScript = -1;
-    for (const [name, exported] of [['mana_symbols', 'MTGManaSymbols'], ['card_detail', 'MTGCardDetail']]) {
+    for (const [name, exported] of [['mana_symbols', 'MTGManaSymbols'], ['keyword_tooltips', 'MTGKeywordTooltips'], ['card_detail', 'MTGCardDetail']]) {
       const [, src] = html.match(new RegExp(`src="(/${name}\\.js\\?v=[\\d.]+&amp;project=face)"`));
+      const file = new URL('../../plugins/mtg-card-viewer/core/public/' + name + '.js', import.meta.url);
+      assert.equal(new URL(src, http.baseUrl).searchParams.get('v'), String(statSync(file).mtimeMs));
+      if (path !== '/') assert.ok(html.includes('src="' + src + '" defer'));
       assert.ok(html.indexOf(src) > previousScript);
       assert.ok(html.indexOf(src) < html.search(/src="\/(?:app|decks|binders)\.js/));
       previousScript = html.indexOf(src);

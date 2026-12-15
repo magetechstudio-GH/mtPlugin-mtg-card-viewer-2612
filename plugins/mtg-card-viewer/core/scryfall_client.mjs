@@ -195,7 +195,7 @@ function mtgchPrinting(item, card) {
   if (!card_faces.some(f => f.printed_text || f.image_uris.normal)) return null;
   const aliases = [item.zhs_oracle?.name, item.zhs_card?.name,
     ...matched.flatMap(m => [m?.zhs_oracle?.face_name, m?.zhs_card?.face_name])].filter(Boolean);
-  return { printed_name, card_faces, aliases, set: (item.set || '').toLowerCase(),
+  return { lang: 'zhs', printed_name, card_faces, aliases, set: (item.set || '').toLowerCase(),
     set_name: item.set_translated_name || item.set_name || '', image_source: item.zhs_image?.source || '' };
 }
 
@@ -204,7 +204,8 @@ const hasChineseText = print => nonEmptyString(print?.printed_name)
 
 function applyChineseLookup(record, { zh, source, retry }) {
   // Preheated records contain the complete English aggregate, including face layout.
-  const card = { ...record.card, has_zh_print: Boolean(zh), zh_source: source,
+  const zhLang = zh?.lang === 'zht' ? 'zht' : (zh?.lang === 'zhs' || source === 'mtgch') ? 'zhs' : '';
+  const card = { ...record.card, has_zh_print: Boolean(zh), zh_source: source, zh_print_lang: zh ? zhLang : '',
     zh_image_source: zh?.image_source || '', zh_print_set: zh?.set || '', zh_print_set_name: zh?.set_name || '' };
   delete card.zh_error;
   const sources = [];
@@ -334,7 +335,7 @@ function englishRecord(en) {
   const faces = en.card_faces || [en];
   const images = faces.map(f => image(f.image_uris) || image(en.image_uris));
   const card = {
-    id: en.id, oracle_id: en.oracle_id, en_name: en.name, zh_name: '',
+    id: en.id, oracle_id: en.oracle_id, en_name: en.name, zh_name: '', zh_print_lang: '',
     has_zh_print: false, zh_print_set: '', zh_print_set_name: '',
     layout: en.layout, separate_images: faces.length > 1 && faces.every(f => image(f.image_uris)),
     mana_cost: en.mana_cost || faces[0].mana_cost || '', cmc: en.cmc ?? null, scryfall_uri: en.scryfall_uri || '',

@@ -1919,6 +1919,7 @@ function start() {
   if (!connection.offline) void loadDecks();
 }
 function onSuspend() {
+  detail.hideKeywordTooltip?.();
   hiddenPage = true; pendingBinderRefresh = false; pendingFocusDeckId = '';
   ++deckSeq; ++listSeq; ++modalSeq;
   invalidatePreview();

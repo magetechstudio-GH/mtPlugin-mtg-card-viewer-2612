@@ -1308,6 +1308,7 @@ function receiveEvent(event, data) {
   }
 }
 function onSuspend() {
+  detail.hideKeywordTooltip?.();
   hiddenPage = true; pendingFullReload = pendingExternalConflict = pendingDeckPoolRefresh = false; ++snapshotRequest; cancelMetaRefresh(); clearInterval(pollTimer); connection.stopStream(); clearImages();
   clearRefreshes();
   for (const id of ['lightbox','card-modal','slot-modal','binder-modal','entry-modal']) if ($(id).open) $(id).close();

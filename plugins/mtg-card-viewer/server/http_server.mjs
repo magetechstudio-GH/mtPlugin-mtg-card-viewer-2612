@@ -14,7 +14,8 @@ const manualGetRoutes = new Set(['/', '/decks', '/binders', '/favicon.ico', '/ap
 const manualPostRoutes = new Set(['/api/viewer-page', '/api/binders/apply', '/api/decks/apply']);
 const csp = "default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'none'";
 const assets = new Map([['/styles.css', 'text/css'], ['/app.js', 'application/javascript'],
-  ['/mana_symbols.js', 'application/javascript'], ['/card_detail.js', 'application/javascript'],
+  ['/mana_symbols.js', 'application/javascript'], ['/keyword_tooltips.js', 'application/javascript'],
+  ['/card_detail.js', 'application/javascript'],
   ['/viewer_connection.js', 'application/javascript'], ['/viewer_singleton.js', 'application/javascript'], ['/binders.css', 'text/css'], ['/binders.js', 'application/javascript'], ['/decks.css', 'text/css'], ['/decks.js', 'application/javascript']]);
 const asset = path => new URL('../core/public' + path, import.meta.url);
 const conflict = '该链接属于另一项目，请在当前对话重新打开';

@@ -304,7 +304,7 @@ test('collection 75 个一批，DFC 正面名二轮，中文点选才查询；�
     }
     if (url.pathname === '/cards/search') {
       const lang = url.searchParams.get('q').split(':').at(-1); langs.push(lang);
-      return lang === 'zhs' ? null : {data:[{...translated,printed_name:undefined,card_faces:[
+      return lang === 'zhs' ? null : {data:[{...translated,lang,printed_name:undefined,card_faces:[
         {printed_name:'正面',image_uris:uris('正')},{printed_name:'背面',image_uris:uris('背')}]}]};
     }
     if (url.hostname === 'mtgch.com') return null;
@@ -316,6 +316,9 @@ test('collection 75 个一批，DFC 正面名二轮，中文点选才查询；�
   const entry = store.readCard(en.name);
   assert.deepEqual(entry.zh, { status: 'unavailable', source: '', checkedAt: null });
   const card = await client.getCardDetails('Front');
+  assert.equal(entry.card.zh_print_lang, '');
+  assert.equal(store.readCard(en.name).card.zh_print_lang, 'zht');
+  assert.equal(card.zh_print_lang, 'zht');
   assert.deepEqual(langs,['zhs','zht']); assert.equal(card.separate_images,true);
   assert.equal(card.color_identity,'WR'); assert.equal(card.faces[1].printed_name,'背面');
   assert.match(card.faces[1].image_url_en,/face=1&lang=en/);
@@ -728,7 +731,7 @@ test('中文刷新得到不同别名时，新旧别名都能匹配', async t => 
   const { store, client } = setup(t, url => {
     if (url.pathname === '/cards/named') return base;
     if (url.pathname === '/api/v2/result') return { items: [mtgchItem] };
-    if (refresh && url.pathname === '/cards/search') return { data: [{ ...translated, printed_name: newAlias }] };
+    if (refresh && url.pathname === '/cards/search') return { data: [{ ...translated, lang: 'zhs', printed_name: newAlias }] };
     return null;
   });
   const api = createApi({ store, vault: { dictionary: [] }, scryfall: client });
@@ -740,6 +743,8 @@ test('中文刷新得到不同别名时，新旧别名都能匹配', async t => 
   refresh = true;
   const card = await client.getCardDetails(base.name, { refresh: true });
   assert.equal(card.zh_source, 'scryfall');
+  assert.equal(card.zh_print_lang, 'zhs');
+  assert.equal(store.readCard(base.name).card.zh_print_lang, 'zhs');
   assert.equal(card.zh_name, newAlias);
   assert.equal(resolve(newAlias), base.name);
   assert.equal(resolve('阳光指环'), base.name);
@@ -798,6 +803,8 @@ for (const layout of ['normal', 'modal_dfc', 'transform', 'split', 'adventure', 
       q: 'oracle_id:' + base.oracle_id, unique: 'oracle_id', prefer: 'chinese,newest', page_size: '1',
     });
     assert.equal(card.zh_source, 'mtgch');
+    assert.equal(card.zh_print_lang, 'zhs');
+    assert.equal(store.readCard(en.name).card.zh_print_lang, 'zhs');
     assert.equal(card.zh_print_set, 'tst');
     assert.equal(card.zh_print_set_name, '测试系列');
     assert.equal(card.zh_image_source, 'community');
@@ -1974,7 +1981,7 @@ test('批量简中命中立即写盘，空壳优先核查印次，预算外无�
       return { items: [{ ...mtgchItem, oracle_id:q.slice('oracle_id:'.length) }] };
     }
     assert.ok(q.endsWith('lang:zht'));
-    return { data: [{ ...translated, printed_name:'繁體名' }] };
+    return { data: [{ ...translated, lang:'zht', printed_name:'繁體名' }] };
   });
   const records = seedEnglish(store, names);
   delete records.at(-1).card.oracle_id;
@@ -1988,6 +1995,7 @@ test('批量简中命中立即写盘，空壳优先核查印次，预算外无�
   const next = await client.prefetchChinese(names);
   assert.deepEqual(next.resolved, new Set(['missing','traditional']));
   assert.equal(store.readCard('Traditional').card.zh_name, '繁體名');
+  assert.deepEqual(names.slice(0, 4).map(n => store.readCard(n).card.zh_print_lang), ['zhs', 'zhs', 'zhs', 'zht']);
   assert.equal(calls.filter(c => c.url.searchParams.get('unique') === 'cards').length, 1);
   assert.equal(client.batchZhsCache.size, 0);
   assert.equal(client.needsChinese(store.readCard('Reversible')), true);
