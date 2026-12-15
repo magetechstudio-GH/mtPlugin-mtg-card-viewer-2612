@@ -109,6 +109,8 @@ async function panel({state = snapshot(),storage = new Map(),id = bid,response,b
       assert.fail('Unhandled '+route);
     }};
   for (const [k,v] of Object.entries({group:'location','color-mode':'include','spread-mode':'single'})) get(k).value = v;
+  runInNewContext(asset('viewer_fullscreen.js'), ctx);
+  listeners.get('DOMContentLoaded')();
   runInNewContext(asset('mana_symbols.js'), ctx);
   runInNewContext(asset('card_detail.js'), ctx);
   runInNewContext(asset('viewer_connection.js'), ctx);
@@ -601,7 +603,7 @@ test('CSP、DOM 安全、主题切换与 WCAG AA 实际文字色组合',async ()
   assert.match(html,/connect-src 'self'/); assert.match(html,/default-src 'self'/);
   assert.match(html,/href="\/decks.css"/);
   const p = await panel(); p.get('theme').click(); assert.equal(p.storage.get('viewer-theme'),'dark');
-  const css = asset('decks.css')+asset('binders.css');
+  const css = asset('styles.css') + asset('decks.css') + asset('binders.css');
   const palettes = [...css.matchAll(/:root(?:\[data-theme=dark\])? \{([^}]+)\}/g)];
   assert.equal(palettes.length,2);
   for (const [,palette] of palettes) {

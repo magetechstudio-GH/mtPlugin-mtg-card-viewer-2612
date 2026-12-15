@@ -377,21 +377,6 @@ document.addEventListener('visibilitychange', () => {
   if (document.hidden) clearTimeout(timer);
   else if (!suspended && !singleton?.isDormant() && !connection.streamConnected) void poll();
 });
-const themeQuery = window.matchMedia('(prefers-color-scheme: dark)');
-let manualTheme;
-try { manualTheme = localStorage.getItem('viewer-theme'); } catch {}
-function syncTheme() {
-  const theme = manualTheme || (themeQuery.matches ? 'dark' : 'light');
-  document.documentElement.dataset.theme = theme;
-  $('theme').textContent = theme === 'dark' ? '浅色' : '深色';
-}
-$('theme').onclick = () => {
-  manualTheme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
-  try { localStorage.setItem('viewer-theme', manualTheme); } catch {}
-  syncTheme();
-};
-syncTheme();
-themeQuery.addEventListener('change', syncTheme);
 if (host.hidePaste) $('paste').hidden = true;
 if (params('card')) selectCard(params('card'));
 poll();

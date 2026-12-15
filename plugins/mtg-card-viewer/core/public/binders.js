@@ -198,25 +198,6 @@ $('stock').onclick = async () => {
   } catch (e) { if (seq === modalSeq) $('status').textContent = e.message; }
 };
 
-const themeQuery = window.matchMedia('(prefers-color-scheme: dark)');
-let manualTheme;
-try { manualTheme = localStorage.getItem('viewer-theme'); } catch {}
-function syncTheme() {
-  const theme = manualTheme || (themeQuery.matches ? 'dark' : 'light');
-  document.documentElement.dataset.theme = theme;
-  $('theme').textContent = theme === 'dark' ? '浅色' : '深色';
-}
-$('theme').onclick = () => {
-  manualTheme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
-  try { localStorage.setItem('viewer-theme', manualTheme); } catch {}
-  syncTheme();
-};
-syncTheme();
-themeQuery.addEventListener('change', syncTheme);
-window.addEventListener('storage', e => {
-  if (e.key === 'viewer-theme') { manualTheme = e.newValue; syncTheme(); }
-});
-
 const initialBinder = params('binder');
 let scope = initialBinder || 'pool', view = 'list', pageNumber = 1;
 let server = { binders:[], entries:[], state_revision:null };

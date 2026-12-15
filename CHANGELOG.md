@@ -5,6 +5,10 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.7.8] - 2026-12-15
+
+- Use the deck and binder palette across the card, deck and binder views. Apply the selected theme before the first paint and keep text and background colors readable when the host injects light defaults during navigation or expansion.
+
 ## [1.7.7] - 2026-12-15
 
 - Keep the agent plugin and its in-harness browser as the only supported entry. Retire the standalone launcher and external panel links. Card, deck and binder views expand in place, using full screen when the host permits it and the available panel space otherwise. See the [archive notes](docs/ARCHITECTURE.md#面板入口与封存范围) for the v1.7.6 snapshot.
