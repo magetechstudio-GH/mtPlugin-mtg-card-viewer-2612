@@ -166,14 +166,8 @@ export async function buildWriteCommandPrefixes(repoDir, python = detectPython()
 }
 
 export class VaultClient {
-  constructor(repoDir, { cliCommand = null, isInitializedFn = null, python, execute = run,
-    binderAgent = 'binders-ui', binderReason = '牌册页面保存修改',
-    deckAgent = 'decks-ui', deckReason = '套牌页面保存修改' } = {}) {
+  constructor(repoDir, { cliCommand = null, isInitializedFn = null, python, execute = run } = {}) {
     this.repoDir = repoDir;
-    this.binderAgent = binderAgent;
-    this.binderReason = binderReason;
-    this.deckAgent = deckAgent;
-    this.deckReason = deckReason;
     this.cliCommand = cliCommand;
     this.isInitializedFn = isInitializedFn;
     this.pythonRunner = python;
@@ -290,8 +284,8 @@ export class VaultClient {
   }
 
   async applyBinderChanges(payload, { dryRun = false } = {}) {
-    const result = await this.command(['binder', 'apply', '--payload-stdin', '--agent=' + this.binderAgent,
-      '--reason=' + this.binderReason, ...(dryRun ? ['--dry-run'] : [])], { input: JSON.stringify(payload), write: !dryRun });
+    const result = await this.command(['binder', 'apply', '--payload-stdin', '--agent=binders-ui',
+      '--reason=牌册页面保存修改', ...(dryRun ? ['--dry-run'] : [])], { input: JSON.stringify(payload), write: !dryRun });
     if (!dryRun) {
       await this.refreshing;
       await this.refresh();
@@ -300,8 +294,8 @@ export class VaultClient {
   }
 
   async applyDeckChanges(payload, { dryRun = false } = {}) {
-    const cliReason = typeof payload.reason === 'string' && payload.reason.trim() ? payload.reason.trim() : this.deckReason;
-    const result = await this.command(['deck', 'apply', '--payload-stdin', '--agent=' + this.deckAgent,
+    const cliReason = typeof payload.reason === 'string' && payload.reason.trim() ? payload.reason.trim() : '套牌页面保存修改';
+    const result = await this.command(['deck', 'apply', '--payload-stdin', '--agent=decks-ui',
       '--reason=' + cliReason, ...(dryRun ? ['--dry-run'] : [])], { input: JSON.stringify(payload), write: !dryRun });
     if (!dryRun) {
       await this.refreshing;

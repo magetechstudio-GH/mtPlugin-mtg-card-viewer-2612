@@ -111,7 +111,7 @@ function element(tag) {
 }
 
 const reply = data => ({ok:true,json:async()=>structuredClone(data)});
-async function startPanel(detail, { apply, searchCards, printings = [], stock = {}, pageServer, imageResponse, urlClass = URL, deckList = () => [deck], deckDetail = () => detail, host, singleton, events, health = assert.fail, search = '?deck=01&project=p', metaValue = 'p', viewerMode = 'mcp' } = {}) {
+async function startPanel(detail, { apply, searchCards, printings = [], stock = {}, pageServer, imageResponse, urlClass = URL, deckList = () => [deck], deckDetail = () => detail, host, singleton, events, health = assert.fail, search = '?deck=01&project=p', metaValue = 'p' } = {}) {
   const nodes = new Map(), observed = new Set(), timers = [], calls = [], signals = [], pending = [];
   const listeners = new Map();
   const get = id => {
@@ -130,7 +130,7 @@ async function startPanel(detail, { apply, searchCards, printings = [], stock = 
     location:{search,href:'http://localhost/decks?deck=01&project=p',origin:'http://localhost'},
     document:{getElementById:get,documentElement:element('html'),createTextNode:textNode,createElement:element,
       addEventListener(type, fn) { listeners.set(type, fn); },
-      querySelector:q=>q.startsWith('meta')?{content:q.includes('viewer-mode') ? viewerMode : metaValue}:get(q),querySelectorAll:q=>({'[data-mode]':modes,'[data-filter]':filters,'[data-status]':statusFilters}[q] || [])},
+      querySelector:q=>q.startsWith('meta')?{content:metaValue}:get(q),querySelectorAll:q=>({'[data-mode]':modes,'[data-filter]':filters,'[data-status]':statusFilters}[q] || [])},
     IntersectionObserver:class {
       constructor(cb,opts) { seen=cb; assert.equal(opts.rootMargin,'250px'); }
       observe(n) { observed.add(n); } disconnect() { observed.clear(); }
@@ -299,7 +299,7 @@ test('预览、复制和下载共用打开时的快照，无 body 也可下载�
   assert.equal(links[0].hidden,true);
   assert.equal(blobs[0].type,'text/plain;charset=utf-8');
   assert.equal(await blobs[0].text(),expected + '\n');
-  assert.match(get('export-status').textContent,/已开始下载 My_Deck\.txt（如未开始下载，请使用一键复制或大屏打开）/);
+  assert.match(get('export-status').textContent,/已开始下载 My_Deck\.txt（如未开始下载，请使用一键复制）/);
   assert.deepEqual(revoked,[]);
   timers.find(t=>t.ms === 1000).fn();
   assert.deepEqual(revoked,['blob:export-1']);
@@ -367,7 +367,7 @@ test('重开导出弹窗后，旧复制成功、失败与计时器均不干扰�
 test('下载接口缺失或点击抛错时提示替代操作，立即移除链接和回收 URL', async () => {
   const {context,get} = await startPanel(exportDetail());
   get('export-text').click();
-  const message = '当前环境不支持直接下载，请使用一键复制或大屏打开';
+  const message = '当前环境不支持直接下载，请使用一键复制';
   context.URL = class extends URL { static createObjectURL = undefined; };
   get('export-download').click();
   assert.equal(get('export-status').textContent,message);
@@ -694,66 +694,6 @@ test('自定义战术目录、库状态与链接白名单', async t => {
   assert.deepEqual((await linked.routes.get('GET /api/deck')({id:'01'})).tactics, []);
 });
 
-test('宽屏入口只接受本机卡表地址，两种剪贴板途径复制当前套牌', async () => {
-  assert.match(html, /<meta name="viewer-browser-url" content="">/);
-  assert.match(html, /id="open-wide"[^>]*rel="noopener noreferrer" hidden/);
-  assert.match(html, /id="copy-wide"[^>]*hidden/);
-  const host = {browserUrl:'http://127.0.0.1:49099/decks?project=local',skipSse:true,search:'?deck=01'};
-  const {context,get,calls} = await startPanel({deck,cards:[],stats:deckStats([]),tactics:[]}, {host,search:'',metaValue:''});
-  const link = get('open-wide'), button = get('copy-wide');
-  const expected = host.browserUrl + '&deck=01';
-  assert.equal(link.href, expected);
-  assert.equal(button.hidden, false);
-  assert.ok(calls.length && calls.every(u => !u.searchParams.has('project') && u.pathname !== '/api/events'));
-  let copied;
-  context.navigator = {clipboard:{writeText: async value => { copied = value; }}};
-  await button.onclick();
-  assert.equal(copied, expected);
-  assert.equal(button.textContent, '已复制');
-  context.navigator.clipboard.writeText = async () => { throw Error('denied'); };
-  let area;
-  context.document.body = element('body');
-  context.document.createElement = tag => (area = {...element(tag), select(){}});
-  context.document.execCommand = action => { assert.equal(action, 'copy'); copied = area.value; return true; };
-  copied = null;
-  await button.onclick();
-  assert.equal(copied, expected);
-  assert.equal(context.document.body.children.length, 0);
-  runInNewContext("syncWideLink('bad/id')", context);
-  assert.equal(link.href, host.browserUrl);
-  for (const base of ['', 'invalid', 'http://127.0.0.1/decks', 'http://127.0.0.1:0/decks', 'https://127.0.0.1:49099/decks', 'http://example.com:49099/decks', 'http://127.0.0.1:49099/other']) {
-    host.browserUrl = base;
-    runInNewContext("syncWideLink('01')", context);
-    assert.ok(link.hidden && button.hidden);
-  }
-});
-
-test('自动复制均失败时选中完整大屏链接供手动复制', async () => {
-  assert.match(html, /<input id="wide-url-fallback"[^>]*readonly hidden/);
-  const host = {browserUrl:'http://127.0.0.1:49099/decks?project=local',skipSse:true,search:'?deck=01'};
-  const {context,get,timers} = await startPanel({deck,cards:[],stats:deckStats([]),tactics:[]}, {host});
-  const field = get('wide-url-fallback'), button = get('copy-wide');
-  const steps = [];
-  field.focus = () => steps.push('focus');
-  field.select = () => steps.push('select');
-  context.navigator = {clipboard:{writeText: async () => { steps.push('writeText'); throw Error('denied'); }}};
-  context.document.body = element('body');
-  context.document.createElement = tag => ({...element(tag), select(){}});
-  context.document.execCommand = action => { steps.push(action); return false; };
-  assert.equal(field.hidden, true);
-  await button.onclick();
-  assert.deepEqual(steps, ['writeText', 'copy', 'focus', 'select']);
-  assert.equal(field.hidden, false);
-  assert.equal(field.value, host.browserUrl + '&deck=01');
-  assert.equal(button.textContent, '请手动复制');
-  timers.at(-1).fn();
-  assert.equal(button.textContent, '复制大屏链接');
-  assert.equal(field.hidden, false);
-  runInNewContext("syncWideLink('02')", context);
-  assert.equal(field.hidden, true);
-  assert.equal(field.value, '');
-});
-
 test('五个战术页签、同窗预览和补全期间的展开状态', async () => {
   const cards = [slot('Ponder','瞬间与法术',1)];
   const snapshot = {guide:{tactical_guide:{
@@ -949,7 +889,7 @@ test('未加载单例脚本时套牌弹窗仍可打开，单卡链接按宿主�
   }
 });
 
-test('弹窗直达单卡页，保留修饰键、拦截回退和外链；休眠关闭弹窗并停止图片与 SSE', async () => {
+test('弹窗直达单卡页，保留修饰键与拦截回退，休眠时关闭弹窗并停止图片与 SSE', async () => {
   const opened = [];
   let callbacks, allowed = false, dormant = false, stream;
   const singleton = options => {
@@ -1004,18 +944,18 @@ test('弹窗直达单卡页，保留修饰键、拦截回退和外链；休眠�
   assert.ok(eventSignal.aborted && signals.every(s => s.aborted));
   assert.ok(!modal.open && !get('lightbox').open && !get('singleton-dormant').hidden);
   assert.ok(get('header.toolbar').hidden && get('main').hidden);
+});
 
-  dormant = false;
-  const ext = await startPanel(detail, { singleton, metaValue: 'http://127.0.0.1:49001/decks?project=other' });
-  void ext.context.openCard('A & B');
-  const native = ext.get('open-single');
-  assert.equal(native.href, 'http://127.0.0.1:49001/?project=other&card=A+%26+B');
-  assert.equal(native.target, '_blank');
-  assert.equal(native.rel, 'noopener noreferrer');
-  assert.equal(native.onclick, null);
+test('旧宿主传入外开地址时，套牌弹窗仍在本项目内打开单卡', async () => {
+  const host = { browserUrl: 'http://127.0.0.1:49001/decks?project=other' };
+  const { context, get } = await startPanel(exportDetail(), { host });
+  context.syncSingleLink('A & B');
+  const link = get('open-single');
+  assert.equal(link.href, '/?card=A+%26+B&project=p');
+  assert.equal(link.target, '_self');
   for (const invalid of ['', 'a\tb', 'x'.repeat(201)]) {
-    ext.context.syncSingleLink(invalid);
-    assert.ok(native.hidden);
+    context.syncSingleLink(invalid);
+    assert.ok(link.hidden);
   }
 });
 
@@ -1503,22 +1443,6 @@ test('断连横幅说明如何唤醒服务及在端口变化后打开面板', ()
     '本地查牌服务已断开，正在尝试自动重连。刷新浏览器无法唤醒已退出的服务，请在对话中调用一次查牌或牌册状态工具。原端口恢复后本页将自动重连；若端口已更换，请使用工具返回的新面板链接。');
 });
 
-for (const viewerMode of ['manual', 'manual-readonly']) test('独立套牌页可浏览和导出 · ' + viewerMode, async () => {
-  let scope;
-  const singleton = options => {
-    scope = options.scope;
-    return { isTopLevel: () => false, isDormant: () => false };
-  };
-  const { context, get } = await startPanel(exportDetail(), { viewerMode, singleton });
-  assert.equal(scope, 'manual:p');
-  assert.equal(context.document.title, viewerMode === 'manual' ? '套牌卡表 · 独立面板' : '套牌卡表 · 独立面板 · 只读');
-  assert.match(get('server-offline').textContent, /独立面板.*终端用原命令/);
-  assert.match(get('conflict').textContent, /终端显示的面板链接/);
-  assert.equal(get('export-text').disabled, false);
-  get('export-text').onclick();
-  assert.match(get('export-preview').value, /Island/);
-});
-
 const revision = 'a'.repeat(64);
 const nextRevision = 'b'.repeat(64);
 const editable = (extra = {}) => ({
@@ -1545,14 +1469,13 @@ async function editPanel(detail = editable(), response = preview, options = {}) 
   return {...panel,requests,change};
 }
 
-test('调整槽位只对有修订号的本人套牌开放，旧库和只读面板说明原因', async () => {
-  for (const [extra,viewerMode,enabled,message] of [
-    [{},'mcp',true,''], [{deck:{...deck,is_owner_deck:0}},'mcp',false,''],
-    [{deck_edit_revision:null},'mcp',false,''],
-    [{migration_required:true},'mcp',false,'当前牌册数据库为旧版 Schema，请在终端执行迁移后再编辑'],
-    [{},'manual-readonly',false,'独立面板当前为只读模式，仅支持查看'],
+test('调整槽位只对有修订号的本人套牌开放，旧库说明迁移原因', async () => {
+  for (const [extra,enabled,message] of [
+    [{},true,''], [{deck:{...deck,is_owner_deck:0}},false,''],
+    [{deck_edit_revision:null},false,''],
+    [{migration_required:true},false,'当前牌册数据库为旧版 Schema，请在终端执行迁移后再编辑'],
   ]) {
-    const {get,context} = await editPanel({...editable(),...extra},preview,{viewerMode});
+    const {get,context} = await editPanel({...editable(),...extra});
     assert.equal(get('edit-slot').hidden,!enabled);
     assert.equal(get('open-swap').hidden,!enabled);
     assert.equal(get('open-swap').disabled,!enabled);

@@ -17,25 +17,6 @@
     if (!validKind(kind)) return '';
     return 'mtg-viewer:' + kind + ':' + encodeURIComponent(String(scope || 'default')).replace(/[^A-Za-z0-9_:-]/g, '_');
   }
-  function parseLoopbackBrowserUrls(rawUrl) {
-    try {
-      const port = typeof rawUrl === 'string' && /^http:\/\/127\.0\.0\.1:(\d+)(?:[/?#]|$)/.exec(rawUrl)?.[1];
-      if (!port || Number(port) < 1 || Number(port) > 65535) return null;
-      const url = new URL(rawUrl);
-      if (url.protocol !== 'http:' || url.hostname !== '127.0.0.1' || !Object.values(paths).includes(url.pathname) ||
-          url.username || url.password) return null;
-      const base = new URL('/', url);
-      if (url.searchParams.has('project')) base.searchParams.set('project', url.searchParams.get('project'));
-      const target = (kind, key, value) => {
-        const page = new URL(base);
-        page.pathname = paths[kind];
-        if (value) page.searchParams.set(key, value);
-        return page.href;
-      };
-      return { baseUrl: base.href, bindersUrl: id => target('binders', 'binder', validBinder(id) && id),
-        decksUrl: id => target('decks', 'deck', validDeck(id) && id), cardUrl: raw => target('card', 'card', cardName(raw)) };
-    } catch { return null; }
-  }
   function attempt(fn) {
     try { return fn(); } catch { return undefined; }
   }
@@ -213,17 +194,16 @@
   }
   function wirePeerTarget(link, kind, options) {
     if (!link || !validKind(kind)) return;
-    const { href, external = false, controller, inPlace = false, title, externalTitle } = options;
+    const { href, controller, inPlace = false, title } = options;
     link.href = href;
-    const label = external ? externalTitle ?? title : title;
-    if (label != null) link.title = label;
-    if (inPlace || (!external && controller && !controller.isTopLevel())) {
+    if (title != null) link.title = title;
+    if (inPlace || (controller && !controller.isTopLevel())) {
       link.target = '_self';
       link.removeAttribute('rel');
       link.onclick = null;
       return;
     }
-    if (external || !controller) {
+    if (!controller) {
       link.target = '_blank';
       link.rel = 'noopener noreferrer';
       if (typeof link.onclick === 'function') link.onclick = null;
@@ -233,26 +213,24 @@
     link.removeAttribute('rel');
     link.onclick = e => navigatePeer(e, kind, options);
   }
-  function wirePeerLink(link, kind, { project, browserUrl, binderId, inPlace = false, ...options }) {
+  function wirePeerLink(link, kind, { project, binderId, inPlace = false, ...options }) {
     if (!link || !validKind(kind)) return;
-    const loopback = inPlace ? null : parseLoopbackBrowserUrls(browserUrl);
     const params = new URLSearchParams();
     if (project) params.set('project', project);
     if (validBinder(binderId)) params.set('binder', binderId);
-    const href = loopback ? loopback[kind + 'Url'](binderId) : paths[kind] + (params.size ? '?' + params : '');
+    const href = paths[kind] + (params.size ? '?' + params : '');
     const command = validBinder(binderId) ? { action: 'focus_binder', binderId } : null;
-    wirePeerTarget(link, kind, { ...options, href, external: Boolean(loopback), inPlace, command });
+    wirePeerTarget(link, kind, { ...options, href, inPlace, command });
   }
-  function wireCardLink(link, raw, { project, browserUrl, inPlace = false, ...options }) {
+  function wireCardLink(link, raw, { project, inPlace = false, ...options }) {
     if (!link) return;
     const name = cardName(raw);
     link.onclick = null;
     link.hidden = !name;
     if (!name) { link.removeAttribute('href'); return; }
-    const loopback = inPlace ? null : parseLoopbackBrowserUrls(browserUrl);
-    const href = loopback ? loopback.cardUrl(name) : '/?' + new URLSearchParams({ card: name, ...(project && { project }) });
-    wirePeerTarget(link, 'card', { ...options, href, external: Boolean(loopback), inPlace,
-      command: { action: 'focus_card', card: name }, title: '在单卡页打开', externalTitle: '在浏览器单卡页打开' });
+    const href = '/?' + new URLSearchParams({ card: name, ...(project && { project }) });
+    wirePeerTarget(link, 'card', { ...options, href, inPlace,
+      command: { action: 'focus_card', card: name }, title: '在单卡页打开' });
   }
-  window.MTGViewerSingleton = { wirePeerTarget, wirePeerLink, wireCardLink, windowTarget, parseLoopbackBrowserUrls, createController };
+  window.MTGViewerSingleton = { wirePeerTarget, wirePeerLink, wireCardLink, windowTarget, createController };
 })();

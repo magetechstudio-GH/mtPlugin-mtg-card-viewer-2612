@@ -11,16 +11,9 @@ const states = { genuine:'正版', proxy:'代牌', in_transit:'在途', in_binde
 const host = window.__MTG_HOST__ || {};
 const params = key => new URLSearchParams(location.search).get(key) || new URLSearchParams(host.search).get(key);
 const meta = name => document.querySelector('meta[name="' + name + '"]')?.content || '';
-const viewerMode = meta('viewer-mode');
-const manual = viewerMode === 'manual' || viewerMode === 'manual-readonly';
-const manualReadOnly = viewerMode === 'manual-readonly';
-if (manual) {
-  document.title = '我的牌册 · 独立面板' + (manualReadOnly ? ' · 只读' : '');
-  $('readonly-mode-banner').hidden = !manualReadOnly;
-}
 const project = params('project') || meta('viewer-project');
 const connection = window.createViewerConnection({
-  project, host, meta, manual, preserveDraft: true, inactive: () => hiddenPage || singleton?.isDormant(),
+  project, host, meta, inactive: () => hiddenPage || singleton?.isDormant(),
   eventQuery: state => singleton.eventQuery(state),
   keepAliveWhenHidden: hasDirtyDraft,
   onEvent: receiveEvent,
@@ -45,7 +38,7 @@ async function api(path, query = {}, body) {
 const modal = $('card-modal');
 let visible = [], hiddenPage = false, lastFocusSeq = history.state?.binderFocusSeq ?? 0, hasSnapshot = false;
 let selected = '', card, vault, selectedSlot, modalSeq = 0;
-const { printingLabel, copyText } = window.MTGCardDetail;
+const { printingLabel } = window.MTGCardDetail;
 const detail = window.MTGCardDetail.create({
   state: () => ({ selected, card, vault, selectedSlot }), api, request, manaSymbols, el, badge, deckLink,
   wireBinderLink,
@@ -109,10 +102,9 @@ function pumpImages() {
 function deckLink(id, label) {
   if (!/^[A-Za-z0-9_]{1,32}$/.test(String(id))) return el('span', label);
   const link = el('a', label, 'deck-link');
-  const urls = !peerOptions.inPlace && window.MTGViewerSingleton.parseLoopbackBrowserUrls(peerOptions.browserUrl);
-  const href = urls ? urls.decksUrl(String(id)) : '/decks?' + new URLSearchParams({ deck: id, ...(project && { project }) });
+  const href = '/decks?' + new URLSearchParams({ deck: id, ...(project && { project }) });
   window.MTGViewerSingleton.wirePeerTarget(link, 'decks', {
-    ...peerOptions, href, external: Boolean(urls), command: { action: 'focus_deck', deckId: String(id) },
+    ...peerOptions, href, command: { action: 'focus_deck', deckId: String(id) },
   });
   return link;
 }
@@ -224,42 +216,6 @@ themeQuery.addEventListener('change', syncTheme);
 window.addEventListener('storage', e => {
   if (e.key === 'viewer-theme') { manualTheme = e.newValue; syncTheme(); }
 });
-
-let copyFeedbackTimer;
-function syncWideLink(currentScope) {
-  const link = $('open-wide'), copy = $('copy-wide');
-  clearTimeout(copyFeedbackTimer);
-  copy.textContent = '复制大屏链接';
-  const fallback = $('wide-url-fallback');
-  fallback.hidden = true;
-  fallback.value = '';
-  link.hidden = copy.hidden = true;
-  link.removeAttribute('href');
-  const base = host.browserUrl || meta('viewer-browser-url');
-  const urls = window.MTGViewerSingleton?.parseLoopbackBrowserUrls(base);
-  if (!urls) return;
-  link.href = urls.bindersUrl(currentScope);
-  link.hidden = copy.hidden = false;
-}
-
-$('copy-wide').onclick = async () => {
-  const button = $('copy-wide'), link = $('open-wide');
-  if (link.hidden) return;
-  const href = link.href;
-  const copied = await copyText(href);
-  if (link.hidden || link.href !== href) return;
-  const fallback = $('wide-url-fallback');
-  fallback.hidden = copied;
-  if (!copied) {
-    fallback.value = href;
-    fallback.focus();
-    fallback.select();
-  }
-  button.textContent = copied ? '已复制' : '请手动复制';
-  clearTimeout(copyFeedbackTimer);
-  copyFeedbackTimer = setTimeout(() => { button.textContent = '复制大屏链接'; }, 1500);
-};
-
 
 const initialBinder = params('binder');
 let scope = initialBinder || 'pool', view = 'list', pageNumber = 1;
@@ -696,7 +652,6 @@ function render() {
   $('shown').textContent = '显示 ' + displayCount(visible) + ' / 总计 ' + displayCount(rows);
   $('pager').hidden = true; clearImages(); $('groups').replaceChildren();
   if (view === 'binder') binderView(rows); else groupedView();
-  syncWideLink(scope);
 }
 function chips(id,values,click) {
   for (const [value,label] of values) {
@@ -1001,7 +956,7 @@ async function readSnapshot() {
 }
 function useSnapshot(state) {
   cancelMetaRefresh();
-  server = state; readOnly = manualReadOnly || !!state.migration_required || !state.state_revision;
+  server = state; readOnly = !!state.migration_required || !state.state_revision;
   if (state.prefetching) scheduleMetaRefresh(metaGeneration, 0);
   $('binder-status').textContent = state.vault_initialized === false ? '当前项目尚未创建牌册，请先运行 /mtg-init。' : '';
 }
@@ -1050,7 +1005,7 @@ function describeItem({op}) {
 const batch = () => ({expected_revision:draft.revision,operations:draft.items.map(item => item.op)});
 function syncSaveControls() {
   $('draft-preview').disabled = readOnly || saving;
-  $('draft-discard').disabled = manualReadOnly || saving;
+  $('draft-discard').disabled = saving;
   $('confirm-save').disabled = saving || readOnly || !verified || verified !== JSON.stringify(batch());
   $('retry-preview').disabled = saving || readOnly || !hasDirtyDraft() || draft.items.some(i => i.conflict);
   $('save-modal').querySelector('[data-close]').disabled = saving;
@@ -1169,7 +1124,7 @@ async function applyDraft(dryRun) {
       draft.uncertain = wasUncertain; persist(false);
     }
     if (invalidToken) {
-      $('save-status').textContent = (manual ? '独立面板服务' : '本地查牌服务') + '已重启，当前页面写入令牌已失效。未保存草稿已自动保留，请刷新页面后再确认保存。';
+      $('save-status').textContent = '本地查牌服务已重启，当前页面写入令牌已失效。未保存草稿已自动保留，请刷新页面后再确认保存。';
       $('save-token-reload').hidden = false;
     } else if (!dryRun && (e.status === 504 || e.code === 'VAULT_WRITE_TIMEOUT')) {
       draft.uncertain = true; persist();
@@ -1204,7 +1159,7 @@ $('save-modal').addEventListener('cancel',e => { if (saving) e.preventDefault();
 $('draft-preview').onclick = $('retry-preview').onclick = () => applyDraft(true);
 $('confirm-save').onclick = () => applyDraft(false);
 $('draft-discard').onclick = async () => {
-  if (manualReadOnly || saving || !window.confirm('放弃全部未保存修改？')) return;
+  if (saving || !window.confirm('放弃全部未保存修改？')) return;
   clearDraft(); await reload();
 };
 $('reload').onclick = () => {
@@ -1325,7 +1280,7 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden) void poll();
 });
 const singleton = window.MTGViewerSingleton.createController({
-  kind:'binders',scope: manual ? 'manual:' + (project || 'default') : (project || 'default'),canYield:() => !hasDirtyDraft(),
+  kind:'binders',scope: project || 'default',canYield:() => !hasDirtyDraft(),
   initialCommand:initialBinder ? {action:'focus_binder',binderId:initialBinder} : null,
   onSuspend,onResume:start,reportPageState:connection.reportPageState,
   onCommand(cmd) { if (cmd?.action === 'focus_binder') void focusRequested(cmd.binderId); },
@@ -1343,7 +1298,7 @@ const singleton = window.MTGViewerSingleton.createController({
   }
 });
 const peerOptions = {
-  project, controller: singleton, browserUrl: host.browserUrl || meta('viewer-browser-url'), inPlace: Boolean(host.inPlaceNav),
+  project, controller: singleton, inPlace: Boolean(host.inPlaceNav),
   canNavigateSameWindow: () => !hasDirtyDraft(),
   onSameWindowBlocked() {
     const msg = '请先保存或放弃牌册草稿，再切换页面。';
@@ -1353,9 +1308,4 @@ const peerOptions = {
 };
 for (const kind of ['card', 'decks']) window.MTGViewerSingleton.wirePeerLink($('nav-' + kind), kind, peerOptions);
 $('singleton-reclaim').onclick = () => singleton.reclaim();
-if (manualReadOnly) {
-  syncSaveControls();
-  for (const id of ['edit-current', 'slot-add', 'delete-binder', 'clear-printing']) $(id).disabled = true;
-  for (const node of document.querySelectorAll('#binder-form button[type="submit"], #entry-form button[type="submit"]')) node.disabled = true;
-}
 if (!singleton.isDormant()) start();

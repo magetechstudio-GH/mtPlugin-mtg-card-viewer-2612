@@ -80,7 +80,7 @@ async function viewer(card, vault = {}, {
   mentions = [], mentionsResponse, getMentions = searchParams => ({
     cards: mentions, conversationId: searchParams.get('conversationId') || '', etag: 'v1',
   }),
-  host, singleton, openWindow, viewerMode = 'mcp', browserUrl = '', health = assert.fail, events = () => ({ ok: false, status: 503 }), timers = {}, search = '', conversationId = '', skipSelect = false, extract = assert.fail, responseStatus = 200,
+  host, singleton, openWindow, health = assert.fail, events = () => ({ ok: false, status: 503 }), timers = {}, search = '', conversationId = '', skipSelect = false, extract = assert.fail, responseStatus = 200,
 } = {}) {
   const scrolls = [], copied = [];
   function element(tag) {
@@ -107,8 +107,7 @@ async function viewer(card, vault = {}, {
   const listeners = new Map();
   const context = {
     document: { body: element('body'), getElementById: byId, createElement: element, createTextNode: textNode, documentElement: element('html'),
-      querySelector: key => key.startsWith('meta') ? { content: key.includes('viewer-mode') ? viewerMode : key.includes('viewer-browser-url') ? browserUrl :
-        host ? '' : (key.includes('viewer-token') ? 'test-token' : 'project-a') } : byId(key),
+      querySelector: key => key.startsWith('meta') ? { content: host ? '' : (key.includes('viewer-token') ? 'test-token' : 'project-a') } : byId(key),
       querySelectorAll: () => modes, addEventListener(type, fn) { listeners.set(type, fn); } },
     navigator: { clipboard: { writeText: text => copied.push(text) } },
     AbortController, TextDecoder, Blob, URL,
@@ -1213,13 +1212,6 @@ test('单卡资产复用同源套牌页，保留修饰键并在弹窗受限时�
   assert.equal(ui.keydown('/').defaultPrevented, false);
   await nextRender();
   assert.equal(ui.requests.length, requests);
-
-  const external = await viewer(balaGed, vault, { singleton, browserUrl: 'http://127.0.0.1:48001/decks?project=p' });
-  const native = external.byId('assets').children[0].children[1].children.find(n => n.tag === 'a');
-  assert.equal(native.href, 'http://127.0.0.1:48001/decks?project=p&deck=01');
-  assert.equal(native.target, '_blank');
-  assert.equal(native.rel, 'noopener noreferrer');
-  assert.equal(native.onclick, undefined);
 });
 
 for (const conflict of ['409', 'project_id', null]) test('单卡页断连后核验项目再同步 · ' + (conflict || '同项目'), async () => {
@@ -1492,13 +1484,12 @@ test('版本卡图 404 回退英文后隐藏牌册版本按钮避免闪烁，手
   assert.equal(ui.byId('art-printing').attributes['aria-pressed'], 'true');
 });
 
-test('host.inPlaceNav=true 时单卡页顶栏与套牌链接原地切换，大屏打开仍指向本机浏览器', async () => {
+test('host.inPlaceNav=true 时单卡页顶栏与套牌链接原地切换', async () => {
   const vault = { found: true, owned: true,
     own_deck_cards: [{ deck_id: '01', deck_title: '测试套', physical_status: 'genuine', qty: 1, printings: [] }],
     friend_deck_cards: [], binder_items: [], idle_proxies: [], in_transit_items: [], precon_maybe_items: [] };
-  const browserUrl = 'http://127.0.0.1:48001/decks?project=p';
   const singleton = () => ({ isTopLevel: () => false, isDormant: () => false });
-  const ui = await viewer(balaGed, vault, { singleton, host: { inPlaceNav: true, browserUrl }, browserUrl, search: '?project=project-a' });
+  const ui = await viewer(balaGed, vault, { singleton, host: { inPlaceNav: true }, search: '?project=project-a' });
   await nextRender();
   assert.equal(ui.byId('nav-decks').href, '/decks?project=project-a');
   assert.equal(ui.byId('nav-decks').target, '_self');
@@ -1507,9 +1498,6 @@ test('host.inPlaceNav=true 时单卡页顶栏与套牌链接原地切换，大�
   const deckA = ui.byId('assets').children[0].children[1].children.find(n => n.tag === 'a');
   assert.equal(deckA.href, '/decks?deck=01&project=project-a');
   assert.equal(deckA.target, '_self');
-  assert.equal(ui.byId('open-wide').hidden, false);
-  assert.equal(ui.byId('open-wide').href, 'http://127.0.0.1:48001/?project=p&card=' + encodeURIComponent(balaGed.en_name).replace(/%20/g, '+'));
-  assert.equal(ui.byId('open-wide').target, '_blank');
 });
 
 test('单卡费用和裁定图标、双面切换复制以及展开裁定时刷新失败符号', async () => {
@@ -1549,9 +1537,9 @@ test('断连横幅说明如何唤醒服务及在端口变化后打开面板', ()
     '本地查牌服务已断开，正在尝试自动重连。刷新浏览器无法唤醒已退出的服务，请在对话中调用一次查牌或牌册状态工具。原端口恢复后本页将自动重连；若端口已更换，请使用工具返回的新面板链接。');
 });
 
-test('独立单卡页在顶层预览面板拦截弹窗时从顶栏同窗进入套牌和牌册', async () => {
+test('单卡页在顶层预览面板拦截弹窗时从顶栏同窗进入套牌和牌册', async () => {
   const calls = [];
-  const ui = await viewer(balaGed, {}, { viewerMode: 'manual', openWindow(...args) { calls.push(args); return null; } });
+  const ui = await viewer(balaGed, {}, { openWindow(...args) { calls.push(args); return null; } });
   for (const kind of ['decks', 'binders']) {
     const link = ui.byId('nav-' + kind);
     const event = { button: 0, preventDefault() { this.defaultPrevented = true; } };
@@ -1561,35 +1549,6 @@ test('独立单卡页在顶层预览面板拦截弹窗时从顶栏同窗进入�
     assert.equal(ui.location.href, 'http://viewer/' + kind + '?project=project-a');
     ui.location.href = 'http://viewer/';
   }
-});
-
-for (const viewerMode of ['manual', 'manual-readonly']) test('独立单卡页保留导航和资产跳转，跳过对话同步 · ' + viewerMode, async () => {
-  let scope;
-  const singleton = options => {
-    scope = options.scope;
-    return { isTopLevel: () => true, isDormant: () => false, windowTarget: kind => 'test:' + kind };
-  };
-  const vault = { found: true, own_deck_cards: [{ deck_id: '01', qty: 1, physical_status: 'genuine' }],
-    friend_deck_cards: [], binder_items: [], idle_proxies: [], in_transit_items: [], precon_maybe_items: [] };
-  const ui = await viewer(balaGed, vault, { viewerMode, singleton });
-  assert.equal(ui.subtitle(), 'Bala Ged Recovery');
-  assert.equal(scope, 'manual:project-a');
-  assert.equal(ui.byId('card-tab').textContent, '单卡');
-  assert.equal(ui.title, viewerMode === 'manual' ? '单卡 · 独立面板' : '单卡 · 独立面板 · 只读');
-  for (const kind of ['binders', 'decks']) {
-    const link = ui.byId('nav-' + kind);
-    assert.ok(!link.hidden);
-    assert.equal(link.href, '/' + kind + '?project=project-a');
-    assert.equal(link.target, 'test:' + kind);
-  }
-  const deck = ui.byId('assets').children[0].children[1].children.find(n => n.tag === 'a');
-  assert.equal(deck.href, '/decks?deck=01&project=project-a');
-  for (const id of ['conversation', 'paste']) assert.equal(ui.byId(id).hidden, true);
-  assert.equal(ui.byId('server-offline').textContent, '独立面板服务已断开。请在终端用原命令重新启动，本页会自动重连。');
-  assert.equal(ui.byId('conflict').textContent, '此地址现在属于另一项目，请核对终端显示的面板链接。');
-  await ui.poll();
-  assert.ok(ui.requests.some(r => r.pathname === '/api/card'));
-  assert.ok(!ui.requests.some(r => r.pathname === '/api/conversation-cards'));
 });
 
 test('新牌详情读取失败时，旧关键字提示在等待读取期间就已收起', async () => {

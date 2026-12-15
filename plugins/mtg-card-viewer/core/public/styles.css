@@ -33,7 +33,6 @@ button,select,input[type=search],a { font:inherit; color:inherit; background:var
 button,select,summary,a { cursor:pointer }
 button:disabled { opacity:.48; cursor:default }
 a { text-decoration:none; color:var(--cv-accent); font-size:.84rem }
-.wide-link { white-space:nowrap }
 button:focus-visible,summary:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible { outline:2px solid var(--cv-accent); outline-offset:1px }
 input[type=search] { flex:1; min-width:0; padding:7px 9px }
 #suggestions { position:absolute; left:10px; right:10px; max-height:48vh; overflow:auto; padding:4px; background:var(--cv-panel); border:1px solid var(--cv-line); border-radius:7px; box-shadow:0 6px 20px #0003 }

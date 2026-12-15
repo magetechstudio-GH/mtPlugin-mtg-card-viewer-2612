@@ -76,8 +76,13 @@ test('构建确定性市场 zip、校验 Unix 权限、独立目录启动 MCP �
   for (const file of ['LICENSE', 'README.md', 'ai.workbuddy/assets/icon.svg', 'core/public/viewer_singleton.js']) {
     assert.ok(lstatSync(join(distPlugin, file)).isFile(), file);
   }
-  for (const obsolete of ['commands', '.mcp.json', 'tests', 'core/' + 'UPSTREAM' + '.md', 'engine/' + 'UPSTREAM' + '.md', 'engine/DESIGN.md']) {
+  for (const obsolete of ['server/manual_viewer.mjs', 'commands', '.mcp.json', 'tests', 'core/' + 'UPSTREAM' + '.md', 'engine/' + 'UPSTREAM' + '.md', 'engine/DESIGN.md']) {
     assert.ok(!existsSync(join(distPlugin, obsolete)), obsolete);
+  }
+
+  for (const page of ['index', 'decks', 'binders']) {
+    const html = readFileSync(join(distPlugin, 'core/public', page + '.html'), 'utf8');
+    assert.doesNotMatch(html, /viewer-browser-url|id="(?:open-wide|copy-wide|wide-url-fallback)"/);
   }
 
   for (const [skill, triggers] of [

@@ -50,24 +50,22 @@ const ERROR_STATUS = new Map(Object.entries({
   VAULT_LOCKED: 423, VAULT_WRITE_TIMEOUT: 504,
   CATEGORY_REQUIRED: 400, REASON_REQUIRED: 400, COMMANDER_EDIT_UNSUPPORTED: 400, CROSS_DECK_UNSUPPORTED: 400,
   SWAP_QTY_MISMATCH: 400, DUPLICATE_SWAP_ENTRY: 400, INVALID_PRINTING_QTY: 400, INVALID_PRINTING_SPEC: 400,
-  FRIEND_DECK_READONLY: 403, READ_ONLY_MODE: 403, VIEWER_TOKEN_INVALID: 403,
+  FRIEND_DECK_READONLY: 403, VIEWER_TOKEN_INVALID: 403,
   DECK_NOT_FOUND: 404, SLOT_NOT_FOUND: 404,
   TRANSIT_MULTI_ORDER: 409, AMBIGUOUS_PRINTING: 409, AMBIGUOUS_CARD_ALIAS: 409,
   STATUS_MISMATCH: 422, PRINTING_STOCK_INSUFFICIENT: 422, FRIEND_DECK_PRINTING: 422, UNOWNED_DECK_PRINTING: 422,
 }));
 
-export function createApi({ store, vault, scryfall, session, translator, projectId, tacticsDir, ensureReady, allowCatalogFallback = false, writeToken = '' }) {
+export function createApi({ store, vault, scryfall, session, translator, projectId, tacticsDir, ensureReady, writeToken = '' }) {
   const routes = new Map();
   const get = (path, handler) => routes.set('GET ' + path, handler);
   const fail = (status, error) => Response.json({ error }, { status });
   let matcher, dictionaryKey;
   function dictionary() {
     store?.scanCards?.();
-    // 牌册读取失败时，独立面板仍可搜卡，但不能沿用旧快照的持有提示。
-    const catalogOnly = allowCatalogFallback && !vault.ok && vault.error;
-    const key = [catalogOnly ? 'catalog' : vault.version, scryfall?.catalog?.savedAt, store?.version].join('/');
+    const key = [vault.version, scryfall?.catalog?.savedAt, store?.version].join('/');
     if (dictionaryKey !== key) {
-      matcher = new CardMatcher(catalogOnly ? [] : vault.dictionary, scryfall?.catalog?.names, store?.aliases, store?.metaByName);
+      matcher = new CardMatcher(vault.dictionary, scryfall?.catalog?.names, store?.aliases, store?.metaByName);
       dictionaryKey = key;
     }
     return matcher;
@@ -413,7 +411,6 @@ export function createApi({ store, vault, scryfall, session, translator, project
   if (ensureReady) {
     const needsDictionary = new Set(['GET /api/search', 'GET /api/conversation-cards',
       'POST /api/mentions/extract', 'POST /api/binders/apply', 'POST /api/decks/apply', 'GET /api/card/printings']);
-    if (allowCatalogFallback) needsDictionary.delete('GET /api/search');
     for (const [key, handler] of routes) {
       if (key === 'GET /api/health' || key === 'GET /api/symbol') continue;
       routes.set(key, async (input, context, readiness) => {

@@ -1,9 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:net';
-import { request } from 'node:http';
 import { once } from 'node:events';
 import { existsSync,statSync,mkdirSync,mkdtempSync,writeFileSync,readFileSync,realpathSync,rmSync,symlinkSync } from 'node:fs';
 import { join } from 'node:path';
@@ -798,13 +797,12 @@ if 'binder' in sys.argv and 'apply' in sys.argv:
   assert.equal(lifecycle(env).filter(row => row.event === 'stdin_close').length, trigger === 'stdin' ? 1 : 0);
 });
 
-const manualEntry = fileURLToPath(new URL('../../plugins/mtg-card-viewer/server/manual_viewer.mjs', import.meta.url));
-const manualCli = fileURLToPath(new URL('../../plugins/mtg-card-viewer/engine/mtg_cards.py', import.meta.url));
+const engineCli = fileURLToPath(new URL('../../plugins/mtg-card-viewer/engine/mtg_cards.py', import.meta.url));
 
 function initVault(repo) {
   const engine = (...args) => {
-    const report = JSON.parse(execFileSync('python3', ['-B', manualCli, '--repo-dir', repo, ...args,
-      '--agent', 'test', '--reason', '独立面板测试', '--json'], { encoding: 'utf8' }));
+    const report = JSON.parse(execFileSync('python3', ['-B', engineCli, '--repo-dir', repo, ...args,
+      '--agent', 'test', '--reason', '插件面板并发测试', '--json'], { encoding: 'utf8' }));
     assert.equal(report.ok, true);
     return report.data;
   };
@@ -812,7 +810,12 @@ function initVault(repo) {
   return engine;
 }
 
-async function panelApi(url) {
+async function openPanel(t, { tmp, env, repo, project }) {
+  const client = openClient(t, { cwd: tmp, env: { ...env, WORKBUDDY_WORKSPACE_DIR: repo } });
+  await client.init();
+  const status = await client.call('mtg_open_viewer');
+  assert.equal(status.project_id, project);
+  const url = new URL(status.base_url);
   const token = await tokenFrom(url);
   const headers = { 'X-Viewer-Token': token, 'Content-Type': 'application/json', Origin: url.origin };
   const get = path => fetch(new URL(path, url), { headers });
@@ -823,163 +826,19 @@ async function panelApi(url) {
     assert.equal(response.status, 200, JSON.stringify(result));
     return result;
   };
-  return { headers, get, post, read, apply: payload => post('/api/binders/apply', payload) };
+  return { post, read, apply: payload => post('/api/binders/apply', payload) };
 }
 
 const createBinder = (expected_revision, name) => ({ expected_revision,
   operations: [{ op: 'create_binder', tmp_id: 'tmp_bd_test', name }] });
 
-async function launchManual(t, { tmp, repo, project, env }, { flags = [], detached = false, preload = '' } = {}) {
-  const offline = "globalThis.fetch = async () => { throw Error('offline'); };";
-  const args = ['--import', 'data:text/javascript,' + encodeURIComponent(offline + '\n' + preload),
-    manualEntry, '--repo-dir', repo, ...flags];
-  const opts = { cwd: tmp, env: { ...process.env, ...env, WORKBUDDY_WORKSPACE_DIR: tmp } };
-  const child = spawn(process.execPath, args, { ...opts, detached, stdio: ['ignore', 'pipe', 'pipe'] });
-  const exited = once(child, 'exit');
-  const stop = async () => {
-    if (child.exitCode === null && !child.signalCode) child.kill('SIGTERM');
-    return exited;
-  };
-  t.after(stop);
-  let errors = '', output = '';
-  child.stderr.setEncoding('utf8').on('data', part => { errors += part; });
-  child.stdout.setEncoding('utf8');
-  for await (const part of child.stdout) {
-    output += part;
-    if (output.endsWith('\n') && output.includes('/binders?project=')) break;
-  }
-  const url = new URL('http://127.0.0.1:' + (preferredPort(project) - 1000) + '/?project=' + project);
-  for (const path of ['/', '/decks', '/binders']) {
-    const link = url.origin + path + url.search;
-    assert.ok(output.includes(link), errors || output);
-    const page = await fetch(link);
-    assert.equal(page.status, 200);
-    const mode = flags.includes('--read-only') ? 'manual-readonly' : 'manual';
-    assert.ok((await page.text()).includes('name="viewer-mode" content="' + mode + '"'));
-  }
-  return { child, exited, stop, url, output, args, opts, stderr: () => errors, ...await panelApi(url) };
-}
-
-test('独立三页面板与对话共存，宿主退出后仍可查牌、浏览套牌、预演及保存牌册', { timeout: 20000 }, async t => {
-  const f = fixture(t);
-  const { tmp, repo, env, project } = f;
-  const engine = initVault(repo);
-  const list = join(tmp, 'deck.txt');
-  writeFileSync(list, '99 Forest\n1 Sol Ring\n');
-  engine('deck', 'import', '01', list, '--owner', '--default-source', 'unowned');
-  const manual = await launchManual(t, f);
-  const { url, get, read, post, apply, headers } = manual;
-  assert.match(manual.output, /独立面板（.*\n项目牌册：已就绪/);
-  const mcp = openClient(t, { cwd: tmp, env: { ...env, WORKBUDDY_WORKSPACE_DIR: repo } });
-  await mcp.init();
-  const status = await mcp.call('mtg_open_viewer');
-  assert.equal(status.project_id, project);
-  assert.notEqual(status.base_url, url.origin);
-  assert.notEqual(await tokenFrom(status.base_url), headers['X-Viewer-Token']);
-  const events = await get('/api/events');
-  assert.equal(events.status, 200);
-  mcp.proc.stdin.end();
-  assert.deepEqual(await mcp.exit, [0, null]);
-  assert.equal((await read('/api/search?q=Sol+Ring')).results[0].en_name, 'Sol Ring');
-  assert.equal((await read('/api/card?name=Sol+Ring')).card.id, id);
-  assert.equal((await read('/api/decks')).decks[0].deck_id, '01');
-  assert.ok((await read('/api/deck?id=01')).cards.some(card => card.en_name === 'Sol Ring'));
-  assert.equal((await get('/?project=wrong')).status, 409);
-  assert.equal((await get('/api/conversation-cards')).status, 403);
-  assert.equal((await post('/api/mentions/extract', { text: 'Sol Ring' })).status, 403);
-  const changes = createBinder((await read('/api/binders')).state_revision, '测试册');
-  changes.operations.push({ op: 'add_entry', binder_id: 'tmp_bd_test', page: 1, pocket: 1, en_name: 'Sol Ring', qty: 2 });
-  const preview = await apply({ ...changes, dry_run: true });
-  assert.equal(preview.status, 200);
-  assert.equal((await preview.json()).dry_run, true);
-  assert.deepEqual(engine('binder', 'list').binders, []);
-  const receipt = await apply(changes);
-  assert.equal(receipt.status, 200);
-  const saved = await receipt.json();
-  assert.equal((await read('/api/binder?id=' + saved.binder_id_map.tmp_bd_test)).entries[0].qty, 2);
-  assert.equal(engine('binder', 'list').state_revision, saved.state_revision);
-  assert.ok(engine('history').some(row => row.agent === 'manual-binders-ui' && row.reason === '独立面板保存修改'));
-  const duplicate = spawnSync(process.execPath, [...manual.args, '--port', url.port], { ...manual.opts, timeout: 5000 });
-  assert.equal(duplicate.status, 1);
-  assert.match(String(duplicate.stderr), /已占用/);
-  assert.deepEqual(await manual.stop(), [143, null]);
-  await events.body.cancel();
-  const next = await launchManual(t, f);
-  assert.equal(next.url.href, url.href);
-  assert.notEqual(next.headers['X-Viewer-Token'], headers['X-Viewer-Token']);
-});
-
-test('独立只读模式三页可看，预演和正式写入均被拒绝', async t => {
-  const f = fixture(t);
-  const engine = initVault(f.repo);
-  const panel = await launchManual(t, f, { flags: ['--read-only'] });
-  assert.match(panel.output, /独立面板 · 只读/);
-  const changes = createBinder((await panel.read('/api/binders')).state_revision, '禁止写入');
-  for (const dry_run of [true, false]) {
-    for (const res of [await panel.apply({ ...changes, dry_run }),
-      await panel.post('/api/decks/apply', { ...editSlot('a'.repeat(64), '只读'), dry_run }),
-      await panel.post('/api/decks/apply', { ...swapCard('a'.repeat(64), 'Island'), dry_run })]) {
-      assert.equal(res.status, 403);
-      assert.equal((await res.json()).error_code, 'READ_ONLY_MODE');
-    }
-  }
-  assert.deepEqual(engine('binder', 'list').binders, []);
-});
-
-test('独立面板默认禁用翻译，显式允许后按环境配置读取离线裁定译文', async t => {
-  const f = fixture(t);
-  Object.assign(f.env, { MTG_TRANSLATE_DISABLED: '0', MTG_TRANSLATE_API_KEY: 'offline-test',
-    MTG_TRANSLATE_API_BASE: 'https://example.invalid', MTG_TRANSLATE_OPENAI_BASE_URL: '' });
-  for (const enabled of [false, true]) {
-    const panel = await launchManual(t, f, { flags: enabled ? ['--allow-translate'] : [] });
-    assert.equal((await panel.read('/api/health')).translator_configured, enabled);
-    const result = await panel.read('/api/rulings?id=' + id + '&name=Sol+Ring');
-    assert.equal(result.translated, enabled);
-    assert.equal(result.rulings[0].comment_zh, enabled ? '中文裁定' : '');
-    await panel.stop();
-  }
-});
-
-test('独立面板启动诊断抛错仍可查牌', async t => {
-  const f = fixture(t);
-  initVault(f.repo);
-  const module = new URL('../../plugins/mtg-card-viewer/core/vault_client.mjs', import.meta.url);
-  const panel = await launchManual(t, f, { preload: `
-    import { VaultClient } from '${module.href}';
-    VaultClient.prototype.status = async () => { throw Error('不可读'); };` });
-  assert.match(panel.output, /项目牌册：读取失败/);
-  assert.equal((await panel.read('/api/card?name=Sol+Ring')).card.id, id);
-});
-
-test('项目牌册损坏时独立面板仍可查找和打开单卡，库存显示读取错误', async t => {
-  const f = fixture(t);
-  initVault(f.repo);
-  writeFileSync(join(f.repo, '.mtg-vault/vault.sqlite3'), 'damaged');
-  const panel = await launchManual(t, f);
-  assert.match(panel.output, /项目牌册：读取失败/);
-  const card = await panel.read('/api/card?name=Sol+Ring');
-  assert.equal(card.card.id, id);
-  assert.ok(card.vault.error);
-  assert.equal((await panel.read('/api/search?q=Sol+Ring')).results[0].en_name, 'Sol Ring');
-});
-
-test('独立入口拒绝省略项目目录和占用对话首选端口', t => {
-  const { tmp, repo, env } = fixture(t);
-  for (const args of [[], ['--repo-dir', repo, '--port', '48530']]) {
-    const result = spawnSync(process.execPath, [manualEntry, ...args],
-      { cwd: repo, env: { ...process.env, ...env, WORKBUDDY_WORKSPACE_DIR: tmp }, timeout: 3000 });
-    assert.equal(result.status, 1);
-    assert.match(String(result.stderr), /项目绝对目录|对话服务/);
-  }
-});
-
-function checkDeckAudit(engine, agent, reason) {
+function checkDeckAudit(engine) {
   const rows = engine('history').filter(row => row.command === 'deck apply');
   assert.equal(new Set(rows.map(row => row.tx_id)).size, 1);
   assert.ok(rows.some(row => row.entity_type === 'deck_cards'));
   for (const row of rows) {
-    assert.equal(row.agent, agent);
-    assert.equal(row.reason, reason);
+    assert.equal(row.agent, 'decks-ui');
+    assert.equal(row.reason, '套牌页面保存修改');
   }
 }
 
@@ -996,126 +855,39 @@ const swapCard = (expected_revision, en_name) => ({ expected_revision, op: 'swap
   outgoing: [{ en_name: 'Forest', qty: 1, out_dest: null }],
   incoming: [{ en_name, qty: 1, category: '地牌', source: 'new' }] });
 
-for (const kind of ['binder', 'deck']) test(kind + ' 独立面板收到进程组 SIGINT 后拒绝未读完的写入，重复信号仍等待首笔落盘',
-  { skip: process.platform === 'win32', timeout: 15000 }, async t => {
+test('两个插件会话同项目并行时拒绝旧修订号，重读后可保存且投影一致', { timeout: 15000 }, async t => {
   const f = fixture(t);
   const engine = initVault(f.repo);
-  const isDeck = kind === 'deck';
-  if (isDeck) importTestDeck(f, engine);
-  const endpoint = isDeck ? '/api/decks/apply' : '/api/binders/apply';
-  const release = join(f.tmp, 'release');
-  writeFileSync(join(f.tmp, 'sitecustomize.py'), `
-import pathlib, sys, time
-if '${kind}' in sys.argv and 'apply' in sys.argv:
-    base = pathlib.Path(__file__).parent
-    with (base / 'started').open('a') as out:
-        out.write('1')
-    for _ in range(800):
-        if (base / 'release').exists():
-            break
-        time.sleep(0.01)
-`);
-  f.env.PYTHONPATH = f.tmp;
-  const panel = await launchManual(t, f, { detached: true });
-  const { child, url, headers, exited } = panel;
-  const events = await panel.get('/api/events');
-  const revision = isDeck ? (await panel.read('/api/deck?id=01')).deck_edit_revision
-    : (await panel.read('/api/binders')).state_revision;
-  const changes = isDeck ? editSlot : createBinder;
-  const first = panel.post(endpoint, changes(revision, '首笔保存'));
-  try {
-    await waitForFile(join(f.tmp, 'started'));
-    // 收到 100 Continue 才发信号，证明第二笔已进入 HTTP 服务，正文留到关停后补齐。
-    const body = JSON.stringify(changes(revision, '第二笔保存'));
-    const second = request(new URL(endpoint, url), { method: 'POST',
-      headers: { ...headers, Expect: '100-continue', 'Content-Length': Buffer.byteLength(body) } });
-    const accepted = once(second, 'continue');
-    const response = once(second, 'response');
-    second.write(body.slice(0, 1));
-    await accepted;
-    process.kill(-child.pid, 'SIGINT');
-    assert.match(await events.text(), /^event: snapshot/);
-    second.end(body.slice(1));
-    const [res] = await response;
-    assert.equal(res.statusCode, 503);
-    let content = '';
-    for await (const chunk of res.setEncoding('utf8')) content += chunk;
-    assert.equal(JSON.parse(content).error_code, 'SERVER_CLOSING');
-    const warning = once(child.stderr, 'data');
-    process.kill(-child.pid, 'SIGINT');
-    await warning;
-    assert.match(panel.stderr(), /正在等待当前牌册写入完成，请稍候…/);
-    assert.equal(child.exitCode, null);
-    assert.equal(child.signalCode, null);
-  } finally {
-    writeFileSync(release, '');
-  }
-  const receipt = await first;
-  assert.equal(receipt.status, 200);
-  const saved = await receipt.json();
-  assert.deepEqual(await exited, [130, null]);
-  assert.equal(readFileSync(join(f.tmp, 'started'), 'utf8'), '1');
-  if (isDeck) {
-    const deck = engine('deck', 'show', '--by-id', '01');
-    assert.equal(deck.deck_edit_revision, saved.deck_edit_revision);
-    assert.equal(deck.cards.find(c => c.en_name === 'Sol Ring').note, '首笔保存');
-    assert.equal(engine('binder', 'list').state_revision, saved.binder_state_revision);
-    checkDeckAudit(engine, 'manual-decks-ui', '独立面板修改套牌');
-  } else {
-    assert.ok(saved.binder_id_map.tmp_bd_test);
-    assert.deepEqual(engine('binder', 'list').binders.map(row => row.name), ['首笔保存']);
-    assert.ok(engine('history').some(row => row.agent === 'manual-binders-ui'));
-  }
-  assert.deepEqual(engine('audit', '--check-projections').errors, []);
-});
-
-test('独立面板与 MCP 同项目并行时拒绝旧修订号，重读后可保存且投影一致', { timeout: 15000 }, async t => {
-  const f = fixture(t);
-  const engine = initVault(f.repo);
-  const manual = await launchManual(t, f);
-  const client = openClient(t, { cwd: f.tmp, env: { ...f.env, WORKBUDDY_WORKSPACE_DIR: f.repo } });
-  await client.init();
-  const status = await client.call('mtg_open_viewer');
-  assert.equal(status.project_id, f.project);
-  const url = new URL(status.base_url);
-  assert.equal(Number(url.port), preferredPort(f.project));
-  assert.equal(Number(manual.url.port), Number(url.port) - 1000);
-  const mcp = await panelApi(url);
-  const old = (await manual.read('/api/binders')).state_revision;
-  assert.equal((await mcp.read('/api/binders')).state_revision, old);
-  const first = await mcp.apply(createBinder(old, '对话册'));
+  const left = await openPanel(t, f);
+  const right = await openPanel(t, f);
+  const old = (await right.read('/api/binders')).state_revision;
+  assert.equal((await left.read('/api/binders')).state_revision, old);
+  const first = await left.apply(createBinder(old, 'A 册'));
   assert.equal(first.status, 200);
-  const stale = await manual.apply(createBinder(old, '独立册'));
+  const stale = await right.apply(createBinder(old, 'B 册'));
   assert.equal(stale.status, 409);
   assert.equal((await stale.json()).error_code, 'VAULT_CONFLICT');
-  const latest = await manual.read('/api/binders');
+  const latest = await right.read('/api/binders');
   assert.equal(latest.state_revision, (await first.json()).state_revision);
-  assert.deepEqual(latest.binders.map(row => row.name), ['对话册']);
-  const retry = await manual.apply(createBinder(latest.state_revision, '独立册'));
+  assert.deepEqual(latest.binders.map(row => row.name), ['A 册']);
+  const retry = await right.apply(createBinder(latest.state_revision, 'B 册'));
   assert.equal(retry.status, 200);
-  const current = await mcp.read('/api/binders');
+  const current = await left.read('/api/binders');
   assert.equal(current.state_revision, (await retry.json()).state_revision);
-  assert.deepEqual(current.binders.map(row => row.name).sort(), ['对话册', '独立册']);
+  assert.deepEqual(current.binders.map(row => row.name).sort(), ['A 册', 'B 册']);
   const history = engine('history');
   assert.ok(history.some(row => row.agent === 'binders-ui' && row.reason === '牌册页面保存修改'));
-  assert.ok(history.some(row => row.agent === 'manual-binders-ui' && row.reason === '独立面板保存修改'));
   assert.deepEqual(engine('audit', '--check-projections').errors, []);
 });
 
 for (const [label, edit, values] of [
-  ['写套牌', editSlot, ['独立面板备注', '对话备注']],
+  ['写套牌', editSlot, ['备注 A', '备注 B']],
   ['换牌', swapCard, ['Island', 'Mountain']],
-]) test('独立面板与 MCP 同修订号并发' + label + '，仅一方落盘，另一方收到 409', { timeout: 15000 }, async t => {
+]) test('两个插件会话同修订号并发' + label + '，仅一方落盘，另一方收到 409', { timeout: 15000 }, async t => {
   const f = fixture(t);
   const engine = initVault(f.repo);
   importTestDeck(f, engine);
-  const manual = await launchManual(t, f);
-  const client = openClient(t, { cwd: f.tmp, env: { ...f.env, WORKBUDDY_WORKSPACE_DIR: f.repo } });
-  await client.init();
-  const status = await client.call('mtg_open_viewer');
-  assert.equal(status.project_id, f.project);
-  const mcp = await panelApi(new URL(status.base_url));
-  const panels = [manual, mcp];
+  const panels = [await openPanel(t, f), await openPanel(t, f)];
   const read = panel => panel.read('/api/deck?id=01');
   const [a, b] = await Promise.all(panels.map(read));
   assert.equal(a.can_edit, true);
@@ -1138,6 +910,6 @@ for (const [label, edit, values] of [
   } else {
     assert.equal(latest.cards.find(c => c.en_name === 'Sol Ring').note, values[winner]);
   }
-  checkDeckAudit(engine, ['manual-decks-ui', 'decks-ui'][winner], ['独立面板修改套牌', '套牌页面保存修改'][winner]);
+  checkDeckAudit(engine);
   assert.deepEqual(engine('audit', '--check-projections').errors, []);
 });

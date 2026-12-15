@@ -37,15 +37,9 @@ const host = window.__MTG_HOST__ || {};
 const params = key => new URLSearchParams(location.search).get(key) || new URLSearchParams(host.search).get(key);
 const initialDeck = params('deck');
 const meta = name => document.querySelector('meta[name="' + name + '"]')?.content || '';
-const viewerMode = meta('viewer-mode');
-const manual = viewerMode === 'manual' || viewerMode === 'manual-readonly';
-const manualReadOnly = viewerMode === 'manual-readonly';
-if (manual) {
-  document.title = '套牌卡表 · 独立面板' + (manualReadOnly ? ' · 只读' : '');
-}
 const project = params('project') || meta('viewer-project');
 const connection = window.createViewerConnection({
-  project, host, meta, manual, inactive: () => hiddenPage || singleton?.isDormant(),
+  project, host, meta, inactive: () => hiddenPage || singleton?.isDormant(),
   keepAliveWhenHidden: isDeckEditBusy,
   eventQuery: state => singleton?.eventQuery(state),
   stop() { clearTimeout(timer); },
@@ -78,7 +72,7 @@ const selectedStatuses = new Set();
 let deckSeq = 0, listSeq = 0, lastFocusSeq = 0, timer, hiddenPage = false, pendingBinderRefresh = false;
 let hasSnapshot = false;
 let selected = '', card, vault, selectedSlot, modalSeq = 0;
-const { printingLabel, copyText } = window.MTGCardDetail;
+const { printingLabel } = window.MTGCardDetail;
 const detail = window.MTGCardDetail.create({
   state: () => ({ selected, card, vault, selectedSlot }), api, request, manaSymbols, el, badge, deckLink,
   wireBinderLink: (link, entry) => wireLink(link, 'binders', entry.binder_id || 'pool'),
@@ -668,7 +662,7 @@ function releaseExportUrls() {
 $('export-download').onclick = () => {
   const { text, filename } = exportSnapshot || {};
   if (!text) return;
-  const unsupported = '当前环境不支持直接下载，请使用一键复制或大屏打开';
+  const unsupported = '当前环境不支持直接下载，请使用一键复制';
   if (typeof Blob !== 'function' || typeof URL?.createObjectURL !== 'function') {
     $('export-status').textContent = unsupported;
     return;
@@ -684,7 +678,7 @@ $('export-download').onclick = () => {
     document.body?.append?.(a);
     a.click();
     pendingBlobUrls.set(url, setTimeout(() => releaseExportUrl(url), 1000));
-    $('export-status').textContent = '已开始下载 ' + filename + '（如未开始下载，请使用一键复制或大屏打开）';
+    $('export-status').textContent = '已开始下载 ' + filename + '（如未开始下载，请使用一键复制）';
   } catch {
     if (url) releaseExportUrl(url);
     $('export-status').textContent = unsupported;
@@ -704,7 +698,7 @@ exportModal.onclick = e => { if (e.target === exportModal) exportModal.close(); 
 $('export-dismiss').onclick = () => exportModal.close();
 
 const editModal = $('slot-edit-modal'), swapModal = $('swap-modal');
-const canEditDeck = () => !manualReadOnly && Boolean(data?.deck?.is_owner_deck) &&
+const canEditDeck = () => Boolean(data?.deck?.is_owner_deck) &&
   !data?.migration_required && Boolean(data?.deck_edit_revision);
 let previewSeq = 0, frozenPreview = null, deckSaving = false;
 let pendingFocusDeckId = '', editBlock = '', slotCatalog = [], catalogSeq = 0;
@@ -716,8 +710,7 @@ function syncEditVisibility() {
 
 function syncDeckAccess() {
   const banner = $('readonly-mode-banner');
-  banner.textContent = manualReadOnly ? '独立面板当前为只读模式，仅支持查看'
-    : data?.migration_required ? '当前牌册数据库为旧版 Schema，请在终端执行迁移后再编辑' : '';
+  banner.textContent = data?.migration_required ? '当前牌册数据库为旧版 Schema，请在终端执行迁移后再编辑' : '';
   banner.hidden = !banner.textContent;
   $('open-swap').hidden = $('open-swap').disabled = !canEditDeck();
   $('edit-slot').hidden = !canEditDeck() || !selectedSlot;
@@ -1600,7 +1593,6 @@ async function selectDeck(id) {
     drawCards(); $('overview').hidden = true;
   }
   $('deck-select').value = id;
-  syncWideLink(id);
   history.replaceState(null, '', '/decks?' + new URLSearchParams({ deck:id, ...(project && { project }) }));
   $('deck-status').textContent = '正在读取套牌…';
   try {
@@ -1686,7 +1678,7 @@ function syncSingleLink(cardName) {
   const link = $('open-single');
   if (typeof window.MTGViewerSingleton?.wireCardLink === 'function') {
     window.MTGViewerSingleton.wireCardLink(link, cardName, {
-      ...navigationGuard, project, controller: singleton, browserUrl: host.browserUrl || meta('viewer-browser-url'),
+      ...navigationGuard, project, controller: singleton,
       inPlace: Boolean(host.inPlaceNav), onOpened: () => modal.close(),
     });
     return;
@@ -1876,44 +1868,9 @@ function receiveEvent(event, payload) {
     }
   }
 }
-let copyFeedbackTimer;
-function syncWideLink(deckId) {
-  const link = $('open-wide'), copy = $('copy-wide');
-  clearTimeout(copyFeedbackTimer);
-  copy.textContent = '复制大屏链接';
-  const fallback = $('wide-url-fallback');
-  fallback.hidden = true;
-  fallback.value = '';
-  link.hidden = copy.hidden = true;
-  link.removeAttribute('href');
-  const base = host.browserUrl || meta('viewer-browser-url');
-  const urls = window.MTGViewerSingleton?.parseLoopbackBrowserUrls(base);
-  if (!urls) return;
-  link.href = urls.decksUrl(deckId);
-  link.hidden = copy.hidden = false;
-}
-
-$('copy-wide').onclick = async () => {
-  const button = $('copy-wide'), link = $('open-wide');
-  if (link.hidden) return;
-  const href = link.href;
-  const copied = await copyText(href);
-  if (link.hidden || link.href !== href) return;
-  const fallback = $('wide-url-fallback');
-  fallback.hidden = copied;
-  if (!copied) {
-    fallback.value = href;
-    fallback.focus();
-    fallback.select();
-  }
-  button.textContent = copied ? '已复制' : '请手动复制';
-  clearTimeout(copyFeedbackTimer);
-  copyFeedbackTimer = setTimeout(() => { button.textContent = '复制大屏链接'; }, 1500);
-};
 
 function start() {
   if (connection.conflict) return;
-  syncWideLink(params('deck'));
   hiddenPage = false;
   void subscribe();
   if (!connection.offline) void loadDecks();
@@ -1939,7 +1896,7 @@ function onSuspend() {
 }
 const singleton = window.MTGViewerSingleton?.createController({
   canYield: () => !isDeckEditBusy(),
-  kind: 'decks', scope: manual ? 'manual:' + (project || 'default') : (project || 'default'), onSuspend, onResume: start, reportPageState: connection.reportPageState,
+  kind: 'decks', scope: project || 'default', onSuspend, onResume: start, reportPageState: connection.reportPageState,
   onCommand(cmd) { if (cmd?.action === 'focus_deck' && cmd.deckId) void switchToDeck(cmd.deckId); },
   onDormantChange(dormant) {
     const notice = $('singleton-dormant');
@@ -1968,7 +1925,7 @@ document.addEventListener('click', event => {
 }, true);
 function wireLink(link, kind, binderId) {
   window.MTGViewerSingleton?.wirePeerLink(link, kind, { ...navigationGuard, project, controller: singleton,
-    browserUrl: host.browserUrl || meta('viewer-browser-url'), binderId, inPlace: Boolean(host.inPlaceNav) });
+    binderId, inPlace: Boolean(host.inPlaceNav) });
 }
 wireLink($('nav-binders'), 'binders');
 wireLink($('nav-card'), 'card');
