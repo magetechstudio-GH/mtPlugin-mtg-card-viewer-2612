@@ -15,15 +15,21 @@ test('首页使用标准浏览器资源和服务端令牌', () => {
   assert.match(html, /<meta name="viewer-token" content="">/);
 });
 
-test('样式变量使用插件前缀，只有 body 和 header 读取宿主背景', () => {
-  const definitions = new Set(Array.from(css.matchAll(/(--[\w-]+)\s*:/g), m => m[1]));
-  const references = new Set(Array.from(css.matchAll(/var\(\s*(--[\w-]+)/g), m => m[1]));
-  assert.ok(definitions.size > 0);
-  for (const name of definitions) assert.match(name, /^--cv-/);
-  assert.deepEqual(references, new Set([...definitions, '--background']));
-  const backgrounds = [...css.matchAll(/([^{}]+)\{[^{}]*?background:\s*var\(--background,\s*var\(--cv-paper\)\)/g)];
-  assert.deepEqual(backgrounds.map(m => m[1].trim()), ['body', 'header']);
-  assert.equal(css.match(/var\(\s*--background\b/g).length, backgrounds.length);
+test('三页使用套牌配色，宿主写入的浅色行内样式不能盖住正文和背景', () => {
+  const all = css + asset('decks.css') + asset('binders.css');
+  const definitions = new Set(Array.from(all.matchAll(/(--[\w-]+)\s*:/g), m => m[1]));
+  const references = new Set(Array.from(all.matchAll(/var\(\s*(--[\w-]+)/g), m => m[1]));
+  for (const name of definitions) assert.match(name, /^--dv-/);
+  assert.deepEqual(references, definitions);
+  const body = css.match(/^body\s*\{([^}]+)\}/m)[1];
+  assert.match(body, /background:\s*var\(--dv-bg\)\s*!important/);
+  assert.match(body, /color:\s*var\(--dv-ink\)\s*!important/);
+  assert.match(css, /:root:fullscreen\s*\{[^}]*var\(--dv-bg\)/);
+  assert.match(html, /<html [^>]*class="card-view"/);
+  for (const file of ['index.html', 'decks.html', 'binders.html']) {
+    const head = asset(file).split('</head>')[0];
+    assert.match(head, /<script src="\/viewer_fullscreen\.js"><\/script>\s*<link rel="stylesheet" href="\/styles\.css">/);
+  }
 });
 
 function luminance(hex) {
@@ -34,11 +40,11 @@ function luminance(hex) {
   return linear[0] * 0.2126 + linear[1] * 0.7152 + linear[2] * 0.0722;
 }
 
-test('深色辅助文字和链接在宿主及插件背景上均满足 WCAG AA 对比度', () => {
+test('深色辅助文字和链接在套牌主题各背景上均满足 WCAG AA 对比度', () => {
   const dark = css.match(/:root\[data-theme=dark\]\s*\{([^}]+)\}/)[1];
-  for (const token of ['--cv-muted', '--cv-accent']) {
+  for (const token of ['--dv-muted', '--dv-accent']) {
     const color = dark.match(new RegExp(token + ':\\s*#([0-9a-f]{6})\\b', 'i'))[1];
-    for (const background of ['070708', '14171f', '171b24', '1c202a', '212e45']) {
+    for (const background of ['121b1a', '1a2624', '293d36']) {
       const ratio = (luminance(color) + 0.05) / (luminance(background) + 0.05);
       assert.ok(ratio >= 4.5, token + ' on #' + background + ': ' + ratio);
     }
@@ -46,15 +52,15 @@ test('深色辅助文字和链接在宿主及插件背景上均满足 WCAG AA �
 });
 
 test('两种主题的 AI 提示文字和按钮均满足 WCAG AA 对比度', () => {
-  assert.match(css, /\.ai-notice\s*\{[^}]*background:var\(--cv-select\); color:var\(--cv-ink\)/);
-  assert.match(css, /\.ai-notice button\s*\{[^}]*color:var\(--cv-accent\)/);
+  assert.match(css, /\.ai-notice\s*\{[^}]*background:var\(--dv-tint\); color:var\(--dv-ink\)/);
+  assert.match(css, /\.ai-notice button\s*\{[^}]*color:var\(--dv-accent\)/);
   for (const [, block] of css.matchAll(/:root(?:\[data-theme=dark\])?\s*\{([^}]+)\}/g)) {
     const lum = token => {
-      let hex = block.match(new RegExp('--cv-' + token + ':#([0-9a-f]+)'))[1];
+      let hex = block.match(new RegExp('--dv-' + token + ': #([0-9a-f]+)'))[1];
       if (hex.length === 3) hex = [...hex].map(c => c + c).join('');
       return luminance(hex);
     };
-    for (const [fg, bg] of [['ink', 'select'], ['accent', 'panel']]) {
+    for (const [fg, bg] of [['ink', 'tint'], ['accent', 'panel']]) {
       const values = [lum(fg), lum(bg)];
       assert.ok((Math.max(...values) + 0.05) / (Math.min(...values) + 0.05) >= 4.5);
     }
@@ -822,7 +828,7 @@ test('侧边栏显示未持有徽章与槽位备注', async () => {
   assert.equal(row.children.at(-1).textContent,'未持有');
   assert.equal(row.children.at(-1).className,'badge unowned');
   assert.equal(ui.byId('ownership').children.length,0);
-  assert.match(css,/\.badge\.unowned\s*\{[^}]*var\(--cv-muted\)[^}]*dashed/);
+  assert.match(css,/\.badge\.unowned\s*\{[^}]*var\(--dv-muted\)[^}]*dashed/);
 });
 
 test('未建册显示本地建册引导，项目冲突显示顶部提示', async () => {
@@ -1150,7 +1156,7 @@ test('资产套牌默认收起，合法链接保留项目，中文规则标记 m
     assert.ok([friend, transit].every(group => !group.children[2].children.some(n => n.tag === 'a')));
     assert.equal(ui.byId('rule-text').children[0].textContent, '中文规则（mtgch.com · 测试系列）');
   }
-  assert.match(css, /\.asset a\.deck-link\s*\{[^}]*color:var\(--cv-accent\)/);
+  assert.match(css, /\.asset a\.deck-link\s*\{[^}]*color:var\(--dv-accent\)/);
 });
 
 test('单卡资产复用同源套牌页，保留修饰键并在弹窗受限时同窗跳转，休眠中止 SSE', async () => {

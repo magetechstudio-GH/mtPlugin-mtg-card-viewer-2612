@@ -77,7 +77,7 @@ test('批量补全去重、正面名缓存命中、失败冷却与只读战术�
 });
 
 test('两种主题真实文字色对比度、CSP 和浮窗边界', () => {
-  const css = asset('decks.css');
+  const css = asset('styles.css') + asset('decks.css');
   const lum = s => s.match(/../g).map(x=>parseInt(x,16)/255)
     .map(x=>x<=0.04045?x/12.92:((x+0.055)/1.055)**2.4).reduce((a,x,i)=>a+x*[.2126,.7152,.0722][i],0);
   const palettes = [...css.matchAll(/:root(?:\[data-theme=dark\])? \{([^}]+)\}/g)];
