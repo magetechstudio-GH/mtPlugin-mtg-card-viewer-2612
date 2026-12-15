@@ -43,6 +43,7 @@ window.MTGCardDetail = (() => {
     untrackedLabel = '牌友',
   }) {
     const $ = id => document.getElementById(id);
+    const keywordTooltips = window.MTGKeywordTooltips?.create?.({ manaSymbols, container: $('rule-text') }) || null;
     const states = { genuine:'正版', proxy:'代牌', in_transit:'在途', in_binder:'在牌册中', unowned:'未持有', untracked:untrackedLabel };
     const rulingsBox = $('rulings-box'), rulingsList = $('rulings-list');
     let face = 0, artLang = 'en', mode = 'zh';
@@ -153,6 +154,7 @@ window.MTGCardDetail = (() => {
     }
 
     function renderRules() {
+      keywordTooltips?.hide?.();
       const { card } = state();
       const box = $('rule-text');
       box.replaceChildren();
@@ -175,7 +177,13 @@ window.MTGCardDetail = (() => {
         if (mixed) box.append(el('small', label));
         const text = printed ? cleanPrintedText(card, f) : f.oracle_text;
         const paragraph = el('p');
-        manaSymbols.renderText(paragraph, text || '此面无规则文字');
+        if (keywordTooltips && text) {
+          const lang = !printed ? 'en' : card.zh_print_lang === 'zht' ? 'zht' : card.zh_print_lang === 'zhs' ? 'zhs'
+            : (window.MTGKeywordTooltips?.detectChineseVariant?.(text) || 'zhs');
+          keywordTooltips.renderText(paragraph, text, {
+            lang, cardNames: [f.printed_name, f.name, card.zh_name, card.en_name],
+          });
+        } else manaSymbols.renderText(paragraph, text || '此面无规则文字');
         box.append(paragraph);
       }
       for (const b of document.querySelectorAll('[data-mode]')) {
@@ -344,7 +352,12 @@ window.MTGCardDetail = (() => {
       render();
     };
     for (const b of document.querySelectorAll('[data-mode]')) b.onclick = () => { mode = b.dataset.mode; renderRules(); };
-    $('zoom').onclick = () => { if (!artObject) return; $('large').src = artObject; $('lightbox').showModal(); };
+    $('zoom').onclick = () => {
+      if (!artObject) return;
+      keywordTooltips?.hide?.();
+      $('large').src = artObject;
+      $('lightbox').showModal();
+    };
     $('close').onclick = () => $('lightbox').close();
     $('lightbox').onclick = e => { if (e.target === $('lightbox')) $('lightbox').close(); };
     $('copy').onclick = async () => {
@@ -364,6 +377,7 @@ window.MTGCardDetail = (() => {
     }
 
     function resetForCard({ keepView, refresh }) {
+      keywordTooltips?.hide?.();
       if (refresh) {
         retryFailedPrintingArt();
         artRequest = null;
@@ -380,7 +394,7 @@ window.MTGCardDetail = (() => {
       if (artLang === 'zh' && !card?.faces[face]?.image_url_zh) artLang = 'en';
     }
 
-    function clearArt() { void displayArt(null); }
+    function clearArt() { keywordTooltips?.hide?.(); void displayArt(null); }
 
     return {
       resetForCard, render, renderAssets, renderRules, syncFace, loadRulings, clearArt, retryFailedPrintingArt,
@@ -388,7 +402,8 @@ window.MTGCardDetail = (() => {
       rulingsId: () => rulingsId,
       face: () => face,
       artLang: () => artLang,
-      suspend() { resetRulings(); clearArt(); },
+      hideKeywordTooltip: () => keywordTooltips?.hide?.(),
+      suspend() { keywordTooltips?.hide?.(); resetRulings(); void displayArt(null); },
     };
   }
 

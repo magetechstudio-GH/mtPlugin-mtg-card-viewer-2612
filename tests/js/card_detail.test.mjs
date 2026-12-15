@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
-import { domNode, textNode } from './viewer_dom.mjs';
+import { domNode, textNode, interactiveNode, eventTarget } from './viewer_dom.mjs';
 
 const asset = name => readFileSync(new URL('../../plugins/mtg-card-viewer/core/public/' + name, import.meta.url), 'utf8');
 const settle = () => new Promise(resolve => setImmediate(resolve));
@@ -26,12 +26,10 @@ const stockedVault = () => ({
   idle_proxies: [], in_transit_items: [], precon_maybe_items: [],
 });
 
-function fixture(options = {}) {
+function fixture({ keywords = false, ...options } = {}) {
   const nodes = new Map();
-  const el = (tag, text = '', className = '') => Object.assign(domNode(tag), {
+  const el = (tag, text = '', className = '') => Object.assign(interactiveNode(tag), {
     textContent: text, className, attrs: {}, style: {},
-    setAttribute(name, value) { this.attrs[name] = value; },
-    removeAttribute(name) { delete this[name]; },
     showModal() { this.open = true; }, close() { this.open = false; },
     focus() { this.focused = true; }, select() { this.selected = true; },
   });
@@ -48,10 +46,12 @@ function fixture(options = {}) {
     static createObjectURL() { return 'blob:art-' + ++blobs; }
     static revokeObjectURL() {}
   }
-  const window = {};
-  const context = { window, document, navigator, URL: ArtURL, URLSearchParams, Blob, AbortController,
+  const window = eventTarget({ innerWidth: 400, innerHeight: 600 });
+  eventTarget(document);
+  const context = { window, document, navigator, URL: ArtURL, URLSearchParams, Blob, AbortController, setTimeout, clearTimeout,
     location: new URL('http://viewer/') };
   runInNewContext(asset('mana_symbols.js'), context);
+  if (keywords) runInNewContext(asset('keyword_tooltips.js'), context);
   runInNewContext(asset('card_detail.js'), context);
   const { create, printingLabel, safeExternalLink } = window.MTGCardDetail;
   const manaSymbols = window.MTGManaSymbols.createRenderer();
@@ -260,4 +260,74 @@ test('外链要求 HTTPS、无帐号密码且匹配含端口的主机', () => {
     'https://user:pass@scryfall.com/card/a', 'https://scryfall.com.example/card/a', 'http://scryfall.com/card/a']) {
     assert.equal(safeExternalLink(value, host), '');
   }
+});
+
+test('召集按印刷语言解释，同字形旧缓存回退，正文复制保留符号', () => {
+  for (const [recordLang, text, expectedLang] of [
+    ['zhs', '召集', 'zhs'], ['zht', '召集', 'zht'],
+    [undefined, '召集\n抽一張牌。', 'zht'], ['', '召集\n抓一张牌。', 'zhs'], [undefined, '召集', 'zhs'],
+  ]) {
+    const { detail, document, state, get, extract } = fixture({ keywords: true });
+    state.card.zh_print_lang = recordLang;
+    state.card.faces = [{ ...front, printed_text: text + '\n{T}' }];
+    detail.renderRules();
+    const rules = get('rule-text'), trigger = rules.querySelector('.kw-term');
+    assert.equal(trigger.dataset.kwLang, expectedLang);
+    rules.emit('focusin', { target: trigger });
+    const body = document.body.querySelector('.kw-tooltip-body');
+    assert.match(extract(body), expectedLang === 'zht' ? /魔法力/ : /法术力/);
+    assert.equal(extract(rules), '中文印刷文字\n' + text + '\n{T}');
+  }
+});
+
+test('共享卡图双面牌逐面判定语言，附带括号说明的关键字仍可悬停', () => {
+  const { detail, state, get, modes } = fixture({ keywords: true });
+  Object.assign(state.card, { zh_print_lang: 'zht', separate_images: false, layout: 'split', faces: [
+    { name: 'Front', printed_text: '召集（此咒語能用你的生物來協助施放。）', oracle_text: 'Convoke (Your creatures can help cast this spell.)' },
+    { name: 'Back', printed_text: '', oracle_text: 'Convoke' },
+  ] });
+  const terms = () => get('rule-text').children.filter(n => n.tag === 'p').map(n => n.querySelector('.kw-term')?.dataset.kwLang);
+  detail.renderRules();
+  assert.deepEqual(terms(), ['zht', 'en']);
+  modes.en.onclick();
+  assert.deepEqual(terms(), ['en', 'en']);
+});
+
+test('未加载词库的宿主仍能查看、复制规则与费用符号', () => {
+  const { detail, get, document, state, extract } = fixture();
+  state.card.faces = [{ ...front, printed_text: '飞行\n{T}：加{G}。' }];
+  detail.renderRules();
+  const rules = get('rule-text');
+  assert.equal(rules.querySelector('.kw-term'), undefined);
+  assert.equal(document.body.querySelector('.kw-tooltip'), undefined);
+  assert.equal(extract(rules), '中文印刷文字\n飞行\n{T}：加{G}。');
+  detail.hideKeywordTooltip();
+});
+
+test('切语言、翻面、放大、清图、切牌等待及休眠都清理当前提示', async () => {
+  const { detail, get, state, document, modes } = fixture({ keywords: true });
+  state.card.faces = [front, back].map(f => ({ ...f, printed_text: '召集', oracle_text: 'Convoke' }));
+  detail.render();
+  await settle();
+  const rules = get('rule-text'), tip = document.body.querySelector('.kw-tooltip');
+  function verify(action) {
+    const trigger = rules.querySelector('.kw-term');
+    rules.emit('focusin', { target: trigger });
+    assert.equal(trigger.attrs['aria-describedby'], tip.id);
+    action();
+    assert.equal(tip.hidden, true);
+    assert.equal(trigger.attrs['aria-describedby'], undefined);
+  }
+  verify(modes.en.onclick);
+  assert.equal(rules.querySelector('.kw-term').dataset.kwLang, 'en');
+  verify(get('flip').onclick);
+  await settle();
+  verify(get('zoom').onclick);
+  assert.equal(get('lightbox').open, true);
+  get('close').onclick();
+  verify(() => detail.resetForCard({ keepView: true, refresh: true }));
+  verify(() => detail.resetForCard({ keepView: false }));
+  verify(detail.clearArt);
+  verify(detail.hideKeywordTooltip);
+  verify(detail.suspend);
 });

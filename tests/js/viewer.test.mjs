@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, statSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
-import { domNode, textNode } from './viewer_dom.mjs';
+import { domNode, interactiveNode, textNode } from './viewer_dom.mjs';
 
 
 const asset = name => readFileSync(new URL('../../plugins/mtg-card-viewer/core/public/' + name, import.meta.url), 'utf8');
@@ -76,7 +76,7 @@ const balaGed = {
 
 // Run the shipped browser script with an in-memory card response and no polling timer.
 async function viewer(card, vault = {}, {
-  getCard = () => card, cardResponse, getRulings = assert.fail, getImage = assert.fail,
+  keywords = false, getCard = () => card, cardResponse, getRulings = assert.fail, getImage = assert.fail,
   mentions = [], mentionsResponse, getMentions = searchParams => ({
     cards: mentions, conversationId: searchParams.get('conversationId') || '', etag: 'v1',
   }),
@@ -84,7 +84,7 @@ async function viewer(card, vault = {}, {
 } = {}) {
   const scrolls = [], copied = [];
   function element(tag) {
-    return Object.assign(domNode(tag), {
+    return Object.assign(keywords ? interactiveNode(tag) : domNode(tag), {
       style: {}, attributes: {},
       setAttribute(key, value) { this.attributes[key] = value; },
       removeAttribute(key) { delete this.attributes[key]; delete this[key]; },
@@ -106,7 +106,7 @@ async function viewer(card, vault = {}, {
   const requests = [];
   const listeners = new Map();
   const context = {
-    document: { getElementById: byId, createElement: element, createTextNode: textNode, documentElement: element('html'),
+    document: { body: element('body'), getElementById: byId, createElement: element, createTextNode: textNode, documentElement: element('html'),
       querySelector: key => key.startsWith('meta') ? { content: key.includes('viewer-mode') ? viewerMode : key.includes('viewer-browser-url') ? browserUrl :
         host ? '' : (key.includes('viewer-token') ? 'test-token' : 'project-a') } : byId(key),
       querySelectorAll: () => modes, addEventListener(type, fn) { listeners.set(type, fn); } },
@@ -133,6 +133,7 @@ async function viewer(card, vault = {}, {
     },
   };
   runInNewContext(asset('mana_symbols.js'), context);
+  if (keywords) runInNewContext(asset('keyword_tooltips.js'), context);
   runInNewContext(asset('card_detail.js'), context);
   runInNewContext(asset('viewer_connection.js'), context);
   if (singleton || openWindow) {
@@ -149,7 +150,7 @@ async function viewer(card, vault = {}, {
     assert.equal(byId('status').textContent, '');
   }
   return {
-    location: context.location, title: context.document.title, copied, extract: context.window.MTGManaSymbols.extractText, byId, requests, modes, scrolls, setSession(id) { conversationId = id; },
+    body: context.document.body, location: context.location, title: context.document.title, copied, extract: context.window.MTGManaSymbols.extractText, byId, requests, modes, scrolls, setSession(id) { conversationId = id; },
     select: context.selectCard, poll: context.poll, choose: context.choose,
     dispatch(type, event = {}) { return listeners.get(type)(event); },
     setHidden(hidden) { context.document.hidden = hidden; listeners.get('visibilitychange')(); },
@@ -1589,4 +1590,26 @@ for (const viewerMode of ['manual', 'manual-readonly']) test('独立单卡页保
   await ui.poll();
   assert.ok(ui.requests.some(r => r.pathname === '/api/card'));
   assert.ok(!ui.requests.some(r => r.pathname === '/api/conversation-cards'));
+});
+
+test('新牌详情读取失败时，旧关键字提示在等待读取期间就已收起', async () => {
+  const card = { ...balaGed, faces: [{ ...balaGed.faces[0], printed_text: '召集' }] };
+  let fail;
+  const ui = await viewer(card, {}, { keywords: true, cardResponse(name) {
+    if (name === 'Missing') return new Promise((_, reject) => { fail = reject; });
+    return { ok: true, json: () => ({ card, vault: {} }) };
+  } });
+  const rules = ui.byId('rule-text');
+  const trigger = rules.querySelector('.kw-term');
+  rules.emit('focusin', { target: trigger });
+  const tip = ui.body.querySelector('.kw-tooltip');
+  assert.equal(tip.hidden, false);
+  const request = ui.select('Missing');
+  assert.equal(tip.hidden, true);
+  assert.equal(trigger.attributes['aria-describedby'], undefined);
+  fail(new Error('missing card'));
+  await request;
+  assert.equal(ui.byId('detail').hidden, true);
+  assert.match(ui.byId('status').textContent, /读取失败/);
+  assert.equal(tip.hidden, true);
 });

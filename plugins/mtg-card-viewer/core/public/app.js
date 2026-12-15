@@ -340,6 +340,7 @@ $('extract').onclick = async () => {
   finally { extracting--; }
 };
 function onSuspend() {
+  detail.hideKeywordTooltip?.();
   suspended = true;
   pollSeq++;
   detailSeq++;
