@@ -1,0 +1,33 @@
+.codebuddy-plugin/marketplace.json
+  s_54c628ec3d2385::t_2d0667d5c41c06 3,14
+CHANGELOG.md
+  s_54c628ec3d2385::t_d3110feb15b3d0 8-12
+package.json
+  s_54c628ec3d2385::t_e3310b5877f670 3
+plugins/mtg-card-viewer/.codebuddy-plugin/plugin.json
+  s_54c628ec3d2385::t_050561e73c1b23 4
+plugins/mtg-card-viewer/core/version.mjs
+  s_54c628ec3d2385::t_df45148748ed45 8
+plugins/mtg-card-viewer/engine/card_vault/config.py
+  s_54c628ec3d2385::t_57da2ee85bbb38 10
+plugins/mtg-card-viewer/package.json
+  s_54c628ec3d2385::t_5825563f0faa37 3
+tests/js/build_package.test.mjs
+  s_54c628ec3d2385::t_03607a2bb46bdc 34,45
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "0abcb07896e08ce3fdf04723fb9fbafe4392402d",
+  "prompts": {},
+  "sessions": {
+    "s_54c628ec3d2385": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "01a26f27-d2af-7fa2-8c9b-73d30f079602",
+        "model": "unknown"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}
