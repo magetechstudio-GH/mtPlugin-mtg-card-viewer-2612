@@ -1,0 +1,14 @@
+docs/VIEWER_DESIGN.md
+  h_51b6c5233d39ff 60-79,85,94
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "ebe21f96cf35a59a4c1a0e37675c722280860616",
+  "prompts": {},
+  "humans": {
+    "h_51b6c5233d39ff": {
+      "author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}
