@@ -1,0 +1,58 @@
+README.md
+  s_cafe55e015b369::t_f82d1eaef67edd 7-8
+plugins/mtg-card-viewer/core/public/binders.html
+  s_1488661c9f9954::t_aa0157d1b1d18d 11,26-27
+plugins/mtg-card-viewer/core/public/styles.css
+  s_1488661c9f9954::t_aa0157d1b1d18d 26,30,34,46
+  s_cafe55e015b369::t_f82d1eaef67edd 27-29,31-33
+plugins/mtg-card-viewer/core/public/viewer_fullscreen.js
+  s_1488661c9f9954::t_aa0157d1b1d18d 1-6,11-13,16,24,35,37
+  s_cafe55e015b369::t_f82d1eaef67edd 7-10,14-15,17-23,25-34,36
+plugins/mtg-card-viewer/server/http_server.mjs
+  s_1488661c9f9954::t_aa0157d1b1d18d 15
+docs/ARCHITECTURE.md
+  s_cafe55e015b369::t_f82d1eaef67edd 22-23,101
+scripts/validate.mjs
+  s_1488661c9f9954::t_aa0157d1b1d18d 49
+plugins/mtg-card-viewer/core/public/binders.css
+  s_cafe55e015b369::t_f82d1eaef67edd 2-3
+tests/js/build_package.test.mjs
+  s_1488661c9f9954::t_aa0157d1b1d18d 76,85-86
+plugins/mtg-card-viewer/core/public/decks.css
+  s_cafe55e015b369::t_f82d1eaef67edd 37-40
+  s_1488661c9f9954::t_aa0157d1b1d18d 36
+CHANGELOG.md
+  s_cafe55e015b369::t_f82d1eaef67edd 10
+tests/js/viewer_fullscreen.test.mjs
+  s_1488661c9f9954::t_6533740f8780ab 1-64
+plugins/mtg-card-viewer/core/public/index.html
+  s_1488661c9f9954::t_aa0157d1b1d18d 25-26,83
+plugins/mtg-card-viewer/core/public/decks.html
+  s_1488661c9f9954::t_aa0157d1b1d18d 13,34-35
+plugins/mtg-card-viewer/README.md
+  s_cafe55e015b369::t_f82d1eaef67edd 7-8
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "0b186bced53860f8d613d415f1443a95e3aadea4",
+  "prompts": {},
+  "sessions": {
+    "s_1488661c9f9954": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "01a278f4-961e-72f3-ba25-10f6af51fe51",
+        "model": "unknown"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    },
+    "s_cafe55e015b369": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a278f4-961e-72f3-ba25-10f6af51fe51",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}
