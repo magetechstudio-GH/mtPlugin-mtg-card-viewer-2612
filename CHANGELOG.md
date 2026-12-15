@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
-- Keep the agent plugin and its in-harness browser as the only supported entry. Retire the standalone launcher and external panel links. Card, deck and binder views remain available in the plugin. See the [archive notes](docs/ARCHITECTURE.md#面板入口与封存范围) for the v1.7.6 snapshot.
+- Keep the agent plugin and its in-harness browser as the only supported entry. Retire the standalone launcher and external panel links. Card, deck and binder views expand in place, using full screen when the host permits it and the available panel space otherwise. See the [archive notes](docs/ARCHITECTURE.md#面板入口与封存范围) for the v1.7.6 snapshot.
 
 ## [1.7.6] - 2026-12-15
 

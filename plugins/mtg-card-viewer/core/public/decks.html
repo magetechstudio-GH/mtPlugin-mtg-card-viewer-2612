@@ -10,6 +10,7 @@
   <link rel="stylesheet" href="/decks.css">
   <script src="/viewer_connection.js" defer></script>
   <script src="/viewer_singleton.js" defer></script>
+  <script src="/viewer_fullscreen.js" defer></script>
   <script src="/mana_symbols.js" defer></script>
   <script src="/keyword_tooltips.js" defer></script>
   <script src="/card_detail.js" defer></script>
@@ -30,6 +31,8 @@
   <button id="open-swap" type="button" hidden disabled>换牌</button>
   <button id="export-text" type="button" disabled>导出牌表</button>
   <button id="reload">刷新</button><button id="theme">主题</button>
+  <button type="button" id="panel-fullscreen" hidden>大屏展开</button>
+  <small id="fullscreen-status" role="status" hidden></small>
 </div></header>
 <main>
   <p id="readonly-mode-banner" class="slot-notice" role="status" hidden></p>

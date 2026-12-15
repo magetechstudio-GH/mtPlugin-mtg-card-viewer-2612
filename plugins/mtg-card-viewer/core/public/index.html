@@ -22,6 +22,8 @@
       <input id="search" type="search" autocomplete="off" placeholder="搜中 / 英文牌名（/）" aria-label="搜索中英牌名" role="combobox" aria-autocomplete="list" aria-controls="suggestions" aria-expanded="false">
       <button id="refresh">刷新</button>
       <button id="theme">切换主题</button>
+      <button type="button" id="panel-fullscreen" hidden>大屏展开</button>
+      <small id="fullscreen-status" role="status" hidden></small>
     </div>
     <div id="suggestions" role="listbox" hidden></div>
   </header>
@@ -78,6 +80,7 @@
   <dialog id="lightbox" aria-label="卡图大图"><button id="close" aria-label="关闭大图">关闭</button><img id="large" class="card-art" alt="放大卡图"></dialog>
   <script src="/viewer_connection.js"></script>
   <script src="/viewer_singleton.js"></script>
+  <script src="/viewer_fullscreen.js"></script>
   <script src="/mana_symbols.js"></script>
   <script src="/keyword_tooltips.js"></script>
   <script src="/card_detail.js"></script>

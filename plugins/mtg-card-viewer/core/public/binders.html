@@ -8,6 +8,7 @@
   <link rel="stylesheet" href="/decks.css"><link rel="stylesheet" href="/binders.css">
   <script src="/viewer_connection.js" defer></script>
   <script src="/viewer_singleton.js" defer></script>
+  <script src="/viewer_fullscreen.js" defer></script>
   <script src="/mana_symbols.js" defer></script>
   <script src="/keyword_tooltips.js" defer></script>
   <script src="/card_detail.js" defer></script>
@@ -22,6 +23,8 @@
   <label class="deck-picker"><span class="sr-only">牌册</span><select id="binder-select" aria-label="选择牌册"></select></label>
   <button id="new-binder" disabled>+ 新建牌册</button><button id="edit-binder" disabled>⚙ 牌册设置</button>
   <button id="add-card" disabled>+ 添加牌张</button><button id="reload">刷新</button><button id="theme">主题</button>
+  <button type="button" id="panel-fullscreen" hidden>大屏展开</button>
+  <small id="fullscreen-status" role="status" hidden></small>
 </div></header>
 <main>
   <p id="conflict" role="alert" hidden>该链接属于另一项目，请在当前对话重新打开</p>
