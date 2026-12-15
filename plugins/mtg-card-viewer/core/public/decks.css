@@ -198,3 +198,29 @@ dialog::backdrop { background:#071613bb }
 .slot-primary:not(:disabled) { color:var(--dv-panel); background:var(--dv-accent); font-weight:650 }
 #slot-arrive { justify-self:start }
 @media (max-width:430px) { .slot-grid { grid-template-columns:minmax(0,1fr) } }
+
+#swap-modal { width:min(68rem,96vw); max-height:92dvh; overflow-wrap:anywhere }
+#swap-modal[open] { display:flex; flex-direction:column }
+#swap-modal > header { flex:none }
+#swap-dismiss { margin-left:auto }
+#swap-fields { padding:0; border:0 }
+.swap-columns { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:1.2rem }
+.swap-columns section, #swap-outgoing, #swap-incoming { display:grid; gap:.65rem; align-content:start; min-width:0 }
+.swap-columns h3, #swap-balance { color:var(--dv-accent) }
+.swap-row { padding:.85rem; border-radius:12px; border:1px solid var(--dv-line); background:var(--dv-bg);
+  grid-template-columns:minmax(5em,1fr) minmax(0,2fr); gap:.65rem }
+.swap-row .bar strong { flex:1 }
+.swap-row small { color:var(--dv-muted) }
+.swap-row .swap-allocations { display:grid; gap:.4rem; padding-top:.6rem; border-top:1px solid var(--dv-line) }
+.swap-allocations label { grid-template-columns:minmax(0,1fr) 5em; align-items:center }
+#swap-results { display:grid; max-height:12rem; overflow:auto; gap:.25rem }
+#swap-results button { text-align:left }
+#swap-results:empty, #swap-outgoing:empty, #swap-incoming:empty { display:none }
+#swap-modal .slot-actions { display:grid; gap:.55rem; max-height:40dvh; overflow:auto }
+#swap-modal [role=status].bar { justify-content:flex-start }
+#swap-balance { font-variant-numeric:tabular-nums }
+@media (max-width:720px) {
+  .swap-columns { grid-template-columns:minmax(0,1fr) }
+  #swap-modal .slot-body, #swap-modal .slot-actions { padding:.75rem }
+}
+@media (max-width:430px) { .swap-row { grid-template-columns:minmax(0,1fr) } }

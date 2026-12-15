@@ -11,6 +11,7 @@ import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { startHttp, preferredPort } from '../../plugins/mtg-card-viewer/server/http_server.mjs';
 import { SessionMentions } from '../../plugins/mtg-card-viewer/server/session_mentions.mjs';
+import { validateDeckPayload } from '../../plugins/mtg-card-viewer/core/deck_payload.mjs';
 import { createApi } from '../../plugins/mtg-card-viewer/core/api_handlers.mjs';
 import { VaultClient } from '../../plugins/mtg-card-viewer/core/vault_client.mjs';
 import { CardMatcher } from '../../plugins/mtg-card-viewer/core/card_matcher.mjs';
@@ -625,6 +626,236 @@ test('牌册页面、严格写鉴权、流式限制与仅含版本号的更新�
 
 const slotEdit = { op: 'update_slot', deck_id: '01', expected_revision: 'a'.repeat(64), en_name: 'Sol Ring', role: 'commander' };
 const slotPrint = { set_code: 'cmm', collector_number: '0287', lang: 'en', finish: 'foil' };
+
+const swapOut = { en_name: 'Forest', qty: 1, out_dest: null };
+const swapIn = { en_name: 'Front', qty: 1, source: 'new' };
+const swap = { op: 'swap', deck_id: '01', expected_revision: slotEdit.expected_revision,
+  outgoing: [swapOut], incoming: [swapIn] };
+
+test('换牌逐项校验角色、去向、来源、备注、张数与印次分配', () => {
+  const validate = fields => validateDeckPayload({ ...swap, ...fields }, 'test', 'test');
+  const printing = { ...slotPrint, qty: 1 };
+  const printing_allocations = [printing, { unassigned: true, qty: 1 }];
+  const { payload } = validate({ reason: '  ', outgoing: [{ ...swapOut, qty: 2, printing_allocations }],
+    incoming: [{ ...swapIn, qty: 2, category: '生物', printing, slot_note: ' 换入 ', transit_note: '在途' }] });
+  assert.deepEqual(payload.outgoing, [{ ...swapOut, role: 'main', qty: 2, printing_allocations }]);
+  assert.deepEqual(payload.incoming, [{ ...swapIn, role: 'main', qty: 2, category: '生物', printing, slot_note: '换入', transit_note: '在途' }]);
+  assert.equal(payload.reason, '  ');
+  const out = fields => ({ outgoing: [{ ...swapOut, ...fields }] });
+  const into = fields => ({ incoming: [{ ...swapIn, ...fields }] });
+  for (const [code, cases] of Object.entries({
+    COMMANDER_EDIT_UNSUPPORTED: [out({ role: 'commander' }), into({ role: 'commander' })],
+    CROSS_DECK_UNSUPPORTED: [into({ source: 'deck:02' })],
+    SWAP_QTY_MISMATCH: [into({ qty: 2 })],
+    INVALID_PRINTING_SPEC: [out({ printing, printing_allocations }), out({ printing: null }), into({ printing: null }),
+      ...[[], [null], [{ qty: 1 }], [{ ...printing, unassigned: true }], [{ unassigned: false, qty: 1 }]]
+        .map(rows => out({ printing_allocations: rows }))],
+    INVALID_PRINTING_QTY: [into({ printing: { ...printing, qty: 2 } }), out({ printing_allocations }),
+      out({ printing_allocations: [{ ...printing, qty: true }] })],
+    INVALID_INPUT: [{ outgoing: [] }, { incoming: Array(101).fill(swapIn) }, { incoming: [[]] }, { outgoing: [null] },
+      out({ out_dest: 'new' }), out({ qty: 0 }), into({ qty: Number.MAX_SAFE_INTEGER + 1 }), into({ role: 'side' }),
+      into({ en_name: ' Front' }), into({ source: 'other' }), into({ category: '' }), into({ category: '主将' }),
+      into({ note: 'a\u2028b' }), into({ slot_note: '\n' }), into({ transit_note: 'x'.repeat(301) }), { reason: 'x'.repeat(201) }],
+  })) for (const fields of cases) assert.throws(() => validate(fields), { code }, JSON.stringify(fields));
+});
+
+test('换牌冻结前后均检查元数据白名单、双面牌全名与前脸归属', () => {
+  const card = { en_name: 'FRONT / Back', zh_name: '正面', mana_cost: '{G}',
+    color_identity: 'G', primary_category: '生物', is_mdfc: 1 };
+  for (const skip_enrich of [false, true]) {
+    const validate = (upsert_cards, en_name = 'front') => validateDeckPayload({ ...swap, skip_enrich,
+      incoming: [{ ...swapIn, en_name }], upsert_cards }, 'test', 'test').payload;
+    assert.deepEqual(validate([card]).upsert_cards, skip_enrich ? [{ ...card, en_name: 'FRONT // Back' }] : undefined);
+    assert.deepEqual(validate([{ en_name: 'Front' }], 'front//back').incoming[0].en_name, 'front // back');
+    assert.throws(() => validate([card], 'Front // Other'), { code: 'INVALID_INPUT' });
+    for (const rows of [null, [null], [card, card], Array(101).fill(card),
+      ...[{ en_name: 'Forest' }, { is_game_changer: 1 }, { is_basic_land: 1 }, { is_saga: 2 }, { cmc: 1 },
+        { type_line: 'Creature' }, { color_identity: 'GG' }, { binder_bucket: '绿色' }, { note_section_label: '生物' },
+        { scryfall_uri: 'https://example.org/' }].map(fields => [{ ...card, ...fields }])]) {
+      assert.throws(() => validate(rows), { code: 'INVALID_INPUT' });
+    }
+  }
+});
+
+test('换牌预演从目录、缓存及详情补齐新牌和印次，冻结提交不再查询', async () => {
+  const calls = [], writes = [], token = 'test';
+  const metadata = { set_name: 'Commander Masters', rarity: 'rare', released_at: '2023-08-04', scryfall_id: 'test-id' };
+  const cached = { en_name: 'Cached', color_identity: 'C', cmc: 2, faces: [{ type_line: 'Artifact', mana_cost: '{2}' }] };
+  const cards = new Map([['Cached', { card: cached }]]);
+  const directory = { printings: [{ set_code: 'cmm', collector_number: '287', ...metadata }] };
+  const store = { readCard: name => cards.get(name), readPrintings: name => name === 'Front // Back' && directory };
+  const api = createApi({ writeToken: token, vault: { dictionary: [],
+    applyDeckChanges(payload, options) { writes.push({ payload, options }); return payload; } },
+    store, scryfall: { store, catalog: { names: ['Front // Back'] },
+      async getCardDetails(name) {
+        calls.push(['card', name]);
+        const card = { en_name: name, zh_name: '正面', color_identity: 'G', layout: 'modal_dfc', cmc: 1,
+          faces: [{ type_line: 'Creature', mana_cost: '{G}' }] };
+        cards.set(name, { card });
+        return card;
+      },
+      async getCardPrintings(name) {
+        calls.push(['print', name]);
+        return directory;
+      } } });
+  const apply = body => api.routes.get('POST /api/decks/apply')(body, { token });
+  const preview = await apply({ ...swap, dry_run: true, outgoing: [{ ...swapOut, qty: 2 }],
+    upsert_cards: [{ en_name: 'front', zh_name: '指定译名' }],
+    incoming: [{ ...swapIn, category: '结界', printing: slotPrint }, { ...swapIn, en_name: 'Cached' }] });
+  assert.deepEqual(preview.incoming[0].printing, { ...slotPrint, ...metadata });
+  assert.equal(preview.incoming[0].category, '结界');
+  assert.deepEqual(preview.upsert_cards[0], { en_name: 'Front // Back', zh_name: '正面', mana_cost: '{G}',
+    color_identity: 'G', primary_category: '结界', is_mdfc: 1,
+    is_saga: 0, is_enchantment: 0, scryfall_uri: '' });
+  assert.equal(preview.upsert_cards[1].primary_category, '神器');
+  assert.equal((await apply({ ...preview, skip_enrich: true, upsert_cards: [{ en_name: 'Forest' }] })).status, 400);
+  await apply({ ...preview, skip_enrich: true,
+    upsert_cards: preview.upsert_cards.map(row => ({ ...row, zh_name: '伪造', color_identity: 'W' })) });
+  assert.deepEqual(writes, [{ payload: preview, options: { dryRun: true } },
+    { payload: { ...preview, skip_enrich: true }, options: { dryRun: false } }]);
+  assert.deepEqual(calls, [['card', 'Front // Back'], ['print', 'Front // Back']]);
+});
+
+test('换牌拒绝普通及冻结请求注入的未知牌，手填类别不能代替牌名核验', async () => {
+  const token = 'test', calls = [];
+  const api = createApi({ writeToken: token,
+    vault: { dictionary: [{ en_name: 'Front', zh_name: '正面' }], applyDeckChanges: assert.fail },
+    scryfall: { async getCardDetails(name) { calls.push(name); return { en_name: 'Front' }; } } });
+  for (const en_name of ['Unknown', 'Front // Fake', '正面']) {
+    for (const skip_enrich of [false, true]) {
+      const result = await api.routes.get('POST /api/decks/apply')({ ...swap, skip_enrich,
+        upsert_cards: [{ en_name, primary_category: '神器' }],
+        incoming: [{ ...swapIn, en_name, category: '神器' }] }, { token });
+      assert.equal(result.status, 404);
+      assert.equal((await result.json()).error_code, 'CARD_NOT_FOUND');
+    }
+  }
+  assert.deepEqual(calls, ['Unknown', 'Front // Fake']);
+});
+
+test('换牌和单槽新印次核对目录及冻结缓存，库存仍保留原编号', async () => {
+  const token = 'test', writes = [], calls = [];
+  const list = { printings: [{ set_code: 'cmm', collector_number: '288', scryfall_id: 'official' }] };
+  const api = createApi({ writeToken: token, vault: { dictionary: [{ en_name: 'Front' }],
+    applyDeckChanges(payload) { writes.push(payload); return payload; } },
+    scryfall: { store: { readPrintings: () => list },
+      async getCardPrintings(name) { calls.push(name); return list; } } });
+  const apply = body => api.routes.get('POST /api/decks/apply')(body, { token });
+  for (const source of ['new', 'proxy_new']) {
+    for (const skip_enrich of [false, true]) {
+      const printing = { ...slotPrint, scryfall_id: 'official' };
+      for (const body of [{ ...swap, incoming: [{ ...swapIn, source, printing }] }, { ...slotEdit, source, printing }]) {
+        const result = await apply({ ...body, skip_enrich });
+        assert.equal(result.status, 400);
+        const error = await result.json();
+        assert.equal(error.error_code, 'INVALID_PRINTING_ATTR');
+        assert.equal(error.error, '未找到该牌对应的官方印刷版本，请重新选择');
+      }
+    }
+    const mismatch = await apply({ ...slotEdit, source, skip_enrich: true,
+      printing: { ...slotPrint, collector_number: '288', scryfall_id: 'forged' } });
+    assert.equal((await mismatch.json()).error_code, 'INVALID_PRINTING_ATTR');
+  }
+  assert.equal(writes.length, 0);
+  assert.deepEqual(calls, ['Front', 'Sol Ring', 'Front', 'Sol Ring']);
+  for (const source of ['binder', 'idle_proxy', 'in_transit']) {
+    const result = await apply({ ...swap, incoming: [{ ...swapIn, source, printing: slotPrint }] });
+    assert.deepEqual(result.incoming[0].printing, slotPrint);
+  }
+  const emptyApi = createApi({ writeToken: token, vault: { dictionary: [{ en_name: 'Front' }],
+    applyDeckChanges: assert.fail },
+    scryfall: { store: { readPrintings: () => ({ printings: [] }) },
+      async getCardPrintings() { return { printings: [] }; } } });
+  const emptyApply = body => emptyApi.routes.get('POST /api/decks/apply')(body, { token });
+  for (const source of ['new', 'proxy_new']) {
+    for (const skip_enrich of [false, true]) {
+      const result = await emptyApply({ ...swap, skip_enrich, incoming: [{ ...swapIn, source, printing: slotPrint }] });
+      assert.equal(result.status, 400);
+      assert.equal((await result.json()).error_code, 'INVALID_PRINTING_ATTR');
+    }
+  }
+});
+
+for (const manual of [false, true]) test((manual ? '独立面板' : 'MCP') + '真实换牌鉴权、补选类别、双事件与部分换出印次守恒',
+  { timeout: 20000 }, async t => {
+  const repo = mkdtempSync(join(tmpdir(), 'swap-http-'));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  const vault = new VaultClient(repo), token = 'test', projectId = 'de25';
+  const audit = ['--agent', 'test', '--reason', '换牌测试'];
+  await vault.command(['init', ...audit]);
+  const list = join(repo, 'input.txt');
+  writeFileSync(list, '99 Forest\n1 Sol Ring\n');
+  await vault.command(['deck', 'import', '01', list, '--owner', '--default-source', 'unowned', ...audit]);
+  const lookups = [];
+  const directory = { printings: [{ set_code: 'cmm', collector_number: '287', scryfall_id: 'island' }] };
+  const api = createApi({ vault, session: new SessionMentions(repo, projectId), writeToken: token,
+    ensureReady: () => vault.refresh(), scryfall: { fresh: () => true, catalog: { names: ['Island'] },
+      store: { readPrintings: name => name === 'Island' && directory },
+      async getCardDetails(name) { lookups.push(name); return null; },
+      async getCardPrintings(name) { lookups.push(name); return directory; } } });
+  const { server, baseUrl } = await startHttp({ projectId, token, api, manualPort: manual ? 0 : undefined });
+  t.after(() => server.close());
+  const headers = { 'Content-Type': 'application/json', 'X-Viewer-Token': token, Origin: baseUrl };
+  const get = async path => (await fetch(baseUrl + path, { headers })).json();
+  const post = async (body, status = 200, extra = {}) => {
+    const res = await fetch(baseUrl + '/api/decks/apply', { method: 'POST', headers: { ...headers, ...extra },
+      body: JSON.stringify(body) });
+    const data = await res.json();
+    assert.equal(res.status, status, JSON.stringify(data));
+    return data;
+  };
+  const { deck_edit_revision } = await get('/api/deck?id=01');
+  const island = { en_name: 'Island', qty: 3, source: 'new', printing: { ...slotPrint, qty: 1 } };
+  const body = { ...swap, expected_revision: deck_edit_revision, dry_run: true,
+    outgoing: [{ ...swapOut, qty: 3 }], incoming: [island] };
+  assert.equal((await post(body, 403, { 'X-Viewer-Token': 'bad' })).error_code, 'VIEWER_TOKEN_INVALID');
+  assert.equal((await post(body, 403, { Origin: 'null' })).error_code, 'FORBIDDEN_ORIGIN');
+  assert.deepEqual(lookups, []);
+  const unknown = { ...swap, expected_revision: deck_edit_revision, skip_enrich: true,
+    incoming: [{ ...swapIn, en_name: 'Unknown', category: '神器' }] };
+  assert.equal((await post(unknown, 404)).error_code, 'CARD_NOT_FOUND');
+  const events = await fetch(baseUrl + '/api/events', { headers });
+  const reader = events.body.pipeThrough(new TextDecoderStream()).getReader();
+  let saved;
+  try {
+    const missing = await post(body, 400);
+    assert.equal(missing.error_code, 'CATEGORY_REQUIRED');
+    assert.deepEqual(missing.details, { cards: ['Island'] });
+    const preview = await post({ ...body, incoming: [{ ...island, category: '地牌' }] });
+    assert.equal(preview.normalized_payload.upsert_cards[0].primary_category, '地牌');
+    assert.equal((await get('/api/deck?id=01')).deck_edit_revision, deck_edit_revision);
+    saved = await post({ ...preview.normalized_payload, skip_enrich: true });
+    assert.deepEqual(lookups, Array(4).fill('Island'));
+    let frames = '';
+    while (frames.split('\n\n').length < 4) frames += (await reader.read()).value;
+    assert.equal(frames, eventFrame('snapshot', emptySnapshot)
+      + eventFrame('deck_updated', { deck_id: '01', revision: saved.deck_edit_revision })
+      + eventFrame('binder_updated', { revision: saved.binder_state_revision }));
+  } finally { await reader.cancel(); }
+
+  const partial = { ...swap, expected_revision: saved.deck_edit_revision, skip_enrich: true,
+    incoming: [{ en_name: 'Forest', qty: 2, source: 'unowned' }] };
+  const take = (fields, status) => post({ ...partial,
+    outgoing: [{ en_name: 'Island', qty: 2, out_dest: 'binder', ...fields }] }, status);
+  const ambiguous = await take({}, 409);
+  assert.equal(ambiguous.error_code, 'AMBIGUOUS_PRINTING');
+  assert.deepEqual(ambiguous.details, { en_name: 'Island', side: 'outgoing', qty: 2,
+    candidates: [{ ...slotPrint, available: 1 }, { unassigned: true, available: 2 }] });
+  const short = await take({ printing: slotPrint }, 422);
+  assert.equal(short.error_code, 'PRINTING_STOCK_INSUFFICIENT');
+  assert.deepEqual(short.details, { en_name: 'Island', printing: slotPrint, available: 1, required: 2 });
+  const receipt = await take({ printing_allocations: [{ ...slotPrint, qty: 1 }, { unassigned: true, qty: 1 }] });
+  const latest = await get('/api/deck?id=01');
+  assert.equal(latest.deck_edit_revision, receipt.deck_edit_revision);
+  assert.equal(latest.stats.total_cards, 100);
+  const remaining = latest.cards.find(card => card.en_name === 'Island');
+  assert.equal(remaining.qty, 1);
+  assert.deepEqual(remaining.printings, []);
+  const stock = await get('/api/stock?name=Island');
+  assert.equal(stock.binder_items[0].qty, 2);
+  assert.deepEqual(new Map(stock.binder_entries.map(e => [e.collector_number, e.qty])), new Map([['0287', 1], [null, 1]]));
+  assert.deepEqual((await vault.command(['audit', '--check-projections'])).errors, []);
+});
 
 test('套牌预演补全印次，冻结提交仍校验白名单，不再查询印次', async () => {
   const token = 'test', calls = [], lookups = [];

@@ -1,12 +1,15 @@
-"""Revision-checked whole-slot edits within the CLI's vault transaction."""
+"""Revision-checked slot edits and swaps within the CLI's vault transaction."""
 import hashlib
 import json
 import re
 import sys
+import unicodedata
+from collections import defaultdict
 
 from . import binders, db, operations as ops, printings
-from .config import VaultError
-from .formats import normalize_slot_note
+from .colors import CANONICAL_IDENTITY
+from .config import BASICS, CATEGORIES, VaultError
+from .formats import normalize_dfc_slash, normalize_slot_note
 
 DECK_TABLES = ("decks", "deck_cards", "deck_card_printings")
 SHARED_TABLES = ("cards", "card_printings", "binders", "binder_entries", "binder_items",
@@ -15,6 +18,9 @@ SOURCES = {"genuine": ("binder", "new"), "proxy": ("idle_proxy", "proxy_new"),
            "in_transit": ("in_transit",), "unowned": ("unowned",)}
 DESTINATIONS = {"genuine": ("binder", "remove"), "proxy": ("idle_proxy", "remove"),
                 "in_transit": ("binder", "remove"), "unowned": (None, "remove")}
+SOURCE_STATUS = {source: status for status, sources in SOURCES.items() for source in sources}
+CARD_TEXT = {"zh_name", "mana_cost", "primary_category", "color_identity", "scryfall_uri"}
+CARD_FLAGS = {"is_mdfc", "is_enchantment", "is_saga"}
 
 
 def compute_deck_edit_revision(conn, deck_id):
@@ -36,13 +42,19 @@ def _read_payload():
         data = json.load(sys.stdin)
     except (ValueError, OSError) as exc:
         raise VaultError("INVALID_INPUT", f"无法读取套牌编辑 JSON：{exc}") from exc
-    if not isinstance(data, dict) or data.get("op") not in ("update_slot", "transit_arrive"):
+    if not isinstance(data, dict) or data.get("op") not in ("update_slot", "transit_arrive", "swap"):
         raise VaultError("INVALID_INPUT", "无效套牌编辑操作")
-    for key in ("deck_id", "en_name", "role", "expected_revision"):
+    for key in ("deck_id", "expected_revision"):
         data[key] = binders.string(data.get(key), key, required=True, normalize=False)
-    if data["role"] not in ("commander", "main") or not re.fullmatch("[0-9a-fA-F]{64}", data["expected_revision"]):
+    if not re.fullmatch("[0-9a-fA-F]{64}", data["expected_revision"]):
         raise VaultError("INVALID_INPUT", "角色或修订号无效")
     data["expected_revision"] = data["expected_revision"].lower()
+    if data["op"] == "swap":
+        return data
+    for key in ("en_name", "role"):
+        data[key] = binders.string(data.get(key), key, required=True, normalize=False)
+    if data["role"] not in ("commander", "main"):
+        raise VaultError("INVALID_INPUT", "角色或修订号无效")
     if data["op"] == "transit_arrive":
         binders.integer(data.get("order_id"), "order_id")
     if "slot_note" in data:
@@ -165,6 +177,8 @@ def _take_transit(conn, did, name, qty, spec, note):
     reuse = min(qty, total)
     moved = []
     if reuse:
+        if spec and spec["qty"] != qty:
+            raise VaultError("INVALID_PRINTING_QTY", "复用在途库存时印次须覆盖全部换入张数")
         rows = _general_printings(conn, name)
         if len(orders) > 1:
             partial = reuse < total
@@ -177,7 +191,7 @@ def _take_transit(conn, did, name, qty, spec, note):
             _require_stock(name, rows, spec, reuse)
         moved = _take_allocations(conn, "transit", name, rows, total, reuse, spec)
     if spec and qty > reuse:
-        moved.append(dict(spec, qty=qty - reuse))
+        moved.append(dict(spec, qty=spec["qty"] - reuse))
     ops.order(conn, name, qty, did, note)
     return moved, reuse
 
@@ -197,7 +211,9 @@ def _transit_updates(before, after, did, reused, created):
         elif new["status"] != "ordered":
             action = new["status"]
         elif new["target_deck_id"] is None:
-            action = "unbound" if old["target_deck_id"] else "split"
+            action = "unbound" if old.get("target_deck_id") else "split"
+        elif old.get("target_deck_id") and new["qty"] < old["qty"]:
+            action = "split"
         else:
             action = "rebound" if old else "created"
         target = new.get("target_deck_id") == did and new.get("status") == "ordered"
@@ -209,25 +225,41 @@ def _transit_updates(before, after, did, reused, created):
     return updates
 
 
-def _release(conn, slot, dest, allocations, summary):
-    did, name, role = slot["deck_id"], slot["en_name"], slot["role"]
-    status, qty = slot["physical_status"], slot["qty"]
-    if status == "unowned":
-        return
-    summary["outgoing"].append(dict(en_name=name, role=role, qty=qty, physical_status=status,
-                                    out_dest=dest, printings=allocations))
-    printings.clear(conn, (did, role), name)
-    if status == "in_transit":
-        orders = db.rows(conn, """SELECT id,qty FROM in_transit_items
-            WHERE target_deck_id=? AND en_name=? AND status='ordered' ORDER BY id""", (did, name))
+def _release_transit(conn, did, name, total, qty, dest, allocations):
+    orders = db.rows(conn, """SELECT * FROM in_transit_items
+        WHERE target_deck_id=? AND en_name=? AND status='ordered' ORDER BY id""", (did, name))
+    if qty == total:
         if sum(r["qty"] for r in orders) != qty:
             raise VaultError("TRANSIT_MULTI_ORDER", "绑定订单无法对应整槽")
         fields = dict(target_deck_id=None) if dest == "binder" else dict(status="cancelled")
         for order in orders:
             ops.update(conn, "in_transit_items", dict(fields, updated_at=db.now()), "id=?", (order["id"],))
-        if dest == "binder":
-            for row in allocations:
-                printings.assign(conn, "transit", name, row, row["qty"])
+    else:
+        order, = orders
+        stamp = db.now()
+        ops.update(conn, "in_transit_items", dict(qty=total - qty, updated_at=stamp), "id=?", (order["id"],))
+        db.put(conn, "in_transit_items", dict(en_name=name, qty=qty, note=order["note"],
+               target_deck_id=None if dest == "binder" else did, status="ordered" if dest == "binder" else "cancelled",
+               status_label=order["status_label"], created_at=order["created_at"], updated_at=stamp))
+    if dest == "binder":
+        for row in allocations:
+            printings.assign(conn, "transit", name, row, row["qty"])
+
+
+def _release(conn, slot, dest, allocations, summary, *, qty=None):
+    did, name, role = slot["deck_id"], slot["en_name"], slot["role"]
+    status = slot["physical_status"]
+    if qty is None:
+        qty = slot["qty"]
+    summary["outgoing"].append(dict(en_name=name, role=role, qty=qty, physical_status=status,
+                                    out_dest=dest, printings=allocations))
+    if qty == slot["qty"]:
+        printings.clear(conn, (did, role), name)
+    else:
+        for row in allocations:
+            printings.deduct(conn, (did, role), name, row, row["qty"])
+    if status == "in_transit":
+        _release_transit(conn, did, name, slot["qty"], qty, dest, allocations)
     elif dest == "idle_proxy":
         ops.add_proxy(conn, name, qty)
         for row in allocations:
@@ -240,6 +272,22 @@ def _release(conn, slot, dest, allocations, summary):
             summary["binder_movements"].append(dict(action="return", entry_id=entry["entry_id"], en_name=name,
                                                      binder_id=None, binder_name=None, page=None, pocket=None,
                                                      qty=amount, printing=attrs))
+
+
+def _acquire(conn, did, name, qty, payload, summary):
+    source, spec = payload["source"], payload.get("printing")
+    reused = created = 0
+    if source == "binder":
+        moved = _take_binder(conn, name, qty, spec, summary)
+    elif source == "idle_proxy":
+        moved = _take_proxy(conn, name, qty, spec)
+    elif source == "in_transit":
+        note = binders.string(payload.get("transit_note", ""), "transit_note")
+        moved, reused = _take_transit(conn, did, name, qty, spec, note)
+        created = qty - reused
+    else:
+        moved = [spec] if spec else []
+    return moved, reused, created
 
 
 def _update_slot(conn, payload, slot, before, summary):
@@ -269,17 +317,9 @@ def _update_slot(conn, payload, slot, before, summary):
 
     if source not in SOURCES[status] or dest not in DESTINATIONS[old]:
         raise VaultError("INVALID_INPUT", "来源或退回去向与槽位状态不符")
-    _release(conn, slot, dest, before, summary)
-    if source == "binder":
-        moved = _take_binder(conn, name, qty, spec, summary)
-    elif source == "idle_proxy":
-        moved = _take_proxy(conn, name, qty, spec)
-    elif source == "in_transit":
-        note = binders.string(payload.get("transit_note", ""), "transit_note")
-        moved, reused = _take_transit(conn, did, name, qty, spec, note)
-        created = qty - reused
-    else:
-        moved = [spec] if spec else []
+    if old != "unowned":
+        _release(conn, slot, dest, before, summary)
+    moved, reused, created = _acquire(conn, did, name, qty, payload, summary)
     for row in moved:
         printings.assign(conn, (did, role), name, row, row["qty"])
     if status != "unowned":
@@ -288,18 +328,35 @@ def _update_slot(conn, payload, slot, before, summary):
     return status, reused, created
 
 
+def _bound_orders(slot, orders):
+    return [r for r in orders.values() if r["target_deck_id"] == slot["deck_id"] and r["status"] == "ordered"]
+
+
 def _arrive(conn, slot, orders, oid):
-    bound = [r for r in orders.values() if r["target_deck_id"] == slot["deck_id"] and r["status"] == "ordered"]
+    bound = _bound_orders(slot, orders)
     if (slot["physical_status"] != "in_transit" or len(bound) != 1
             or bound[0]["id"] != oid or bound[0]["qty"] != slot["qty"]):
         raise VaultError("TRANSIT_MULTI_ORDER", "到货需要唯一且覆盖整槽的绑定订单")
     conn.execute("UPDATE in_transit_items SET status='arrived',updated_at=? WHERE id=?", (db.now(), oid))
 
 
+def _slot(conn, did, name, role, *, required=True):
+    slot = db.one(conn, "SELECT * FROM deck_cards WHERE deck_id=? AND en_name=? AND role=?", (did, name, role))
+    if required and not slot:
+        raise VaultError("SLOT_NOT_FOUND", f"套牌 {did} 没有 {role} 槽位 {name}")
+    return slot
+
+
+def _require_reason(a, payload):
+    if not isinstance(payload.get("reason"), str) or not payload["reason"].strip():
+        raise VaultError("REASON_REQUIRED", "移除正版牌必须填写业务原因")
+    a.reason = payload["reason"] = payload["reason"].strip()
+
+
 def apply_payload(conn, a):
     payload = _read_payload()
-    did, name, role = payload["deck_id"], payload["en_name"], payload["role"]
-    deck = db.one(conn, "SELECT is_owner_deck FROM decks WHERE deck_id=?", (did,))
+    did = payload["deck_id"]
+    deck = db.one(conn, "SELECT * FROM decks WHERE deck_id=?", (did,))
     if not deck:
         raise VaultError("DECK_NOT_FOUND", f"未知套牌 ID {did}")
     if deck["is_owner_deck"] != 1:
@@ -307,16 +364,22 @@ def apply_payload(conn, a):
     previous = compute_deck_edit_revision(conn, did)
     if previous != payload["expected_revision"]:
         raise VaultError("VAULT_CONFLICT", "套牌或牌册库存已被外部修改，请刷新后重试")
-    slot = db.one(conn, "SELECT * FROM deck_cards WHERE deck_id=? AND en_name=? AND role=?", (did, name, role))
-    if not slot:
-        raise VaultError("SLOT_NOT_FOUND", f"套牌 {did} 没有 {role} 槽位 {name}")
-    if slot["physical_status"] == "genuine" and payload.get("out_dest") == "remove":
-        if not isinstance(payload.get("reason"), str) or not payload["reason"].strip():
-            raise VaultError("REASON_REQUIRED", "移除正版牌必须填写业务原因")
-        a.reason = payload["reason"] = payload["reason"].strip()
-
     summary = dict(outgoing=[], incoming=[], binder_movements=[], transit_updates=[], proxy_updates=[],
                    printing_changes=[])
+    if payload["op"] == "swap":
+        _swap(conn, a, deck, payload, summary)
+    else:
+        _edit_one(conn, a, payload, summary)
+    conn.execute("UPDATE decks SET updated_at=? WHERE deck_id=?", (db.now(), did))
+    return dict(deck_id=did, op=payload["op"], previous_revision=previous, normalized_payload=payload,
+                summary=summary, tactics_stale=True)
+
+
+def _edit_one(conn, a, payload, summary):
+    did, name, role = payload["deck_id"], payload["en_name"], payload["role"]
+    slot = _slot(conn, did, name, role)
+    if slot["physical_status"] == "genuine" and payload.get("out_dest") == "remove":
+        _require_reason(a, payload)
     before = _allocations(conn, (did, role), name)
     orders = _orders(conn, name)
     proxies = printings.capacity(conn, "proxy", name)
@@ -327,14 +390,318 @@ def apply_payload(conn, a):
         status, reused, created = _update_slot(conn, payload, slot, before, summary)
     conn.execute("UPDATE deck_cards SET physical_status=?,note=? WHERE deck_id=? AND en_name=? AND role=?",
                  (status, payload.get("slot_note", slot["note"]), did, name, role))
-    conn.execute("UPDATE decks SET updated_at=? WHERE deck_id=?", (db.now(), did))
 
+    _record_changes(conn, did, name, role, summary, before, orders, proxies, reused, created,
+                    explicit="printing" in payload)
+
+
+def _record_changes(conn, did, name, role, summary, before, orders, proxies, reused, created, *, explicit=False):
     after = _allocations(conn, (did, role), name)
-    if before != after or "printing" in payload:
+    if before != after or explicit:
         summary["printing_changes"].append(dict(en_name=name, role=role, before=before, after=after, cleared=not after))
     remaining = printings.capacity(conn, "proxy", name)
     if proxies != remaining:
         summary["proxy_updates"].append(dict(en_name=name, qty_before=proxies, qty_after=remaining))
-    summary["transit_updates"] = _transit_updates(orders, _orders(conn, name), did, reused, created)
-    return dict(deck_id=did, op=payload["op"], previous_revision=previous, normalized_payload=payload,
-                summary=summary, tactics_stale=True)
+    summary["transit_updates"].extend(_transit_updates(orders, _orders(conn, name), did, reused, created))
+
+
+def _normalized_name(text):
+    name = normalize_dfc_slash(" ".join(unicodedata.normalize("NFC", text).split()))
+    return re.sub(r" *// *", " // ", name)
+
+
+def _name(value):
+    name = _normalized_name(binders.string(value, "en_name"))
+    return binders.string(name, "en_name", 200, required=True)
+
+
+def _front(name):
+    return name.partition(" // ")[0].casefold()
+
+
+def _alias_keys(name):
+    normalized = _normalized_name(name)
+    return {normalized.casefold(), _front(normalized)}
+
+
+def _metadata(raw):
+    # Validate even for known cards, which must never be passed to the insert path.
+    if not isinstance(raw, dict) or raw.keys() - (CARD_TEXT | CARD_FLAGS | {"en_name"}):
+        raise VaultError("INVALID_INPUT", "upsert_cards 需要白名单内的卡牌字段")
+    card = dict(en_name=_name(raw.get("en_name")))
+    for key in raw.keys() & CARD_TEXT:
+        card[key] = binders.string(raw[key], key)
+    for key in raw.keys() & CARD_FLAGS:
+        card[key] = binders.integer(raw[key], key, 0, 1)
+    if card.get("primary_category") and card["primary_category"] not in CATEGORIES[1:]:
+        raise VaultError("INVALID_INPUT", "primary_category 类别无效")
+    if not CANONICAL_IDENTITY.fullmatch(card.get("color_identity", "")):
+        raise VaultError("INVALID_INPUT", "color_identity 不是规范标识色")
+    if card.get("scryfall_uri") and not re.fullmatch(r"https://scryfall[.]com/[^\s\\]*", card["scryfall_uri"]):
+        raise VaultError("INVALID_INPUT", "scryfall_uri 域名无效")
+    return card
+
+
+def _swap_entries(raw, side):
+    if not isinstance(raw, list) or not 1 <= len(raw) <= 100:
+        raise VaultError("INVALID_INPUT", f"{side} 需要 1 至 100 条换牌记录")
+    for item in raw:
+        if not isinstance(item, dict):
+            raise VaultError("INVALID_INPUT", f"{side} 需要对象")
+        role = item.setdefault("role", "main")
+        if role == "commander":
+            raise VaultError("COMMANDER_EDIT_UNSUPPORTED", "套牌换牌不支持替换或移除主将")
+        if role != "main":
+            raise VaultError("INVALID_INPUT", "换牌角色无效")
+        item["en_name"] = _name(item.get("en_name"))
+        binders.integer(item.get("qty"), "qty")
+        if side == "outgoing":
+            continue
+        if "printing_allocations" in item:
+            raise VaultError("INVALID_PRINTING_SPEC", "换入条目不支持 printing_allocations")
+        source = binders.string(item.get("source"), "source", required=True)
+        if source.startswith("deck:"):
+            raise VaultError("CROSS_DECK_UNSUPPORTED", "套牌换牌不支持跨套牌直接借卡")
+        if source not in SOURCE_STATUS:
+            raise VaultError("INVALID_INPUT", "换入来源无效")
+        if "category" in item and item["category"] not in CATEGORIES[1:]:
+            raise VaultError("INVALID_INPUT", "换入类别无效")
+        try:
+            if "slot_note" in item:
+                item.setdefault("note", normalize_slot_note(item.pop("slot_note")))
+            if "note" in item:
+                item["note"] = normalize_slot_note(item["note"])
+        except ValueError as exc:
+            raise VaultError("INVALID_INPUT", str(exc)) from exc
+        if "transit_note" in item:
+            item["transit_note"] = binders.string(item["transit_note"], "transit_note")
+        if item.get("printing") is not None:
+            if source == "unowned":
+                raise VaultError("UNOWNED_DECK_PRINTING", "未持有槽位不能分配印刷版本")
+            item["printing"] = _normalize_printing(item["printing"], item["qty"],
+                                                    whole=source in ("binder", "idle_proxy"))
+
+
+def _resolve_swap(conn, payload):
+    for side in ("outgoing", "incoming"):
+        _swap_entries(payload.get(side), side)
+    raw_cards = payload.get("upsert_cards", [])
+    if not isinstance(raw_cards, list):
+        raise VaultError("INVALID_INPUT", "upsert_cards 需要数组")
+    metadata = {}
+    for raw in raw_cards:
+        card = _metadata(raw)
+        key = _front(card["en_name"])
+        if key in metadata:
+            raise VaultError("INVALID_INPUT", "upsert_cards 不能重复指定同一张牌")
+        metadata[key] = card
+
+    # Keep original database keys. A full name and its front share an identity,
+    # including when the only reference is a commander or a different deck.
+    index = defaultdict(set)
+    for name, in conn.execute("SELECT en_name FROM cards"):
+        for key in _alias_keys(name):
+            index[key].add(name)
+
+    def ambiguous(name, matches):
+        raise VaultError("AMBIGUOUS_CARD_ALIAS", "牌库中存在同名双面牌多个别名，请交由 Agent 或 CLI 核对处理",
+                         en_name=name, candidates=sorted(matches))
+
+    def stored(name):
+        matches = {match for key in _alias_keys(name) for match in index.get(key, ())}
+        if len(matches) > 1:
+            ambiguous(name, matches)
+        return next(iter(matches), None)
+
+    removed = {}
+    for item in payload["outgoing"]:
+        name = item["en_name"] = stored(item["en_name"]) or item["en_name"]
+        removed[name, item["role"]] = item["qty"]
+    retained = {}
+    retained_main = set()
+    for name, role, qty in conn.execute("SELECT en_name,role,qty FROM deck_cards WHERE deck_id=?",
+                                        (payload["deck_id"],)):
+        if removed.get((name, role), 0) < qty:
+            stored(name)
+            if role == "main":
+                retained_main.add(name)
+            for key in _alias_keys(name):
+                if key in retained and retained[key] != name:
+                    ambiguous(name, [retained[key], name])
+                retained[key] = name
+
+    incoming = {}
+    new = {}
+    for item in payload["incoming"]:
+        name = item["en_name"]
+        key = _front(name)
+        existing = stored(name)
+        existing = retained.get(key, existing)
+        card = metadata.get(key, {})
+        candidate = card.get("en_name", name)
+        full_names = {n.casefold() for n in (name, candidate, _normalized_name(existing or "")) if " // " in n}
+        if len(full_names) > 1:
+            raise VaultError("INVALID_INPUT", "双面牌全名与换入牌或库存不符")
+        preferred = name if " // " in name and " // " not in candidate else candidate
+        canonical = existing or incoming.get(key) or preferred
+        item["en_name"] = incoming[key] = canonical
+        if not existing:
+            if payload.get("skip_enrich") and not card and canonical not in BASICS:
+                raise VaultError("CARD_NOT_FOUND", f"未找到牌张 {canonical}", en_name=canonical)
+            record = new.setdefault(canonical, dict(card, en_name=canonical))
+            record["primary_category"] = item.get("category") or record.get("primary_category", "")
+    if metadata.keys() - incoming.keys():
+        raise VaultError("INVALID_INPUT", "upsert_cards 只能包含本次换入的牌")
+    return new, retained_main
+
+
+def _register_swap_cards(conn, payload, new, retained_main):
+    for card in new.values():
+        binders.upsert_card(conn, card)
+    payload["upsert_cards"] = list(new.values())
+    categories = {}
+    missing = []
+    for item in payload["incoming"]:
+        name = item["en_name"]
+        if name in retained_main or name in categories or name in missing:
+            continue
+        card = db.one(conn, "SELECT * FROM cards WHERE en_name=?", (name,))
+        try:
+            categories[name] = item.get("category") or card["primary_category"] or ops.category_for(conn, card)
+        except ValueError:
+            missing.append(name)
+    if missing:
+        raise VaultError("CATEGORY_REQUIRED", "请为以下牌指定类别", cards=missing)
+    return categories
+
+
+def _validate_swap(conn, a, payload):
+    outgoing, incoming = payload["outgoing"], payload["incoming"]
+    if sum(r["qty"] for r in outgoing) != sum(r["qty"] for r in incoming):
+        raise VaultError("SWAP_QTY_MISMATCH", "换出和换入的总张数必须相等")
+    for items in (outgoing, incoming):
+        if len({(r["en_name"], r["role"]) for r in items}) != len(items):
+            raise VaultError("DUPLICATE_SWAP_ENTRY", "同一侧不能重复指定同一槽位")
+    slots = []
+    for item in outgoing:
+        slot = _slot(conn, payload["deck_id"], item["en_name"], item["role"])
+        status = slot["physical_status"]
+        if item["qty"] > slot["qty"] or item.get("out_dest") not in DESTINATIONS[status]:
+            raise VaultError("INVALID_INPUT", "换出数量或去向与槽位不符")
+        if status == "genuine" and item["out_dest"] == "remove":
+            _require_reason(a, payload)
+        slots.append(slot)
+    if "reason" in payload and not isinstance(payload["reason"], str):
+        raise VaultError("INVALID_INPUT", "reason 必须为文本")
+    payload["reason"] = payload.get("reason", "").strip()
+    return slots
+
+
+def _outgoing_printings(item, slot, before):
+    name, qty = slot["en_name"], item["qty"]
+    whole = qty == slot["qty"]
+    groups = _distribution(before, slot["qty"])
+    if "printing" in item:
+        if "printing_allocations" in item or not isinstance(item["printing"], dict):
+            raise VaultError("INVALID_PRINTING_SPEC", "换出印次只能使用一种指定方式")
+        item["printing_allocations"] = [{"qty": qty, **item.pop("printing")}]
+    if "printing_allocations" not in item:
+        if whole:
+            return before
+        if len(groups) == 1:
+            return [dict(before[0], qty=qty)] if before else []
+        candidates = [dict(_attrs(r) if r else {"unassigned": True}, available=n) for r, n in groups]
+        raise VaultError("AMBIGUOUS_PRINTING", "该槽位包含多个印刷版本，请分配要换出的版本数量",
+                         en_name=name, side="outgoing", qty=qty, candidates=candidates)
+
+    raw = item["printing_allocations"]
+    if not isinstance(raw, list):
+        raise VaultError("INVALID_PRINTING_SPEC", "换出印次分配需要数组")
+    selected = {}
+    for spec in raw:
+        if not isinstance(spec, dict):
+            raise VaultError("INVALID_PRINTING_SPEC", "换出印次分配需要对象")
+        amount = spec.get("qty")
+        if type(amount) is not int or amount <= 0:
+            raise VaultError("INVALID_PRINTING_QTY", "换出印次张数必须为正整数")
+        if "unassigned" in spec:
+            if spec["unassigned"] is not True or spec.keys() != {"unassigned", "qty"}:
+                raise VaultError("INVALID_PRINTING_SPEC", "未标注张数不能同时指定印次")
+            key, normalized = None, spec
+        else:
+            normalized = _normalize_printing(spec, qty, whole=False)
+            key = tuple(_attrs(normalized).values())
+        if key in selected:
+            raise VaultError("INVALID_PRINTING_SPEC", "换出印次不能重复")
+        selected[key] = normalized
+    if sum(r["qty"] for r in selected.values()) != qty:
+        raise VaultError("INVALID_PRINTING_QTY", "换出印次分配总数与换出张数不符")
+    available = {tuple(_attrs(r).values()) if r else None: n for r, n in groups}
+    for key, spec in selected.items():
+        if spec["qty"] > available.get(key, 0):
+            if whole:
+                raise VaultError("INVALID_PRINTING_SPEC", "换出印次与整槽实际分布不符")
+            raise VaultError("PRINTING_STOCK_INSUFFICIENT", f"{name} 指定印次库存不足",
+                             en_name=name, printing=_attrs(spec) if key else {"unassigned": True},
+                             available=available.get(key, 0), required=spec["qty"])
+    item["printing_allocations"] = list(selected.values())
+    return before if whole else [dict(_attrs(r), qty=r["qty"]) for k, r in selected.items() if k]
+
+
+def _swap_out(conn, slot, item, before, orders, summary):
+    qty = item["qty"]
+    if qty < slot["qty"] and slot["physical_status"] == "in_transit":
+        bound = _bound_orders(slot, orders)
+        if len(bound) != 1 or bound[0]["qty"] != slot["qty"]:
+            raise VaultError("TRANSIT_MULTI_ORDER", "部分换出需要唯一且覆盖整槽的绑定订单")
+    moved = _outgoing_printings(item, slot, before)
+    _release(conn, slot, item.get("out_dest"), moved, summary, qty=qty)
+    keys = slot["deck_id"], slot["en_name"], slot["role"]
+    if qty == slot["qty"]:
+        conn.execute("DELETE FROM deck_cards WHERE deck_id=? AND en_name=? AND role=?", keys)
+    else:
+        conn.execute("UPDATE deck_cards SET qty=qty-? WHERE deck_id=? AND en_name=? AND role=?", (qty, *keys))
+
+
+def _swap_in(conn, deck, item, summary, categories):
+    did, name, role = deck["deck_id"], item["en_name"], item["role"]
+    qty, source = item["qty"], item["source"]
+    status = SOURCE_STATUS[source]
+    slot = _slot(conn, did, name, role, required=False)
+    if slot and slot["physical_status"] != status:
+        raise VaultError("STATUS_MISMATCH", "同一槽位不能混存不同实体状态")
+    moved, reused, created = _acquire(conn, did, name, qty, item, summary)
+    note = item.get("note", "")
+    if slot:
+        conn.execute("UPDATE deck_cards SET qty=qty+?,note=? WHERE deck_id=? AND en_name=? AND role=?",
+                     (qty, note or slot["note"], did, name, role))
+    else:
+        card = db.one(conn, "SELECT * FROM cards WHERE en_name=?", (name,))
+        category = categories[name]
+        db.put(conn, "deck_cards", dict(deck_id=did, en_name=name, role=role, qty=qty, physical_status=status,
+               note=note, note_section_label=category, binder_section_label=ops.binder_group(conn, deck, card, category)))
+    for row in moved:
+        printings.assign(conn, (did, role), name, row, row["qty"])
+    summary["incoming"].append(dict(en_name=name, role=role, qty=qty, physical_status=status,
+                                    source=source, printings=moved))
+    return reused, created
+
+
+def _swap(conn, a, deck, payload, summary):
+    new, retained_main = _resolve_swap(conn, payload)
+    categories = _register_swap_cards(conn, payload, new, retained_main)
+    slots = _validate_swap(conn, a, payload)
+    did = deck["deck_id"]
+    names = dict.fromkeys(r["en_name"] for r in payload["outgoing"] + payload["incoming"])
+    before = {name: _allocations(conn, (did, "main"), name) for name in names}
+    orders = {name: _orders(conn, name) for name in names}
+    proxies = {name: printings.capacity(conn, "proxy", name) for name in names}
+    for slot, item in zip(slots, payload["outgoing"]):
+        name = slot["en_name"]
+        _swap_out(conn, slot, item, before[name], orders[name], summary)
+    transit = {}
+    for item in payload["incoming"]:
+        transit[item["en_name"]] = _swap_in(conn, deck, item, summary, categories)
+    for name in names:
+        reused, created = transit.get(name, (0, 0))
+        _record_changes(conn, did, name, "main", summary, before[name], orders[name], proxies[name], reused, created)
