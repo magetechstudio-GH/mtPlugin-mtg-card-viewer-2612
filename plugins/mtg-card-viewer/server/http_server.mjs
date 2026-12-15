@@ -282,10 +282,11 @@ export async function startHttp({ projectId, api, token = randomBytes(32).toStri
       }
     }
     const isMedia = path === '/api/image' || path === '/api/symbol';
-    const mediaRequest = isMedia ? new AbortController() : null;
+    const isSearch = req.method === 'GET' && path === '/api/search';
+    const mediaRequest = (isMedia || isSearch) ? new AbortController() : null;
     let mediaTimeout, mediaTimedOut = false, clientClosed = false;
     if (mediaRequest) {
-      mediaTimeout = setTimeout(() => { mediaTimedOut = true; mediaRequest.abort(); }, 12000);
+      if (isMedia) mediaTimeout = setTimeout(() => { mediaTimedOut = true; mediaRequest.abort(); }, 12000);
       res.once('close', () => { clearTimeout(mediaTimeout); clientClosed = true; mediaRequest.abort(); });
     }
     let input = query;
@@ -308,7 +309,10 @@ export async function startHttp({ projectId, api, token = randomBytes(32).toStri
     } catch (error) {
       clearTimeout(mediaTimeout);
       if (vaultWrite) return sendError(res, error);
-      if (!mediaRequest) throw error;
+      if (!isMedia) {
+        if (isSearch && (clientClosed || res.destroyed)) return;
+        throw error;
+      }
       if (clientClosed || res.destroyed) return;
       // 媒体下载内部另有 12 秒 AbortSignal.timeout，与这里的定时器存在竞态，两侧的超时都要认。
       if (error?.name === 'TimeoutError' || (mediaTimedOut && error?.name === 'AbortError')) {

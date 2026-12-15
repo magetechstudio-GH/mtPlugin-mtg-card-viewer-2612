@@ -488,16 +488,19 @@ def _resolve_swap(conn, payload):
     raw_cards = payload.get("upsert_cards", [])
     if not isinstance(raw_cards, list):
         raise VaultError("INVALID_INPUT", "upsert_cards 需要数组")
+    def _same_card(a, b):
+        na, nb = _normalized_name(a).casefold(), _normalized_name(b).casefold()
+        return na == nb or ((" // " not in na or " // " not in nb) and _front(a) == _front(b))
+
     metadata = {}
     for raw in raw_cards:
         card = _metadata(raw)
-        key = _front(card["en_name"])
-        if key in metadata:
+        if any(_same_card(existing_name, card["en_name"]) for existing_name in metadata):
             raise VaultError("INVALID_INPUT", "upsert_cards 不能重复指定同一张牌")
-        metadata[key] = card
+        metadata[card["en_name"]] = card
 
-    # Keep original database keys. A full name and its front share an identity,
-    # including when the only reference is a commander or a different deck.
+    # Keep original database keys. A full name and its short front share an identity,
+    # whereas two distinct full DFC names sharing a front face remain distinct cards.
     index = defaultdict(set)
     for name, in conn.execute("SELECT en_name FROM cards"):
         for key in _alias_keys(name):
@@ -507,8 +510,18 @@ def _resolve_swap(conn, payload):
         raise VaultError("AMBIGUOUS_CARD_ALIAS", "牌库中存在同名双面牌多个别名，请交由 Agent 或 CLI 核对处理",
                          en_name=name, candidates=sorted(matches))
 
+    batch_fulls = defaultdict(set)
+    for raw_name in [*(r["en_name"] for r in payload["outgoing"]), *(r["en_name"] for r in payload["incoming"]), *metadata.keys()]:
+        if " // " in raw_name:
+            batch_fulls[_front(raw_name)].add(raw_name)
+    for f, fulls in batch_fulls.items():
+        if len({n.casefold() for n in fulls}) > 1:
+            legacy_shorts = [m for m in index.get(f, ()) if " // " not in m]
+            if legacy_shorts:
+                ambiguous(legacy_shorts[0], [*legacy_shorts, *fulls])
+
     def stored(name):
-        matches = {match for key in _alias_keys(name) for match in index.get(key, ())}
+        matches = {match for key in _alias_keys(name) for match in index.get(key, ()) if _same_card(name, match)}
         if len(matches) > 1:
             ambiguous(name, matches)
         return next(iter(matches), None)
@@ -517,7 +530,7 @@ def _resolve_swap(conn, payload):
     for item in payload["outgoing"]:
         name = item["en_name"] = stored(item["en_name"]) or item["en_name"]
         removed[name, item["role"]] = item["qty"]
-    retained = {}
+    retained_list = []
     retained_main = set()
     for name, role, qty in conn.execute("SELECT en_name,role,qty FROM deck_cards WHERE deck_id=?",
                                         (payload["deck_id"],)):
@@ -525,32 +538,49 @@ def _resolve_swap(conn, payload):
             stored(name)
             if role == "main":
                 retained_main.add(name)
-            for key in _alias_keys(name):
-                if key in retained and retained[key] != name:
-                    ambiguous(name, [retained[key], name])
-                retained[key] = name
+            for other in retained_list:
+                if other != name and _same_card(other, name):
+                    ambiguous(name, [other, name])
+            retained_list.append(name)
 
-    incoming = {}
+    def find_match(candidates, name):
+        exact = [c for c in candidates if _normalized_name(c).casefold() == _normalized_name(name).casefold()]
+        if exact:
+            return exact[0]
+        hits = [c for c in candidates if _same_card(c, name)]
+        if len(hits) > 1:
+            ambiguous(name, hits)
+        return hits[0] if hits else None
+
+    incoming_names = []
+    used_metadata = set()
     new = {}
     for item in payload["incoming"]:
         name = item["en_name"]
-        key = _front(name)
         existing = stored(name)
-        existing = retained.get(key, existing)
-        card = metadata.get(key, {})
+        retained_hit = find_match(retained_list, name)
+        if retained_hit:
+            existing = retained_hit
+        meta_key = find_match(list(metadata.keys()), name)
+        if meta_key:
+            used_metadata.add(meta_key)
+        card = metadata.get(meta_key, {}) if meta_key else {}
         candidate = card.get("en_name", name)
         full_names = {n.casefold() for n in (name, candidate, _normalized_name(existing or "")) if " // " in n}
         if len(full_names) > 1:
             raise VaultError("INVALID_INPUT", "双面牌全名与换入牌或库存不符")
         preferred = name if " // " in name and " // " not in candidate else candidate
-        canonical = existing or incoming.get(key) or preferred
-        item["en_name"] = incoming[key] = canonical
+        prev_inc = find_match(incoming_names, name)
+        canonical = existing or prev_inc or preferred
+        item["en_name"] = canonical
+        if canonical not in incoming_names:
+            incoming_names.append(canonical)
         if not existing:
             if payload.get("skip_enrich") and not card and canonical not in BASICS:
                 raise VaultError("CARD_NOT_FOUND", f"未找到牌张 {canonical}", en_name=canonical)
             record = new.setdefault(canonical, dict(card, en_name=canonical))
             record["primary_category"] = item.get("category") or record.get("primary_category", "")
-    if metadata.keys() - incoming.keys():
+    if set(metadata.keys()) - used_metadata:
         raise VaultError("INVALID_INPUT", "upsert_cards 只能包含本次换入的牌")
     return new, retained_main
 

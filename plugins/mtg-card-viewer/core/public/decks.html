@@ -62,6 +62,7 @@
 <dialog id="card-modal" aria-labelledby="title">
   <nav class="modal-nav"><button id="previous" aria-label="上一张">←</button><span id="position"></span><button id="next" aria-label="下一张">→</button>
     <button id="edit-slot" type="button" hidden>调整槽位</button>
+    <button id="swap-slot" type="button" hidden>更换此牌</button>
     <button id="refresh">刷新单卡</button>
     <a id="open-single" class="modal-link" hidden>在单卡页打开 ↗</a>
     <button id="dismiss" aria-label="关闭单卡">关闭 ×</button></nav>
@@ -156,6 +157,8 @@
       <div class="swap-columns">
         <section>
           <h3>换出</h3>
+          <input id="swap-out-search" type="search" aria-label="模糊筛选换出主牌" placeholder="模糊筛选要换出的主牌（中/英文）" autocomplete="off">
+          <div id="swap-out-results" class="swap-search-results" aria-live="polite"></div>
           <select id="swap-out" aria-label="添加换出槽位"></select>
           <div id="swap-outgoing"></div>
           <label id="swap-reason-row" hidden>移除原因（必填）<input id="swap-reason" maxlength="200"></label>
@@ -163,8 +166,8 @@
         <section>
           <h3>换入</h3>
           <select id="swap-in" aria-label="添加已有主牌"></select>
-          <input id="swap-search" type="search" aria-label="搜索换入牌名" placeholder="搜索中文或英文牌名" autocomplete="off">
-          <div id="swap-results" aria-live="polite"></div>
+          <input id="swap-search" type="search" aria-label="搜索换入牌名" placeholder="模糊搜索中文或英文牌名（支持简写、跳词、拼写容错）" autocomplete="off">
+          <div id="swap-results" class="swap-search-results" aria-live="polite"></div>
           <div id="swap-incoming"></div>
         </section>
       </div>

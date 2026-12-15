@@ -192,14 +192,38 @@ dialog::backdrop { background:#071613bb }
 .swap-row small { color:var(--dv-muted) }
 .swap-row .swap-allocations { display:grid; gap:.4rem; padding-top:.6rem; border-top:1px solid var(--dv-line) }
 .swap-allocations label { grid-template-columns:minmax(0,1fr) 5em; align-items:center }
-#swap-results { display:grid; max-height:12rem; overflow:auto; gap:.25rem }
-#swap-results button { text-align:left }
-#swap-results:empty, #swap-outgoing:empty, #swap-incoming:empty { display:none }
+#swap-results, #swap-out-results { display:grid; max-height:12rem; overflow:auto; gap:.25rem }
+#swap-results button, #swap-out-results button { display:flex; align-items:center; flex-wrap:wrap; gap:.35rem; text-align:left }
+#swap-results button.is-active, #swap-out-results button.is-active { background:var(--dv-tint); border-color:var(--dv-accent); color:var(--dv-accent) }
+#swap-results:empty, #swap-out-results:empty, #swap-outgoing:empty, #swap-incoming:empty { display:none }
+.swap-card-meta { display:flex; align-items:center; gap:.6rem; padding:.45rem .55rem; border-radius:8px; background:var(--dv-panel); border:1px solid var(--dv-line) }
+.swap-card-meta:empty { display:none }
+.swap-thumb { width:44px; aspect-ratio:63/88; border-radius:5px; overflow:hidden; flex:none; display:grid; place-content:center; background:var(--dv-tint); font-size:.65rem; color:var(--dv-muted) }
+.swap-thumb img { width:100%; height:100%; object-fit:contain; display:block }
+.swap-card-brief { display:grid; gap:.15rem; min-width:0; font-size:.84rem }
+.swap-card-brief .meta { font-size:.78rem }
+.swap-preview-visual { display:grid; gap:.75rem; margin-block:.35rem .5rem; padding:.75rem; border-radius:10px; background:var(--dv-panel); border:1px solid var(--dv-line) }
+.swap-diff-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:.75rem }
+.swap-diff-col { display:grid; gap:.45rem; align-content:start; min-width:0 }
+.swap-diff-col h4 { margin:0; font-size:.88rem; color:var(--dv-muted) }
+.swap-diff-card { display:flex; align-items:flex-start; gap:.55rem; padding:.5rem; border-radius:8px; background:var(--dv-bg); border:1px solid var(--dv-line); border-left-width:3px }
+.swap-diff-card.is-out { border-left-color:#c64b4b }
+.swap-diff-card.is-in { border-left-color:var(--dv-accent) }
+.swap-diff-info { display:grid; gap:.18rem; min-width:0; font-size:.84rem }
+.swap-diff-info strong { font-size:.88rem }
+.swap-impact { display:grid; gap:.5rem; padding-top:.55rem; border-top:1px solid var(--dv-line); font-size:.86rem }
+.swap-impact h4 { margin:0; font-size:.9rem; color:var(--dv-accent) }
+.swap-impact-metrics, .swap-curve-deltas { display:flex; flex-wrap:wrap; gap:.4rem }
+.swap-delta-chip { display:inline-flex; align-items:center; gap:.25rem; padding:2px 8px; border-radius:20px; background:var(--dv-bg); border:1px solid var(--dv-line); font-size:.8rem; font-variant-numeric:tabular-nums }
+.swap-delta-chip.is-up { border-color:var(--dv-accent); color:var(--dv-accent) }
+.swap-delta-chip.is-down { border-color:#c64b4b; color:#c64b4b }
+.swap-reminder { border-left:4px solid #cd8135; padding-left:.6rem; font-size:.85rem }
 #swap-modal .slot-actions { display:grid; gap:.55rem; max-height:40dvh; overflow:auto }
 #swap-modal [role=status].bar { justify-content:flex-start }
 #swap-balance { font-variant-numeric:tabular-nums }
 @media (max-width:720px) {
   .swap-columns { grid-template-columns:minmax(0,1fr) }
+  .swap-diff-grid { grid-template-columns:minmax(0,1fr) }
   #swap-modal .slot-body, #swap-modal .slot-actions { padding:.75rem }
 }
 @media (max-width:430px) { .swap-row { grid-template-columns:minmax(0,1fr) } }
