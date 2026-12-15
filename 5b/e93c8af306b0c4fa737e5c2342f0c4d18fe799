@@ -1,0 +1,59 @@
+package.json
+  s_cafe55e015b369::t_e95865b71e5fc5 3
+.codebuddy-plugin/marketplace.json
+  s_cafe55e015b369::t_e95865b71e5fc5 3,14
+tests/js/binders_viewer.test.mjs
+  s_cafe55e015b369::t_e95865b71e5fc5 112-113,606
+tests/js/http_server.test.mjs
+  s_cafe55e015b369::t_e95865b71e5fc5 55-58
+  s_cafe55e015b369::t_bfb58ffe3e6613 64
+plugins/mtg-card-viewer/.codebuddy-plugin/plugin.json
+  s_cafe55e015b369::t_e95865b71e5fc5 4
+tests/js/build_package.test.mjs
+  s_cafe55e015b369::t_e95865b71e5fc5 34,45
+tests/js/decks_viewer.test.mjs
+  s_cafe55e015b369::t_e95865b71e5fc5 80
+tests/js/viewer.test.mjs
+  s_cafe55e015b369::t_e95865b71e5fc5 18-32,43,45,47,55-56,59,63,831,1159
+CHANGELOG.md
+  s_cafe55e015b369::t_e95865b71e5fc5 8-11
+plugins/mtg-card-viewer/core/public/binders.html
+  s_cafe55e015b369::t_41fa4e5b9d77aa 8-9
+docs/ARCHITECTURE.md
+  s_cafe55e015b369::t_e95865b71e5fc5 22-26,105
+plugins/mtg-card-viewer/core/version.mjs
+  s_cafe55e015b369::t_e95865b71e5fc5 8
+plugins/mtg-card-viewer/core/public/viewer_fullscreen.js
+  s_cafe55e015b369::t_41fa4e5b9d77aa 4-12,14-20,22-34,36-40,42-66
+plugins/mtg-card-viewer/package.json
+  s_cafe55e015b369::t_e95865b71e5fc5 3
+plugins/mtg-card-viewer/core/public/styles.css
+  s_cafe55e015b369::t_41fa4e5b9d77aa 2-5,8-11,13-17,21,25-26,28-33,35-45,47,49-133,135-136,138-145
+  s_cafe55e015b369::t_bfb58ffe3e6613 48
+tests/js/viewer_fullscreen.test.mjs
+  s_cafe55e015b369::t_e95865b71e5fc5 8,11,19-22,25,38-42,73-79,89
+  s_cafe55e015b369::t_bfb58ffe3e6613 80-88,90-93
+  s_cafe55e015b369::t_02ed71f61f40df 94
+plugins/mtg-card-viewer/engine/card_vault/config.py
+  s_cafe55e015b369::t_e95865b71e5fc5 10
+plugins/mtg-card-viewer/core/public/decks.html
+  s_cafe55e015b369::t_41fa4e5b9d77aa 10-11
+plugins/mtg-card-viewer/core/public/index.html
+  s_cafe55e015b369::t_41fa4e5b9d77aa 2,10
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.7",
+  "base_commit_sha": "5be93c8af306b0c4fa737e5c2342f0c4d18fe799",
+  "prompts": {},
+  "sessions": {
+    "s_cafe55e015b369": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a278f4-961e-72f3-ba25-10f6af51fe51",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}
