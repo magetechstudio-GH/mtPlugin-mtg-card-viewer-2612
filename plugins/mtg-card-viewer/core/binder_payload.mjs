@@ -17,6 +17,7 @@ const fields = new Map(Object.entries({
   update_binder: ['binder_id', ...binderFields, 'layout_mode', 'overflow'],
   delete_binder: ['binder_id', 'move_to_pool'],
   add_entry: createEntry, create_entry: createEntry,
+  split_entry: ['entry_id', 'tmp_id', 'qty'],
   update_entry: ['entry_id', ...cardFields],
   delete_entry: ['entry_id'],
   move_entry: ['entry_id', ...location, 'slot_order'],
@@ -63,12 +64,24 @@ function fieldValue(key, value, kind) {
 function operation(raw) {
   if (!plain(raw)) invalid('operations');
   const kind = raw.op ?? raw.type;
-  if (!fields.has(kind)) invalid('op');
-  const op = { op: kind };
-  for (const key of fields.get(kind)) {
-    if (Object.hasOwn(raw, key)) op[key] = fieldValue(key, raw[key], kind);
+  const allowed = fields.get(kind);
+  if (!allowed) invalid('op');
+  if (kind === 'split_entry') {
+    for (const key of Object.keys(raw)) {
+      if (key !== 'op' && !allowed.includes(key)) invalid(key);
+    }
   }
+  const op = { op: kind };
+  for (const key of allowed) {
+    if (Object.hasOwn(raw, key)) op[key] = fieldValue(key, raw[key], kind);
+    else if (kind === 'split_entry') invalid(key);
+  }
+  if (kind === 'split_entry' && op.entry_id === op.tmp_id) invalid('tmp_id');
   if (kind === 'create_binder' && !op.name) invalid('name');
+  // Partial updates need the current dimensions from the engine.
+  if (kind === 'create_binder' || (kind === 'update_binder' && op.page_rows && op.page_cols)) {
+    if ((op.page_rows ?? 3) * (op.page_cols ?? 3) > 12) invalid('page_rows × page_cols（每页最多 12 格）');
+  }
   if (['update_binder', 'delete_binder'].includes(kind) && !op.binder_id) invalid('binder_id');
   if (['update_entry', 'delete_entry', 'move_entry'].includes(kind) && !op.entry_id) invalid('entry_id');
   if (['create_entry', 'add_entry'].includes(kind) && !op.en_name) invalid('en_name');

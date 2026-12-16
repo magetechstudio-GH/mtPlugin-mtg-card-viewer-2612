@@ -300,6 +300,21 @@ def entries_trim_to_cap(conn, en_name, cap, warnings, *, sync=True):
     return {name}
 
 
+def split_entry(conn, row, qty, *, printing=None):
+    qty = integer(qty, "qty")
+    if qty >= row["qty"]:
+        raise VaultError("INVALID_INPUT", "拆分张数必须小于来源条目的张数")
+    loc = tuple(row[k] for k in LOCATION)
+    if printing is None:
+        printing = {k: row[k] for k in printings.ATTRS}
+    patch_entry(conn, row["entry_id"], qty=row["qty"] - qty)
+    ids = slot_ids(conn, loc)
+    eid = insert_entry(conn, row["en_name"], qty, printing, loc, row["note"])
+    ids.insert(ids.index(row["entry_id"]) + 1, eid)
+    renumber(conn, ids)
+    return eid
+
+
 def change_printing(conn, name, source, dest, qty):
     stock = [r for r in stock_rows(conn, name) if all(r[k] == v for k, v in source.items())]
     if sum(r["qty"] for r in stock) < qty:
@@ -320,11 +335,7 @@ def change_printing(conn, name, source, dest, qty):
         elif take == row["qty"]:
             patch_entry(conn, row["entry_id"], **dest)
         else:
-            patch_entry(conn, row["entry_id"], qty=row["qty"] - take)
-            ids = slot_ids(conn, loc)
-            eid = insert_entry(conn, name, take, dest, loc, row["note"])
-            ids.insert(ids.index(row["entry_id"]) + 1, eid)
-            renumber(conn, ids)
+            split_entry(conn, row, take, printing=dest)
         qty -= take
         if not qty:
             break
@@ -362,6 +373,16 @@ def binder_fields(op):
     if "notes" in op:
         fields["notes"] = string(op["notes"], "notes", 500)
     return fields
+
+
+def checked_page_size(fields, current=None):
+    # Old binders can keep their layout. Only a new layout must fit 12 pockets.
+    previous = (current["page_rows"], current["page_cols"]) if current else (3, 3)
+    rows = fields.get("page_rows", previous[0])
+    cols = fields.get("page_cols", previous[1])
+    if rows * cols > 12 and (rows, cols) != previous:
+        raise VaultError("INVALID_INPUT", "牌册每页最多 12 格")
+    return rows * cols
 
 
 def required_row(conn, table, key, value, code):
@@ -496,6 +517,7 @@ class Draft:
         conn = self.conn
         if kind == "create_binder":
             fields = binder_fields(op)
+            checked_page_size(fields)
             bid = new_id("bd_")
             remember_id(op, "binder_id", "bd_", self.binder_ids, bid)
             self.names[bid] = string(fields.get("name"), "name", 64, required=True)
@@ -512,6 +534,7 @@ class Draft:
             self.deleted[bid] = move_to_pool
             return
         fields = binder_fields(op)
+        size = checked_page_size(fields, current)
         if "name" in fields:
             self.names[bid] = fields["name"]
             fields["name"] = uuid.uuid4().hex
@@ -524,7 +547,7 @@ class Draft:
         if fields:
             update_row(conn, "binders", "binder_id", bid, fields)
         if layout == "reflow":
-            reflow(conn, bid, fields.get("page_rows", current["page_rows"]) * fields.get("page_cols", current["page_cols"]))
+            reflow(conn, bid, size)
 
     def entry_op(self, kind, op):
         conn = self.conn
@@ -553,7 +576,10 @@ class Draft:
         eid = resolve_id(op.get("entry_id"), self.entry_ids)
         row = entry(conn, eid)
         self.affected.add(row["en_name"])
-        if kind == "move_entry":
+        if kind == "split_entry":
+            new_eid = split_entry(conn, row, op["qty"])
+            remember_id(op, "entry_id", "be_", self.entry_ids, new_eid)
+        elif kind == "move_entry":
             move(conn, row, destination(conn, op, self.binder_ids), op.get("slot_order"))
         elif kind == "delete_entry":
             conn.execute("DELETE FROM binder_entries WHERE entry_id=?", (eid,))
@@ -608,6 +634,7 @@ OP_FIELDS = {
     "update_binder": BINDER_FIELDS | {"binder_id", "layout_mode", "overflow"},
     "delete_binder": {"binder_id", "move_to_pool"},
     "create_entry": ENTRY_FIELDS | {*LOCATION, "slot_order", "entry_id", "tmp_id"},
+    "split_entry": {"entry_id", "tmp_id", "qty"},
     "move_entry": {*LOCATION, "entry_id", "slot_order"},
     "update_entry": ENTRY_FIELDS | {"entry_id"},
     "delete_entry": {"entry_id"},
@@ -639,9 +666,13 @@ def apply_batch(conn, payload, *, warnings=None):
             kind = op.get("op", op.get("type")) if isinstance(op, dict) else None
             if not isinstance(kind, str) or kind not in OP_FIELDS:
                 raise VaultError("INVALID_INPUT", f"未知牌册操作 {kind!r}")
-            extra = op.keys() - (OP_FIELDS[kind] | {"op", "type"})
-            if extra:
-                raise VaultError("INVALID_INPUT", f"{kind} 包含无效字段", fields=sorted(extra))
+            if kind == "split_entry":
+                # All split fields are required, and the source supplies every card attribute.
+                invalid = op.keys() ^ (OP_FIELDS[kind] | {"op"})
+            else:
+                invalid = op.keys() - (OP_FIELDS[kind] | {"op", "type"})
+            if invalid:
+                raise VaultError("INVALID_INPUT", f"{kind} 包含无效字段", fields=sorted(invalid))
             if "slot_order" in op:
                 integer(op["slot_order"], "slot_order", 0)
             if kind in ("create_binder", "update_binder", "delete_binder"):
