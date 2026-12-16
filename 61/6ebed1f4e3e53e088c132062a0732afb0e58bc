@@ -1,0 +1,29 @@
+tests/engine/test_binder_pockets.py
+  s_d1c2e10a6672f8::t_5eab4e84db347d 59-61,74-75,171-172
+  s_d1c2e10a6672f8::t_44799a1d8daab5 1-58,62-73,76-170,173-187
+plugins/mtg-card-viewer/core/binder_payload.mjs
+  s_d1c2e10a6672f8::t_ca019b544e9fcf 20,67-73,75,77,81-82,84
+  s_d1c2e10a6672f8::t_5eab4e84db347d 79,83
+plugins/mtg-card-viewer/engine/card_vault/binders.py
+  s_d1c2e10a6672f8::t_5eab4e84db347d 304-306
+  s_d1c2e10a6672f8::t_93b7dccc239885 303,307-317,338,378-387,520,537,550,579-582,637,669-675
+tests/js/binder_pockets.test.mjs
+  s_d1c2e10a6672f8::t_02ff5be61bd0df 1-30,33-60
+  s_d1c2e10a6672f8::t_5eab4e84db347d 31-32
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "616ebed1f4e3e53e088c132062a0732afb0e58bc",
+  "prompts": {},
+  "sessions": {
+    "s_d1c2e10a6672f8": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27cb5-3e9c-7481-91e6-3ec059da190a",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}
