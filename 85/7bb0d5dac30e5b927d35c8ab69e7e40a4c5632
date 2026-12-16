@@ -1,0 +1,53 @@
+tests/js/decks_viewer.test.mjs
+  s_69d42ac1b70379::t_13d5aa29d0f378 2294-2295,2298,2300-2304,2306-2310,2313-2323,2325-2327,2556-2587
+  s_69d42ac1b70379::t_3ca5da01cd6b98 2296-2297,2299,2305,2311-2312,2324
+  s_cafe55e015b369::t_2c9fea8e09ad08 2588
+tests/engine/test_deck_edits.py
+  s_69d42ac1b70379::t_8366ea99093ca0 774-806
+plugins/mtg-card-viewer/core/public/decks.js
+  s_69d42ac1b70379::t_3ad1be0e19b5fc 1062,1064,1066,1642-1649,2001-2002,2092,2094,2106,2109-2110,2114,2640-2641
+docs/PR70_REVIEW.md
+  s_cafe55e015b369::t_eeabae7cf83d46 1-44
+plugins/mtg-card-viewer/engine/card_vault/deck_edits.py
+  s_69d42ac1b70379::t_51c2ea6819eeb5 418-420,423-426,513-515
+  s_69d42ac1b70379::t_17586e550e4e21 502,504-505,516,518,523-524
+tests/js/scryfall_cache.test.mjs
+  s_69d42ac1b70379::t_5ff05b34d33a80 2989-3000
+  s_69d42ac1b70379::t_d0fe42f49a9482 3025-3026
+plugins/mtg-card-viewer/core/api_handlers.mjs
+  s_69d42ac1b70379::t_654d21986682af 523-524,526,533-535,541,543-545
+  s_651833cef29c27::t_d669dda6e8f04d 316-326
+  s_69d42ac1b70379::t_bf80a077c77c1d 417
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "857bb0d5dac30e5b927d35c8ab69e7e40a4c5632",
+  "prompts": {},
+  "sessions": {
+    "s_651833cef29c27": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27cb7-cbd9-77e2-88e4-5ab4a2c0016a",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    },
+    "s_69d42ac1b70379": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27cb3-d071-7d51-9621-6e41dc60dc74",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    },
+    "s_cafe55e015b369": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a278f4-961e-72f3-ba25-10f6af51fe51",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}
