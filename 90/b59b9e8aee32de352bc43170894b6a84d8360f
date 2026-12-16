@@ -1,0 +1,19 @@
+docs/VIEWER_DESIGN.md
+  s_cafe55e015b369::t_6d9e8be5ca8fc0 93-100
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "90b59b9e8aee32de352bc43170894b6a84d8360f",
+  "prompts": {},
+  "sessions": {
+    "s_cafe55e015b369": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a278f4-961e-72f3-ba25-10f6af51fe51",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}
