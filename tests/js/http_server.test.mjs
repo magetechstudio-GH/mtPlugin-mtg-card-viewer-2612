@@ -587,9 +587,20 @@ test('牌册页面、严格写鉴权、流式限制与仅含版本号的更新�
     const page = await res.text();
     assert.ok(page.includes('name="viewer-token" content="' + token + '"'));
     assert.ok(page.includes('name="viewer-project" content="' + projectId + '"'));
-    if (path === '/binders') for (const asset of ['viewer_singleton.js', 'binders.js', 'binders.css']) {
-      assert.ok(page.includes('/' + asset + '?v='));
-      assert.equal((await fetch(http.baseUrl + '/' + asset)).status, 200);
+    if (path === '/binders') {
+      for (const asset of ['viewer_singleton.js', 'binders.js', 'binders.css']) {
+        assert.ok(page.includes('/' + asset + '?v='));
+        assert.equal((await fetch(http.baseUrl + '/' + asset)).status, 200);
+      }
+      for (const asset of ['binder_motion.js', 'binder_pockets.js']) {
+        const file = new URL('../../plugins/mtg-card-viewer/core/public/' + asset, import.meta.url);
+        const src = `/${asset}?v=${statSync(file).mtimeMs}&amp;project=${projectId}`;
+        assert.ok(page.includes(`src="${src}"`), src);
+        const response = await fetch(http.baseUrl + src.replace('&amp;', '&'));
+        assert.equal(response.status, 200);
+        assert.match(response.headers.get('content-type'), /application\/javascript/);
+        assert.equal(await response.text(), readFileSync(file, 'utf8'));
+      }
     }
     const conflict = await fetch(http.baseUrl + path + '?project=other');
     assert.equal(conflict.status, 409);

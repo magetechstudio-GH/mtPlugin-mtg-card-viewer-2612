@@ -10,6 +10,7 @@ import { tokenMatches } from '../core/payload_utils.mjs';
 const pages = new Map([['/', '/index.html'], ['/decks', '/decks.html'], ['/binders', '/binders.html']]);
 const csp = "default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'none'";
 const assets = new Map([['/styles.css', 'text/css'], ['/app.js', 'application/javascript'],
+  ['/binder_pockets.js', 'application/javascript'], ['/binder_motion.js', 'application/javascript'],
   ['/mana_symbols.js', 'application/javascript'], ['/keyword_tooltips.js', 'application/javascript'],
   ['/card_detail.js', 'application/javascript'],
   ['/viewer_fullscreen.js', 'application/javascript'],

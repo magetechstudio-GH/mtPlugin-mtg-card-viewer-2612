@@ -16,13 +16,14 @@ function panel(mode, saved = new Map(), dark = false) {
   const listen = (event, fn) => { listeners[event] = fn; };
   const button = { hidden: true, textContent: '大屏展开', addEventListener: listen };
   const status = { hidden: true };
-  const theme = {};
-  const window = { addEventListener: listen, matchMedia: () => ({ matches: dark, addEventListener: listen }) };
+  const theme = {}, reload = { textContent:'刷新' };
+  const preferred = { matches:dark, addEventListener:listen };
+  const window = { addEventListener: listen, matchMedia: () => preferred };
   const localStorage = { getItem: k => saved.get(k), setItem: (k, v) => saved.set(k, v) };
   let parsed = false;
   const document = {
     documentElement: root, fullscreenElement: null, fullscreenEnabled: mode !== 'unavailable',
-    getElementById: id => parsed ? { 'panel-fullscreen': button, 'fullscreen-status': status, theme }[id] : null, addEventListener: listen,
+    getElementById: id => parsed ? { 'panel-fullscreen': button, 'fullscreen-status': status, theme, reload }[id] : null, addEventListener: listen,
   };
   if (document.fullscreenEnabled) {
     root.requestFullscreen = async () => {
@@ -39,8 +40,26 @@ function panel(mode, saved = new Map(), dark = false) {
   const initialTheme = root.dataset.theme;
   parsed = true;
   listeners.DOMContentLoaded();
-  return { theme, initialTheme, listeners, document, button, click: listeners.click, expanded: () => root.hasAttribute('data-panel-expanded') };
+  return { theme, reload, preferred, initialTheme, listeners, document, button, click: listeners.click, expanded: () => root.hasAttribute('data-panel-expanded') };
 }
+
+test('图标按钮保留操作名称，系统偏好只在没有手动选择时生效', () => {
+  const { initialTheme, theme, reload, button, preferred, listeners, document } = panel('native');
+  const root = document.documentElement;
+  assert.equal(initialTheme, 'light');
+  assert.equal(theme.title, '切换到深色主题');
+  assert.equal(reload.title, '刷新');
+  assert.equal(button.title, '大屏展开');
+  preferred.matches = true;
+  listeners.change();
+  assert.equal(root.dataset.theme, 'dark');
+  assert.equal(theme.title, '切换到浅色主题');
+  theme.onclick();
+  listeners.change();
+  assert.equal(root.dataset.theme, 'light');
+  listeners.storage({ key:'viewer-theme', newValue:null });
+  assert.equal(root.dataset.theme, 'dark');
+});
 
 test('全屏和宿主主动退出都在当前文档同步大屏按钮', async () => {
   const { document, button, click, expanded } = panel('native');
@@ -49,6 +68,7 @@ test('全屏和宿主主动退出都在当前文档同步大屏按钮', async ()
   assert.equal(document.fullscreenElement, document.documentElement);
   assert.equal(expanded(), true);
   assert.equal(button.textContent, '收起大屏');
+  assert.equal(button.title, '收起大屏');
   await click();
   assert.equal(document.fullscreenElement, null);
   assert.equal(expanded(), false);
@@ -56,6 +76,7 @@ test('全屏和宿主主动退出都在当前文档同步大屏按钮', async ()
   await document.exitFullscreen();
   assert.equal(expanded(), false);
   assert.equal(button.textContent, '大屏展开');
+  assert.equal(button.title, '大屏展开');
 });
 
 for (const mode of ['denied', 'unavailable']) test('全屏受限时在原窗口展开和收起 · ' + mode, async () => {
@@ -65,6 +86,7 @@ for (const mode of ['denied', 'unavailable']) test('全屏受限时在原窗口�
   assert.equal(document.fullscreenElement, null);
   assert.equal(expanded(), true);
   assert.equal(button.textContent, '收起大屏');
+  assert.match(button.title, /当前窗口内展开/);
   assert.ok(!button.disabled);
   await click();
   assert.equal(expanded(), false);

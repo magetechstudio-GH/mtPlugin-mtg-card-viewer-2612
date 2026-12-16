@@ -1,8 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, statSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { domNode, interactiveNode, textNode } from './viewer_dom.mjs';
+import { createApi } from '../../plugins/mtg-card-viewer/core/api_handlers.mjs';
+import { CacheStore } from '../../plugins/mtg-card-viewer/core/cache_store.mjs';
 
 
 const asset = name => readFileSync(new URL('../../plugins/mtg-card-viewer/core/public/' + name, import.meta.url), 'utf8');
@@ -13,6 +18,13 @@ const html = asset('index.html');
 test('首页使用标准浏览器资源和服务端令牌', () => {
   assert.doesNotMatch(html, new RegExp('preload' + '\\.js'));
   assert.match(html, /<meta name="viewer-token" content="">/);
+  assert.doesNotMatch(html + app, /innerHTML|src=["']https?:/);
+  const toolbar = html.match(/<header class="toolbar">\s*<div class="toolbar-inner">([\s\S]*?)<\/div>\s*<\/header>/)[1];
+  assert.deepEqual([...toolbar.matchAll(/<button [^>]*id="([^"]+)"/g)].map(m => m[1]), ['refresh', 'theme', 'panel-fullscreen']);
+  assert.doesNotMatch(toolbar, /<input|<select|<details/);
+  assert.match(html, /<aside [^>]*>[\s\S]*id="search"[\s\S]*<\/details>\s*<div id="mentions"[\s\S]*<\/aside>/);
+  assert.match(css, /#mentions\s*\{[^}]*display:flex[^}]*grid-column:2/);
+  assert.match(css, /#zoom:not\(\[hidden\]\) \+ \.art-missing\s*\{[^}]*display:none/);
 });
 
 test('三页使用套牌配色，宿主写入的浅色行内样式不能盖住正文和背景', () => {
@@ -40,14 +52,25 @@ function luminance(hex) {
   return linear[0] * 0.2126 + linear[1] * 0.7152 + linear[2] * 0.0722;
 }
 
-test('深色辅助文字和链接在套牌主题各背景上均满足 WCAG AA 对比度', () => {
-  const dark = css.match(/:root\[data-theme=dark\]\s*\{([^}]+)\}/)[1];
-  for (const token of ['--dv-muted', '--dv-accent']) {
-    const color = dark.match(new RegExp(token + ':\\s*#([0-9a-f]{6})\\b', 'i'))[1];
-    for (const background of ['121b1a', '1a2624', '293d36']) {
-      const ratio = (luminance(color) + 0.05) / (luminance(background) + 0.05);
-      assert.ok(ratio >= 4.5, token + ' on #' + background + ': ' + ratio);
+test('两种主题的正文、辅助文字、链接和状态徽章在实际背景上满足 WCAG AA 对比度', () => {
+  const palettes = [...css.matchAll(/:root(?:\[data-theme=dark\])?\s*\{([^}]+)\}/g)];
+  assert.equal(palettes.length, 2);
+  for (const [selector, block] of palettes) {
+    const palette = Object.fromEntries([...block.matchAll(/--dv-([\w-]+): #([0-9a-f]{6});/g)].map(([, name, color]) => [name, color]));
+    if (selector.includes('data-theme=dark')) {
+      assert.equal(palette.bg, '12142b');
+      assert.equal(palette.accent, 'f2c15a');
+      assert.equal(palette.toolbar, '0b0c1c');
     }
+    function check(fg, bg) {
+      const [high, low] = [fg, bg].map(name => luminance(palette[name])).sort((a,b) => b-a);
+      const ratio = (high + .05) / (low + .05);
+      assert.ok(ratio >= 4.5, fg + ' on ' + bg + ': ' + ratio);
+    }
+    for (const token of ['ink', 'muted', 'accent', 'amber', 'green', 'purple', 'proxy']) {
+      for (const bg of ['bg', 'toolbar', 'panel', 'raised', 'tint']) check(token, bg);
+    }
+    check('accent-ink', 'accent');
   }
 });
 
@@ -88,13 +111,14 @@ async function viewer(card, vault = {}, {
   }),
   host, singleton, openWindow, health = assert.fail, events = () => ({ ok: false, status: 503 }), timers = {}, search = '', conversationId = '', skipSelect = false, extract = assert.fail, responseStatus = 200,
 } = {}) {
-  const scrolls = [], copied = [];
+  const scrolls = [], copied = [], observed = new Set();
+  let onIntersection;
   function element(tag) {
     return Object.assign(keywords ? interactiveNode(tag) : domNode(tag), {
       style: {}, attributes: {},
       setAttribute(key, value) { this.attributes[key] = value; },
       removeAttribute(key) { delete this.attributes[key]; delete this[key]; },
-      focus() {}, blur() {},
+      focus() { context.document.activeElement = this; }, blur() { context.document.activeElement = null; },
       scrollIntoView() { scrolls.push(this); },
     });
   }
@@ -119,6 +143,11 @@ async function viewer(card, vault = {}, {
     AbortController, TextDecoder, Blob, URL,
     window: {__MTG_HOST__:host, addEventListener(type, fn) { listeners.set(type, fn); }, matchMedia:()=>({matches:false,addEventListener(){}})}, location: { search, origin:'http://viewer', href:'http://viewer/' }, URLSearchParams,
     MutationObserver: class { observe() {} }, getComputedStyle: () => ({ color: 'rgb(7, 7, 8)' }),
+    IntersectionObserver: class {
+      constructor(fn) { onIntersection = fn; }
+      observe(node) { observed.add(node); }
+      disconnect() { observed.clear(); }
+    },
     setTimeout() {}, clearTimeout() {}, ...timers,
     fetch: async (url, init) => {
       const { pathname, searchParams } = new URL(url, 'http://viewer');
@@ -157,6 +186,8 @@ async function viewer(card, vault = {}, {
   return {
     body: context.document.body, location: context.location, title: context.document.title, copied, extract: context.window.MTGManaSymbols.extractText, byId, requests, modes, scrolls, setSession(id) { conversationId = id; },
     select: context.selectCard, poll: context.poll, choose: context.choose,
+    focused: () => context.document.activeElement,
+    intersect(isIntersecting = true) { onIntersection([...observed].map(target => ({ target, isIntersecting }))); },
     dispatch(type, event = {}) { return listeners.get(type)(event); },
     setHidden(hidden) { context.document.hidden = hidden; listeners.get('visibilitychange')(); },
     keydown(key, overrides = {}) {
@@ -210,14 +241,18 @@ test('中文 MDFC 两面均隐藏对面提示并保留本面所有规则行', as
   assert.deepEqual(ui.rules(), [backRules]);
 });
 
-test('提及列表将中英文牌名放在同行；右侧徽章保留完整牌名的显示空间', async () => {
+test('同一提及行保留完整中英文牌名，缩略图、费用、标识色和状态独立布局', async () => {
   const mentions = [
-    { zh_name: '琉晶研究', en_name: 'Rhystic Study', color_identity: 'U', in_vault_hint: 'owned', is_game_changer: true },
+    { zh_name: '琉晶研究', en_name: 'Rhystic Study', mana_cost:'{2}{U}', color_identity: 'U', in_vault_hint: 'owned', is_game_changer: true },
     { zh_name: '', en_name: 'An English Name' },
   ];
   const ui = await viewer(balaGed, {}, { mentions });
   const [both, english] = ui.byId('mentions').children;
-  const [name, ...badges] = both.children;
+  const [name, info, thumb] = both.children;
+  assert.equal(thumb.className, 'mention-thumb');
+  assert.equal(thumb.children.length, 0);
+  const [cost, ...badges] = info.children;
+  assert.equal(ui.extract(cost), '{2}{U}');
   assert.equal(name.className, 'name');
   assert.equal(name.title, '琉晶研究 · Rhystic Study');
   assert.deepEqual(name.children.map(n => [n.tag, n.className, n.textContent]),
@@ -232,6 +267,133 @@ test('提及列表将中英文牌名放在同行；右侧徽章保留完整牌�
     assert.match(styles, /overflow:\s*hidden/);
     assert.match(styles, /text-overflow:\s*ellipsis/);
   }
+});
+
+test('提及接口直接从索引解析首面及已有费用，不回传图片源，不额外读取卡牌文件', async () => {
+  class CountedStore extends CacheStore {
+    reads = 0;
+    readCard(name) { this.reads++; return super.readCard(name); }
+  }
+  const store = new CountedStore(join(tmpdir(), randomUUID()));
+  const id = balaGed.id;
+  store.register({ card: { id, en_name:'Front // Back' }, images:{ en:['front-source','back-source'] } });
+  store.register({ card: { id:randomUUID(), en_name:'No Art' }, images:{ en:[null], zh:[] } });
+  store.metaByName.set('invalid', { id:'invalid&face=1', en_name:'Invalid' });
+  const rows = ['Front','No Art','Invalid','Unknown'].map(en_name => ({ en_name }));
+  const vault = { dictionary:[{ en_name:'Front', in_vault_hint:'owned' }],
+    lookups:new Map([['front', { value:{ mana_cost:'{1}{U}' } }]]) };
+  const session = { id:'chat', state:{ version:1 }, listMentions:() => rows, getFocus:() => ({ card:'Front', seq:1 }) };
+  const { routes } = createApi({ store, vault, session, scryfall:{ scryfallCooldownUntil:Date.now() + 60000 } });
+  const get = routes.get('GET /api/conversation-cards');
+  const { cards, etag, focus } = get({ sort:'order' });
+  assert.deepEqual(cards.map(row => row.image_url), ['/api/image?id=' + id + '&face=0&lang=en',null,null,null]);
+  assert.equal(cards[0].mana_cost, '{1}{U}');
+  assert.equal(cards[0].in_vault_hint,'owned');
+  assert.doesNotMatch(JSON.stringify(cards), /front-source|back-source|invalid&face/);
+  assert.equal(Object.hasOwn(rows[0], 'image_url'), false);
+  assert.deepEqual(get({ sort:'order', etag }), { conversationId:'chat', etag, focus, unchanged:true });
+  await nextRender();
+  assert.equal(store.reads, 0);
+});
+
+test('提及缩略图仅在可见时走同源首面接口，保留项目和令牌，休眠释放资源', async () => {
+  const src = '/api/image?id=' + balaGed.id + '&face=0&lang=en';
+  const mentions = [src, 'https://other.invalid' + src, src.replace('/image', '/card'), src.replace('face=0','face=1'), null]
+    .map((image_url, i) => ({ en_name:'Card ' + i, image_url }));
+  const ui = await viewer(null, {}, { skipSelect:true, mentions, getCard:namedCard, getImage:() => new Response('bytes') });
+  await nextRender();
+  const reads = () => ui.requests.filter(r => r.pathname === '/api/image');
+  const thumbs = ui.byId('mentions').children.map(row => row.querySelector('.mention-thumb'));
+  assert.equal(reads().length, 0);
+  ui.intersect();
+  await nextRender();
+  assert.equal(reads().length, 1);
+  assert.deepEqual(reads()[0].query, { id:balaGed.id, face:'0', lang:'en', project:'project-a' });
+  assert.equal(reads()[0].init.headers['X-Viewer-Token'], 'test-token');
+  assert.match(thumbs[0].querySelector('img').src, /^blob:/);
+  assert.ok(thumbs.slice(1).every(thumb => !thumb.children.length));
+  await ui.byId('next').onclick();
+  ui.intersect();
+  assert.equal(reads().length, 1);
+  ui.dispatch('pagehide');
+  assert.equal(reads()[0].init.signal.aborted, true);
+  assert.equal(thumbs[0].children.length, 0);
+  ui.intersect();
+  assert.equal(reads().length, 1);
+});
+
+test('宿主单独传输缩略图，晚到或找不到图片均保留可选的占位行', async () => {
+  const pending = deferred();
+  const images = [];
+  const mentions = [{ en_name:'Front', image_url:'/api/image?id=' + balaGed.id + '&face=0&lang=en' }];
+  const host = { imageFetch(path, init) {
+    images.push({path, init});
+    return images.length === 1 ? pending.promise : new Response(null, { status:404 });
+  } };
+  const ui = await viewer(null, {}, { skipSelect:true, mentions, host, getCard:namedCard });
+  await nextRender();
+  const row = ui.byId('mentions').children[0], thumb = row.querySelector('.mention-thumb');
+  ui.intersect();
+  assert.equal(images[0].path, mentions[0].image_url);
+  ui.intersect(false);
+  assert.equal(images[0].init.signal.aborted, true);
+  pending.resolve({ ok:true, arrayBuffer:async () => Uint8Array.of(1).buffer });
+  await nextRender();
+  assert.equal(thumb.children.length, 0);
+  ui.intersect();
+  await nextRender();
+  assert.equal(images.length, 2);
+  assert.equal(thumb.children.length, 0);
+  await row.onclick();
+  assert.equal(ui.subtitle(), 'Front');
+  assert.equal(ui.byId('zoom').hidden, true);
+  assert.equal(row.attributes['aria-pressed'], 'true');
+});
+
+test('离线休眠后，同项目恢复且提及 ETag 未变仍能加载缩略图', async () => {
+  const mentions = [{ en_name:'First', image_url:'/api/image?id=' + balaGed.id + '&face=0&lang=en' }];
+  let online = false;
+  const ui = await viewer(null, {}, {
+    skipSelect:true, getCard:namedCard,
+    getMentions:params => params.get('etag') ? { conversationId:'chat', unchanged:true } :
+      { conversationId:'chat', cards:mentions, etag:'v1' },
+    getImage() {
+      if (!online) throw new TypeError('Failed to fetch');
+      return new Response('bytes');
+    },
+    events:() => new Response(new ReadableStream()),
+    health:() => Response.json({ok:true, project_id:'project-a'}),
+  });
+  await nextRender();
+  ui.intersect();
+  await nextRender();
+  assert.equal(ui.byId('server-offline').hidden, false);
+  ui.dispatch('pagehide');
+  const before = ui.requests.length;
+  online = true;
+  ui.dispatch('pageshow');
+  ui.intersect();
+  await nextRender();
+  assert.equal(ui.byId('server-offline').hidden, true);
+  assert.deepEqual(ui.requests.slice(before).map(r => r.pathname), ['/api/events','/api/health','/api/conversation-cards']);
+  assert.equal(ui.requests.at(-1).query.etag, 'v1');
+  ui.intersect();
+  await nextRender();
+  assert.match(ui.byId('mentions').querySelector('.mention-thumb').querySelector('img').src, /^blob:/);
+  ui.dispatch('pagehide');
+});
+
+test('空会话可直接进入搜索，手动查牌后隐藏空态入口和无目标的导航按钮', async () => {
+  const ui = await viewer(null, {}, { skipSelect:true, getCard:namedCard });
+  await nextRender();
+  assert.equal(ui.byId('start-search').hidden, false);
+  ui.byId('start-search').onclick();
+  assert.equal(ui.focused(), ui.byId('search'));
+  await ui.select('First');
+  assert.equal(ui.byId('start-search').hidden, true);
+  assert.equal(ui.byId('previous').hidden, true);
+  assert.equal(ui.byId('next').hidden, true);
+  assert.equal(ui.byId('zoom').hidden, true);
 });
 
 test('规则只显示所选语言，牌面类别行和资料徽章各自独立', async () => {
@@ -559,9 +721,47 @@ const conversationMentions = [
 const namedCard = name => ({ en_name: name, faces: [{ name }] });
 const cardRequests = ui => ui.requests.filter(r => r.pathname === '/api/card').map(r => r.query.name);
 
-test('本对话提及默认收起，脚本没有自动展开赋值', () => {
+test('提及工具默认收起，提及行常驻在折叠区外，脚本没有自动展开赋值', () => {
   assert.doesNotMatch(html.match(/<details\b[^>]*\bid="conversation"[^>]*>/)[0], /\bopen\b/);
   assert.doesNotMatch(app, /\$\('conversation'\)\.open\s*=\s*true/);
+  assert.match(html, /id="conversation"[\s\S]*id="owned"[\s\S]*<\/details>\s*<div id="mentions"/);
+});
+
+test('紧凑提及行键盘左右切牌保留焦点，按钮遵守筛选并复用首面费用', async () => {
+  const mentions = [
+    { en_name:'First', in_vault_hint:'owned', last_step:2 },
+    { en_name:'Second', in_vault_hint:'none', last_step:1 },
+    { en_name:'Third', in_vault_hint:'owned', last_step:0 },
+  ];
+  const ui = await viewer(null, {}, { skipSelect:true, mentions, getCard:name => ({
+    en_name:name, faces:[{ name, mana_cost:'{1}{U}' }, { name:'Back', mana_cost:'{2}' }], separate_images:true,
+  }) });
+  await nextRender();
+  const rows = ui.byId('mentions').children;
+  assert.equal(ui.byId('conversation').open, false);
+  assert.equal(ui.byId('previous').hidden, false);
+  assert.equal(ui.keydown('ArrowLeft').defaultPrevented, false);
+  const target = { closest:selector => selector === '.mention' ? rows[0] : null };
+  for (const [key, index] of [['ArrowLeft',2],['ArrowRight',0],['ArrowDown',1],['ArrowUp',0]]) {
+    assert.equal(ui.keydown(key, {target}).defaultPrevented, true);
+    await nextRender();
+    assert.equal(ui.focused(), rows[index]);
+    assert.equal(ui.subtitle(), mentions[index].en_name);
+    assert.deepEqual(rows.filter(row => row.attributes['aria-pressed'] === 'true'), [rows[index]]);
+    assert.equal(ui.extract(rows[index].querySelector('.mention-cost')), '{1}{U}');
+  }
+  ui.flip();
+  assert.equal(ui.extract(ui.byId('mana')), '{2}');
+  assert.equal(ui.extract(rows[0].querySelector('.mention-cost')), '{1}{U}');
+  ui.byId('owned').checked = true;
+  ui.byId('owned').onchange();
+  await ui.byId('next').onclick();
+  assert.equal(ui.subtitle(), 'Third');
+  await ui.byId('previous').onclick();
+  assert.equal(ui.subtitle(), 'First');
+  assert.equal(ui.byId('conversation').open, false);
+  assert.equal(ui.keydown('/').defaultPrevented, true);
+  assert.equal(ui.focused(), ui.byId('search'));
 });
 
 test('收起时轮询仍更新计数、列表和最新提及牌的详情', async () => {

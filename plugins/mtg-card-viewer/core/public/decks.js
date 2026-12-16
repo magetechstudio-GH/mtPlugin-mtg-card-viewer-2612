@@ -103,6 +103,7 @@ function putImage(node, src) {
   if (!node.querySelector('img.card-art')) {
     const img = el('img', '', node.className === 'list-card' ? 'card-art preview' : 'card-art');
     img.alt = '';
+    img.onerror = () => img.remove();
     img.src = src;
     node.append(img);
   }
@@ -163,25 +164,43 @@ function costSpan(cost) {
   return span;
 }
 
-function cardButton(c) {
-  const visual = modeView === 'visual';
-  const b = el('button', '', visual ? 'tile' : 'list-card');
-  b.onclick = () => openCard(c.en_name, false, c);
-  const status = displayStatus(c);
-  const planned = status === 'unowned';
-  const inBinder = status === 'in_binder';
-  const unallocated = planned || inBinder;
-  const tags = [unallocated ? '' : states[status], c.is_game_changer ? 'GC' : '',
-    unallocated ? '' : c.collector_number, c.note].filter(Boolean);
-  const printings = c.printings || [];
-  const picture = visual ? el('span', '', 'picture') : b;
+function setPictureSource(picture, c) {
   const preferred = c.printing_image_url || c.image_url_en;
   picture.dataset.src = (failed.has(preferred) ? c.image_url_en : preferred) || '';
   picture.dataset.fallback = c.image_url_en || '';
+}
+function cardTitle(c) {
+  return [[c.zh_name, c.en_name].filter(Boolean).join(' · ') + ' ×' + c.qty,
+    c.role === 'commander' && '主将', states[displayStatus(c)], c.is_game_changer && 'GC',
+    c.note, ...(c.printings || []).map(printingLabel)].filter(Boolean).join(' · ');
+}
+function cardButton(c, compact = false) {
+  const visual = modeView === 'visual';
+  const b = el('button', '', compact ? 'commander-card' : visual ? 'tile' : 'list-card');
+  b.title = cardTitle(c);
+  b.dataset.role = c.role;
+  b.onclick = () => {
+    if (swapModal.open) return toggleOutgoing(c, b);
+    if (!isDeckEditBusy()) return openCard(c.en_name, false, c);
+  };
+  const status = displayStatus(c);
+  b.dataset.state = status;
+  const planned = status === 'unowned';
+  const inBinder = status === 'in_binder';
+  const unallocated = planned || inBinder;
+  const printings = c.printings || [];
+  const number = unallocated ? '' : c.collector_number;
+  const tags = (compact
+    ? [!printings.length && number]
+    : [!unallocated && states[status], c.is_game_changer && 'GC', number, c.note]).filter(Boolean);
+  const picture = visual ? el('span', '', 'picture') : b;
+  setPictureSource(picture, c);
   if (visual) {
-    const stub = el('span', '', 'placeholder');
-    stub.append(el('strong', c.zh_name || c.en_name), costSpan(c.mana_cost), el('small', c.note_section_label));
-    picture.append(stub);
+    if (!compact) {
+      const stub = el('span', '', 'placeholder');
+      stub.append(el('strong', c.zh_name || c.en_name), costSpan(c.mana_cost), el('small', c.note_section_label));
+      picture.append(stub);
+    }
     b.append(picture);
     const src = images.get(picture.dataset.src);
     if (src) putImage(picture, src);
@@ -189,58 +208,88 @@ function cardButton(c) {
   } else {
     b.append(el('span', c.qty + '×', 'qty'));
     b.onpointerenter = b.onfocus = () => {
+      const row = b.getBoundingClientRect?.();
+      if (row) {
+        const pane = $('deck-scroll').getBoundingClientRect();
+        b.dataset.preview = row.top - pane.top < pane.bottom - row.bottom ? 'below' : 'above';
+      }
       nearby.add(b);
       pumpImages();
     };
     b.onpointerleave = b.onblur = () => nearby.delete(b);
   }
-  b.append(el('strong', c.zh_name || c.en_name, 'card-name'));
+  const caption = visual ? el('span', '', compact ? 'commander-info' : 'tile-caption') : b;
+  caption.append(el('strong', c.zh_name || c.en_name, 'card-name'));
   if (!visual) b.append(costSpan(c.mana_cost));
-  b.append(el('span', c.zh_name ? c.en_name : '', 'en'));
-  if (planned) b.append(badge(states.unowned, 'unowned'));
-  if (inBinder) b.append(badge(states.in_binder, 'in-binder'));
+  caption.append(el('span', c.zh_name ? c.en_name : '', 'en'));
+  if (!visual && planned) b.append(badge(states.unowned, 'unowned'));
+  if (!visual && inBinder) b.append(badge(states.in_binder, 'in-binder'));
   const meta = el('span', '', 'meta');
   if (visual) {
     meta.append(document.createTextNode(c.qty + '×'));
     if (c.mana_cost) meta.append(document.createTextNode(' · '), costSpan(c.mana_cost));
   }
   if (tags.length) meta.append(document.createTextNode((visual ? ' · ' : '') + tags.join(' · ')));
+  if (visual) {
+    caption.append(meta);
+    const flags = el('span', '', 'card-flags');
+    if (!compact && c.role === 'commander') flags.append(badge('主将', 'commander'));
+    flags.append(badge(states[status], inBinder ? 'in-binder' : status));
+    if (c.is_game_changer) flags.append(badge('GC', 'gc'));
+    if (!compact && c.qty > 1) flags.append(badge('×' + c.qty, 'copies'));
+    (compact ? caption : picture).append(flags);
+    b.append(caption);
+  }
+  const footer = compact ? caption : visual ? b : meta;
   const hasPrefix = Boolean(visual || tags.length);
   if (inBinder) {
     const loc = formatBinderLocations(c.binder_entries, c.qty);
     if (loc.text) {
       const node = el('span', loc.text, hasPrefix ? 'binder-loc' : 'binder-loc solo');
       if (loc.full !== loc.text) node.title = loc.full;
-      meta.append(node);
+      footer.append(node);
     }
   }
-  if (printings.length) meta.append(el('span', printingLabel(printings[0]) +
+  if (printings.length) footer.append(el('span', printingLabel(printings[0]) +
     (printings.length > 1 ? ' +' + (printings.length - 1) : ''), 'printing-badge'));
-  b.append(meta);
+  if (!visual) b.append(meta);
+  if (visual && c.note) footer.append(el('span', c.note, 'tile-note'));
   return b;
 }
 const tileNodes = new Map();
+const commanderNodes = new Map();
 function drawCards() {
   observer.disconnect();
   nearby.clear();
   tileNodes.clear();
+  for (const button of commanderNodes.values()) observer.observe(button);
   const sections = grouped((data?.cards || []).filter(matches), $('group').value);
   visible = sections.flatMap(([, cards]) => cards);
   const root = $('groups');
   root.className = modeView === 'text' ? 'text-groups' : '';
   root.replaceChildren(...sections.map(([label, cards]) => {
-    const section = el('section', '', 'group'), heading = el('h2', label);
-    heading.append(el('small', cards.reduce((sum,c) => sum + c.qty, 0) + ' 张'));
-    const list = el('div', '', modeView === 'visual' ? 'grid' : 'list');
+    const compact = modeView === 'visual' && label === '主将' && cards.every(c => c.role === 'commander');
+    const section = el('section', '', compact ? 'group commander-group' : 'group'), heading = el('h2', label);
+    if (!compact) heading.append(el('small', sumQty(cards) + ' 张', 'group-count'));
+    if (!compact && data.deck.is_owner_deck) {
+      const breakdown = el('small', '', 'group-states');
+      for (const [key, count] of statusTotals(cards)) {
+        breakdown.append(el('span', states[key] + ' ' + count));
+      }
+      heading.append(breakdown);
+    }
+    const list = el('div', '', compact ? 'commander-list' : modeView === 'visual' ? 'grid' : 'list');
     for (const c of cards) {
-      const b = cardButton(c);
+      const b = cardButton(c, compact);
       tileNodes.set(c, b);
       list.append(b);
     }
     section.append(heading, list);
     return section;
   }));
-  $('shown').textContent = visible.reduce((sum,c) => sum + c.qty, 0) + ' 张';
+  $('shown').textContent = sumQty(visible) + ' 张';
+  $('filter-toggle').dataset.active = String(hasActiveFilters());
+  syncSwapPicking();
   if (data && !visible.length) root.append(el('p', '没有符合筛选条件的牌。'));
   pressed($('visual'), modeView === 'visual'); pressed($('text'), modeView === 'text');
   for (const b of document.querySelectorAll('[data-filter]')) {
@@ -250,17 +299,34 @@ function drawCards() {
     pressed(b, selectedStatuses.has(b.dataset.status));
   }
 }
+function statusTotals(cards) {
+  const counts = { genuine:0, proxy:0, in_transit:0, in_binder:0, unowned:0 };
+  for (const c of cards) {
+    const status = displayStatus(c);
+    if (Object.hasOwn(counts, status)) counts[status] += c.qty;
+  }
+  return Object.entries(counts).filter(([, count]) => count);
+}
 function drawStatusFilters() {
   const box = $('status-filters');
-  if (!box) return;
   const owner = Boolean(data?.deck?.is_owner_deck);
   box.hidden = !owner;
-  if (!owner) { selectedStatuses.clear(); return; }
-  const counts = { genuine: 0, proxy: 0, in_transit: 0, in_binder: 0, unowned: 0 };
-  for (const c of data.cards || []) {
-    const s = displayStatus(c);
-    if (s in counts) counts[s] += c.qty;
+  const track = $('state-track'), legend = $('state-legend');
+  track.replaceChildren();
+  legend.replaceChildren();
+  if (!owner) {
+    selectedStatuses.clear();
+    legend.append(el('span', '牌友套牌', 'untracked'));
+    return;
   }
+  const totals = statusTotals(data.cards);
+  for (const [key, count] of totals) {
+    const part = el('span', '', key);
+    part.style.flexGrow = String(count);
+    track.append(part);
+    legend.append(el('span', states[key] + ' ' + count, key));
+  }
+  const counts = Object.fromEntries(totals);
   for (const b of document.querySelectorAll('[data-status]')) {
     const key = b.dataset.status;
     const count = counts[key] || 0;
@@ -272,11 +338,15 @@ function drawCurve() {
   const curve = data.stats.mana_curve, max = Math.max(1,...Object.values(curve));
   $('curve').replaceChildren(...buckets.map(key => {
     const b = el('button'), bar = el('span','','column');
-    bar.style.height = (70 * curve[key] / max) + 'px';
+    bar.style.height = (28 * curve[key] / max) + 'px';
     b.append(el('strong', curve[key]), bar, el('span', key));
     b.setAttribute('aria-label', '法术力值 ' + key + '，' + curve[key] + ' 张');
     pressed(b, manaFilter === key);
-    b.onclick = () => { manaFilter = manaFilter === key ? '' : key; drawCurve(); drawCards(); };
+    b.onclick = () => {
+      manaFilter = manaFilter === key ? '' : key;
+      for (const item of $('curve').children) pressed(item, item === b && Boolean(manaFilter));
+      drawCards();
+    };
     return b;
   }));
 }
@@ -284,11 +354,24 @@ function drawOverview() {
   const d = data.deck, s = data.stats;
   $('overview').hidden = false;
   $('deck-title').textContent = d.title;
+  $('deck-select').title = d.title + ' · 切换套牌';
   $('deck-id').textContent = d.deck_id;
   $('ownership-label').textContent = d.is_owner_deck ? '本人套牌' : '牌友套牌';
-  $('byline').textContent = [d.author, d.colors, d.bracket, d.group_tag].filter(Boolean).join(' · ');
+  $('deck-total').textContent = s.total_cards + ' 张';
+  $('deck-gc').textContent = s.gc_count + ' GC';
+  const colors = normalizeColorIdentityLocal(d.colors);
+  manaSymbols.renderColorIdentity($('deck-colors'), colors);
+  $('byline').textContent = [d.author, !colors && d.colors, d.bracket, d.group_tag].filter(Boolean).join(' · ');
+  $('byline').title = $('byline').textContent;
+  commanderNodes.clear();
   $('commanders').replaceChildren(...data.cards.filter(c => c.role === 'commander').map(c => {
-    const b = el('button', '主将 · ' + (c.zh_name || c.en_name)); b.onclick = () => openCard(c.en_name, false, c); return b;
+    const b = el('button', '主将');
+    b.title = '主将 · ' + (c.zh_name || c.en_name);
+    b.setAttribute('aria-label', b.title);
+    b.onclick = () => openCard(c.en_name, false, c);
+    setPictureSource(b, c);
+    commanderNodes.set(c, b);
+    return b;
   }));
   const metrics = [['总张数',s.total_cards],['地牌（含 MDFC）',s.land_count],['GC',s.gc_count]];
   if (d.is_owner_deck) {
@@ -481,6 +564,26 @@ function drawTactics(changed) {
 function resetFilters() {
   gcOnly = false; selectedStatuses.clear(); manaFilter = ''; $('category').value = ''; $('color').value = ''; $('search').value = '';
 }
+function showFilters(show) {
+  $('deck-filters').hidden = !show;
+  $('filter-toggle').setAttribute('aria-expanded', String(show));
+  if (show) {
+    $('deck-scroll').scrollTop = 0;
+    $('search').focus();
+  }
+}
+$('filter-toggle').onclick = () => showFilters($('deck-filters').hidden);
+function clearOverview() {
+  $('overview').hidden = $('tactics-panel').hidden = true;
+  showFilters(false);
+  $('deck-scroll').scrollTop = 0;
+  $('deck-title').textContent = '选择套牌';
+  $('deck-select').title = '切换套牌';
+  $('byline').title = $('byline').textContent = '';
+  $('deck-colors').replaceChildren();
+  commanderNodes.clear();
+  $('commanders').replaceChildren();
+}
 const delays = [1500,3000,5000,6000,6000,6000,6000,6000];
 const metadataFields = ['printing_image_url_back','separate_images','card_id','image_url_en','image_url_zh','cmc','zh_name'];
 function enrich(seq, result, attempt = 0) {
@@ -504,8 +607,8 @@ function enrich(seq, result, attempt = 0) {
         if (c.image_url_en !== updated.image_url_en) {
           if (c.image_url_en) retired.add(c.image_url_en);
           failed.delete(updated.image_url_en);
-          const target = picture || tile;
-          if (target) {
+          for (const target of [picture || tile, commanderNodes.get(c)]) {
+            if (!target) continue;
             target.dataset.fallback = updated.image_url_en || '';
             if (!c.printing_image_url || failed.has(c.printing_image_url)) {
               target.querySelector('img.card-art')?.remove();
@@ -515,11 +618,18 @@ function enrich(seq, result, attempt = 0) {
         }
         if (c.zh_name !== updated.zh_name) {
           renamed = true;
+          const commander = commanderNodes.get(c);
+          if (commander) {
+            commander.title = '主将 · ' + (updated.zh_name || c.en_name);
+            commander.setAttribute('aria-label', commander.title);
+          }
           if (tile) {
+            tile.title = cardTitle({ ...c, zh_name:updated.zh_name });
             const title = updated.zh_name || c.en_name;
             tile.querySelector('.card-name').textContent = title;
             tile.querySelector('.en').textContent = updated.zh_name ? c.en_name : '';
-            if (picture) picture.querySelector('strong').textContent = title;
+            const placeholder = picture?.querySelector('strong');
+            if (placeholder) placeholder.textContent = title;
           }
         }
         if ($('group').value === 'mana' && bucket(c) !== bucket(updated)) redraw = true;
@@ -534,8 +644,8 @@ function enrich(seq, result, attempt = 0) {
         failed.delete(src);
       }
       data.stats.mana_curve = next.stats.mana_curve;
-      if (renamed) { drawOverview(); if (data.tactics_guide) refreshTacticsCardLabels(); }
-      else drawCurve();
+      if (renamed && data.tactics_guide) refreshTacticsCardLabels();
+      drawCurve();
       if (redraw) drawCards();
       pumpImages();
       enrich(seq, next, attempt + 1);
@@ -596,10 +706,10 @@ function hasActiveFilters() {
   return Boolean($('search').value.trim() || $('category').value || $('color').value || manaFilter || gcOnly || selectedStatuses.size);
 }
 function syncExportButton() {
-  $('export-text').disabled = !data?.deck;
+  $('export-text').disabled = hiddenPage || !data?.deck || swapModal.open || deckSaving;
 }
 $('export-text').onclick = () => {
-  if (!data?.deck) return;
+  if (!data?.deck || isDeckEditBusy()) return;
   ++exportModalSeq;
   clearTimeout(exportCopyTimer);
   $('export-copy').textContent = '一键复制';
@@ -713,7 +823,8 @@ function syncDeckAccess() {
   const banner = $('readonly-mode-banner');
   banner.textContent = data?.migration_required ? '当前牌册数据库为旧版 Schema，请在终端执行迁移后再编辑' : '';
   banner.hidden = !banner.textContent;
-  $('open-swap').hidden = $('open-swap').disabled = !canEditDeck();
+  $('open-swap').hidden = !canEditDeck();
+  $('open-swap').disabled = !canEditDeck() || swapModal.open || deckSaving;
   $('edit-slot').hidden = !canEditDeck() || !selectedSlot;
   $('swap-slot').hidden = !canEditDeck() || !selectedSlot || selectedSlot.role !== 'main';
 }
@@ -938,7 +1049,7 @@ function showPreview(previewData) {
   }
   for (const warning of warnings) line(warning, true);
   result.hidden = false;
-  result.scrollIntoView?.({ block:'nearest' });
+  result.scrollIntoView?.({ block:swap ? 'start' : 'nearest' });
 }
 function editErrorMessage(error, reason) {
   const { code, details } = error;
@@ -1045,6 +1156,7 @@ editModal.onclose = () => {
 
 // Keep both sides independent so the same card can be released and acquired in one transaction.
 const swapOutgoing = new Map(), swapIncoming = new Map();
+const wideSwap = window.matchMedia('(min-width: 900px)');
 const swapKnownFulls = new Map();
 let swapSessionSeq = 0, swapPreviewSeq = 0, frozenSwapPreview = null, swapSearchSeq = 0, swapSearchTimer, swapSearchController = null;
 let swapRefreshing = false, swapOrigin = null, swapTrigger = null, pendingFocusRestore = null, activeSaveToken = 0;
@@ -1330,17 +1442,18 @@ const swapImages = (() => {
     for (const child of node.children || []) collectUsedSrcs(child, used);
   }
 
-  function hasActiveConsumer(src) {
+  function activeSources() {
     const used = new Set();
+    collectUsedSrcs($('swap-outgoing'), used);
     collectUsedSrcs($('swap-incoming'), used);
     collectUsedSrcs($('swap-summary'), used);
-    return used.has(src);
+    return used;
   }
 
   function pump() {
     while (activeCount < MAX_CONCURRENT && queue.length) {
       const item = queue.shift();
-      if (item.sessionSeq !== swapSessionSeq || item.controller.signal.aborted || !hasActiveConsumer(item.src)) {
+      if (item.sessionSeq !== swapSessionSeq || item.controller.signal.aborted || !activeSources().has(item.src)) {
         item.controller.abort();
         if (inflight.get(item.src) === item) inflight.delete(item.src);
         continue;
@@ -1352,7 +1465,7 @@ const swapImages = (() => {
           if (!response.ok) throw Error('卡图不可用');
           const blob = response.blob ? await response.blob() : new Blob([await response.arrayBuffer()]);
           const objectUrl = URL.createObjectURL(blob);
-          if (item.sessionSeq !== swapSessionSeq || item.controller.signal.aborted || !hasActiveConsumer(item.src)) {
+          if (item.sessionSeq !== swapSessionSeq || item.controller.signal.aborted || !activeSources().has(item.src)) {
             URL.revokeObjectURL?.(objectUrl);
             return;
           }
@@ -1390,9 +1503,7 @@ const swapImages = (() => {
   }
 
   function pruneUnused() {
-    const used = new Set();
-    collectUsedSrcs($('swap-incoming'), used);
-    collectUsedSrcs($('swap-summary'), used);
+    const used = activeSources();
     for (let i = queue.length - 1; i >= 0; i--) {
       if (!used.has(queue[i].src)) {
         queue[i].controller.abort();
@@ -1830,7 +1941,37 @@ function hasAmbiguousSwapRow() {
   return false;
 }
 
+function isSwapDocked() {
+  return swapModal.open && !swapOrigin && wideSwap.matches;
+}
+function syncSwapPicking() {
+  const picking = isSwapDocked();
+  const locked = swapModal.open || deckSaving;
+  const canPick = picking && !deckSaving && !swapRefreshing && canEditDeck() && !connection.conflict;
+  $('swap-pick-hint').hidden = !picking;
+  $('deck-select').disabled = $('reload').disabled = locked;
+  $('commanders').inert = $('tactics-panel').inert = locked;
+  $('open-swap').disabled = locked || !canEditDeck();
+  syncExportButton();
+  for (const [slot, button] of tileNodes) {
+    const main = slot.role === 'main';
+    button.disabled = locked && (!canPick || !main);
+    if (picking && main) pressed(button, swapOutgoing.has(swapKey(slot.en_name)));
+    else button.removeAttribute('aria-pressed');
+  }
+}
+function toggleOutgoing(slot, button) {
+  if (!isSwapDocked() || deckSaving || swapRefreshing || !canEditDeck() || connection.conflict ||
+      slot.role !== 'main' || tileNodes.get(slot) !== button) return;
+  const row = swapOutgoing.get(swapKey(slot.en_name));
+  if (row) row.remove();
+  else {
+    addOutgoing(slot);
+    swapOutgoing.get(swapKey(slot.en_name))?.box.scrollIntoView?.({ block:'nearest' });
+  }
+}
 function syncSwapControls() {
+  syncSwapPicking();
   const total = rows => [...rows.values()].reduce((sum, row) => sum + Number(row.qty.value), 0);
   const out = total(swapOutgoing), into = total(swapIncoming);
   const ambiguous = hasAmbiguousSwapRow();
@@ -1902,11 +2043,14 @@ function swapRow(card, rows, container) {
   const ambiguityNotice = el('p', '', 'slot-wide slot-warning');
   ambiguityNotice.hidden = true;
   const title = el('strong', swapLabel(card));
+  const portrait = rows === swapOutgoing ? el('span', '', 'swap-portrait') : null;
+  if (portrait) header.append(portrait);
   header.append(title, remove);
   box.append(header, ambiguityNotice);
   $(container).append(box);
-  const row = { key, card, box, title, ambiguityNotice, ambiguous: false };
-  remove.onclick = () => {
+  const row = { key, card, box, title, portrait, ambiguityNotice, ambiguous: false };
+  row.remove = remove.onclick = () => {
+    if (deckSaving || swapRefreshing) return;
     rows.delete(row.key);
     box.remove();
     swapImages.pruneUnused();
@@ -1950,6 +2094,7 @@ function updateAllocationCount(row) {
   row.count.className = total === Number(row.qty.value) ? '' : 'slot-warning';
 }
 function setOutgoingSlot(row, slot) {
+  row.portrait.replaceChildren();
   if (!slot) {
     row.missing = true;
     row.title.textContent = swapLabel(row.card) + ' · 已不在主牌中，请删除';
@@ -1957,6 +2102,9 @@ function setOutgoingSlot(row, slot) {
   }
   row.missing = false;
   const status = slot.physical_status;
+  const src = slot.printing_image_url || slot.image_url_en;
+  if (src) mountSwapThumb(row.portrait, src, slot.en_name, swapSessionSeq);
+  row.box.dataset.state = status;
   row.title.textContent = swapLabel(slot) + ' · ' + states[status] + ' ×' + slot.qty;
   row.qty.max = String(slot.qty);
   if (row.card.physical_status !== status || !row.dest.children.length) {
@@ -1968,6 +2116,7 @@ function setOutgoingSlot(row, slot) {
   updateAllocations(row);
 }
 function addOutgoing(card) {
+  if (!swapModal.open || deckSaving || swapRefreshing || card.role !== 'main') return;
   const check = findSwapRowByName(swapOutgoing, card.en_name);
   if (check.status === 'ambiguous') {
     $('swap-feedback').textContent = '存在多张同名正面双面牌，请选择完整双面牌名';
@@ -2135,6 +2284,7 @@ function loadSwapStock(row) {
   });
 }
 function addIncoming(card) {
+  if (!swapModal.open || deckSaving || swapRefreshing) return;
   clearSwapSearch();
   const check = findSwapRowByName(swapIncoming, card.en_name);
   if (check.status === 'ambiguous') {
@@ -2207,6 +2357,7 @@ function syncActiveOption(container, index) {
     const active = i === index;
     items[i].className = active ? 'is-active' : '';
     items[i].setAttribute?.('aria-selected', String(active));
+    if (active) items[i].scrollIntoView?.({ block:'nearest' });
   }
 }
 
@@ -2257,7 +2408,8 @@ function renderSwapOutResults() {
   const available = mainSlots().filter(c => !isRowAlreadySelected(swapOutgoing, c.en_name));
   const hits = fuzzyRankDeckCards(available, q, 8);
   for (const card of hits) {
-    const button = el('button', swapLabel(card) + ' ×' + card.qty);
+    const button = el('button');
+    button.append(el('span', swapLabel(card), 'swap-result-name'), badge(states[displayStatus(card)] + ' ×' + card.qty, displayStatus(card)));
     button.type = 'button';
     button.onclick = () => { clearSwapOutSearch(); addOutgoing(card); };
     results.append(button);
@@ -2284,7 +2436,7 @@ function renderSwapSearchButton(card) {
   if (!hasColor && !hintLabel) {
     button.textContent = swapLabel(card);
   } else {
-    button.append(el('span', swapLabel(card)));
+    button.append(el('span', swapLabel(card), 'swap-result-name'));
     if (hasColor) {
       const idBadge = badge('', 'identity');
       manaSymbols?.renderColorIdentity(idBadge, normalizeColorIdentityLocal(card.color_identity));
@@ -2528,6 +2680,7 @@ $('swap-refresh').onclick = async () => {
     }
     const slots = mainSlots();
     for (const row of swapOutgoing.values()) setOutgoingSlot(row, slots.find(c => c.en_name === row.card.en_name));
+    swapImages.pruneUnused();
     for (const row of swapIncoming.values()) loadSwapStock(row);
     swapPickers();
     $('swap-feedback').textContent = '已刷新最新数据，请核对换牌清单后重新预演';
@@ -2540,8 +2693,23 @@ $('swap-refresh').onclick = async () => {
     }
   }
 };
+// Keep the card detail in the top layer beneath its own swap. Only the deck
+// toolbar can enter split view, where the grid serves as the outgoing picker.
+function showSwapDrawer() {
+  if (!swapOrigin && wideSwap.matches) swapModal.show();
+  else swapModal.showModal();
+  syncSwapPicking();
+}
+wideSwap.addEventListener('change', () => {
+  if (!swapModal.open || swapOrigin) return;
+  const focus = document.activeElement;
+  // Native close events are queued. The onclose handler ignores the reopened dialog.
+  swapModal.close();
+  showSwapDrawer();
+  if (swapModal.contains(focus)) focus.focus({ preventScroll:true });
+});
 function openSwapModal(initialOutgoing = null, triggerEl = $('open-swap')) {
-  if (!canEditDeck() || isDeckEditBusy()) return;
+  if (!canEditDeck() || isDeckEditBusy() || swapTrigger || (!initialOutgoing && (modal.open || exportModal.open))) return;
   if (initialOutgoing && initialOutgoing.role !== 'main') return;
   ++swapSessionSeq;
   swapKnownFulls.clear();
@@ -2561,11 +2729,12 @@ function openSwapModal(initialOutgoing = null, triggerEl = $('open-swap')) {
   clearSwapSearch();
   swapPickers();
   invalidateSwapPreview();
-  swapModal.showModal();
+  showSwapDrawer();
+  $('swap-body').scrollTop = 0;
   if (initialOutgoing) {
     addOutgoing(initialOutgoing);
     $('swap-search').focus?.();
-  }
+  } else $('swap-out-search').focus?.();
   syncEditVisibility();
 }
 $('open-swap').onclick = () => openSwapModal(null, $('open-swap'));
@@ -2696,7 +2865,7 @@ async function selectDeck(id) {
   if (changed) {
     releaseExportUrls();
     clearImages(); resetFilters(); data = null; syncExportButton(); syncDeckAccess();
-    drawCards(); $('overview').hidden = true;
+    clearOverview(); drawCards();
   }
   $('deck-select').value = id;
   history.replaceState(null, '', '/decks?' + new URLSearchParams({ deck:id, ...(project && { project }) }));
@@ -2732,6 +2901,11 @@ async function loadDecks(wanted = params('deck'), { strict = false } = {}) {
   try {
     const result = await api('decks');
     if (seq !== listSeq) return;
+    if (isDeckEditBusy()) {
+      if (wanted && wanted !== data?.deck?.deck_id) pendingFocusDeckId ||= wanted;
+      else pendingBinderRefresh = true;
+      return;
+    }
     decks = result.decks;
     const groups = [];
     for (const owner of [1,0]) {
@@ -2753,7 +2927,7 @@ async function loadDecks(wanted = params('deck'), { strict = false } = {}) {
     ++deckSeq; clearTimeout(timer); clearImages(); data = null; syncExportButton(); syncDeckAccess();
     if (exportModal.open) exportModal.close();
     releaseExportUrls();
-    drawCards(); $('overview').hidden = true;
+    clearOverview(); drawCards();
     $('deck-status').textContent = result.vault_initialized ? '项目中暂无套牌。' : '项目尚未建册。';
   } catch (e) { if (seq === listSeq) $('deck-status').textContent = e.message; }
 }
@@ -2819,6 +2993,7 @@ function clearRefreshes() {
   syncRefreshButton();
 }
 async function openCard(name, refresh = false, slot) {
+  if (swapModal.open) return;
   syncSingleLink(name);
   if (!refresh) selectedSlot = slot || data?.cards.find(c => c.en_name === name);
   syncDeckAccess();
@@ -2901,8 +3076,13 @@ $('stock').onclick = async () => {
   } catch (e) { if (seq === modalSeq) $('status').textContent = e.message; }
 };
 
-$('deck-select').onchange = () => { ++listSeq; void selectDeck($('deck-select').value); };
+$('deck-select').onchange = () => {
+  if (isDeckEditBusy()) { $('deck-select').value = data.deck.deck_id; return; }
+  ++listSeq;
+  void selectDeck($('deck-select').value);
+};
 $('reload').onclick = () => {
+  if (isDeckEditBusy()) return;
   manaSymbols?.resetFailed();
   return loadDecks();
 };
@@ -2934,13 +3114,18 @@ for (const b of document.querySelectorAll('[data-status]')) b.onclick = () => {
 };
 $('clear').onclick = () => { resetFilters(); drawCurve(); drawCards(); };
 document.addEventListener('keydown', e => {
-  if (singleton?.isDormant() || isDeckEditBusy()) return;
-  if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || $('lightbox').open || exportModal.open ||
+  if (singleton?.isDormant() || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+  if (isSwapDocked() && e.key === 'Escape') {
+    e.preventDefault();
+    if (!deckSaving && !swapRefreshing) swapModal.close();
+    return;
+  }
+  if (isDeckEditBusy() || e.ctrlKey || e.metaKey || e.altKey || $('lightbox').open || exportModal.open ||
       e.target.closest('input,select,textarea')) return;
   if (modal.open) {
     const key = { ArrowLeft:'previous', ArrowRight:'next', f:'flip', F:'flip' }[e.key];
     if (key && !$(key).disabled && !$(key).hidden && (key !== 'flip' || card)) { e.preventDefault(); $(key).click(); }
-  } else if (e.key === '/') { e.preventDefault(); $('search').focus(); }
+  } else if (e.key === '/' && data?.deck) { e.preventDefault(); showFilters(true); }
 });
 function refreshSelectedDeck() {
   const deckId = data?.deck?.deck_id;

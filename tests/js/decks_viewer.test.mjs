@@ -92,7 +92,11 @@ test('两种主题真实文字色对比度、CSP 和浮窗边界', () => {
   assert.match(html,/default-src 'self'/);
   assert.doesNotMatch(script+html+asset('card_detail.js'),/innerHTML|本对话提及|粘贴提牌/);
   assert.match(html,/<dialog id="card-modal"/); assert.match(html,/<dialog id="lightbox"/);
-  assert.match(html,/<button id="export-text" type="button" disabled>导出牌表<\/button>\s*<button id="reload"/);
+  const toolbar = html.match(/<header class="toolbar"><div class="toolbar-inner">([\s\S]*?)<\/div><\/header>/)[1];
+  assert.match(toolbar,/<nav class="nav-tabs"/);
+  assert.deepEqual([...toolbar.matchAll(/\bid="([^"]+)"/g)].map(m => m[1]),
+    ['nav-card','nav-binders','reload','theme','panel-fullscreen','fullscreen-status']);
+  assert.match(html,/<main>[\s\S]*<button id="export-text" type="button" disabled aria-label="导出牌表"/);
   assert.match(html,/<dialog id="export-modal" aria-labelledby="export-heading">/);
   assert.match(html,/<textarea id="export-preview" readonly spellcheck="false"/);
   assert.match(html,/id="export-status" role="status" aria-live="polite"/);
@@ -106,12 +110,14 @@ function element(tag) {
       const key = selector.slice(6,-1).replace(/-([a-z])/g, (_,letter)=>letter.toUpperCase());
       return this.children.flatMap(child=>[...(Object.hasOwn(child.dataset,key) ? [child] : []),...(child.querySelectorAll?.(selector) || [])]);
     },
-    showModal() { this.open = true; }, close() { this.open = false; this.onclose?.(); },
+    show() { this.open = true; this.shownAs = 'non-modal'; },
+    showModal() { this.open = true; this.shownAs = 'modal'; },
+    close() { this.open = false; this.onclose?.(); },
   });
 }
 
 const reply = data => ({ok:true,json:async()=>structuredClone(data)});
-async function startPanel(detail, { apply, searchCards, printings = [], stock = {}, pageServer, imageResponse, urlClass = URL, deckList = () => [deck], deckDetail = () => detail, host, singleton, events, health = assert.fail, search = '?deck=01&project=p', metaValue = 'p' } = {}) {
+async function startPanel(detail, { apply, searchCards, printings = [], stock = {}, pageServer, imageResponse, urlClass = URL, deckList = () => [deck], deckDetail = () => detail, host, singleton, events, health = assert.fail, search = '?deck=01&project=p', metaValue = 'p', width = 420 } = {}) {
   const nodes = new Map(), observed = new Set(), timers = [], calls = [], signals = [], pending = [];
   const listeners = new Map();
   const get = id => {
@@ -124,7 +130,9 @@ async function startPanel(detail, { apply, searchCards, printings = [], stock = 
   const statusFilters = [...html.matchAll(/<button[^>]*data-status="([^"]+)"[^>]*>([^<]+)<\/button>/g)]
     .map(([,status,textContent]) => ({...element('button'),dataset:{status},textContent}));
   const modes = ['en','zh'].map(mode => ({...element('button'),dataset:{mode}}));
-  const window = {__MTG_HOST__:host, addEventListener(){},matchMedia:()=>({matches:false,addEventListener(){}})};
+  const window = {__MTG_HOST__:host, addEventListener(){},matchMedia:query=>({
+    matches:width >= Number(query.match(/min-width:\s*(\d+)px/)?.[1]), addEventListener(){},
+  })};
   if (pageServer) window.top = window;
   const context = { AbortController, Blob, URL:urlClass, URLSearchParams, window, history:{replaceState(){}},
     location:{search,href:'http://localhost/decks?deck=01&project=p',origin:'http://localhost'},
@@ -1850,14 +1858,225 @@ async function swapPanel(detail = editable(), response = preview, options = {}) 
   return {...panel,requests,pick,field,search};
 }
 
-test('换牌入口与双栏、主牌选择、同侧去重、张数平衡和删除', async () => {
-  assert.match(html,/id="open-swap"[^>]*>换牌<\/button>\s*<button id="export-text"/);
+test('套牌概览使用实际张数、主将缩略图和实体状态，搜索展开后仍以整副牌为统计基准', async () => {
+  const cards = [
+    slot('Leader','主将',3,{role:'commander',image_url_en:'/api/image?id=leader',zh_name:'主将甲'}),
+    slot('Device','神器',2,{qty:2,physical_status:'proxy',is_game_changer:true}),
+    slot('Island','地牌',0,{qty:3,physical_status:'unowned',binder_entries:[{qty:1}]}),
+  ];
+  const { get, observed, seen, calls, listeners } = await startPanel(exportDetail(cards, {...deck, colors:'WU'}), {
+    imageResponse:() => ({ ok:true, blob:async () => new Blob(['image']) }),
+  });
+  assert.equal(get('deck-total').textContent, '6 张');
+  assert.equal(get('deck-gc').textContent, '1 GC');
+  assert.deepEqual(get('deck-colors').children.map(i => i.alt), ['{W}','{U}']);
+  assert.deepEqual(get('state-track').children.map(n => [n.className,n.style.flexGrow]),
+    [['genuine','1'],['proxy','2'],['in_binder','3']]);
+  assert.equal(get('state-legend').textContent, '正版 1代牌 2在牌册中 3');
+  assert.equal(get('groups').children[1].querySelector('.group-states').textContent, '代牌 2');
+  assert.equal(get('groups').querySelector('.copies').textContent, '×2');
+  const commander = get('commanders').children[0];
+  assert.equal(commander.attrs['aria-label'], '主将 · 主将甲');
+  assert.ok(observed.has(commander));
+  seen([...observed].map(target => ({target,isIntersecting:true})));
+  await wait();
+  assert.equal(calls.filter(u => u.pathname === '/api/image').length,1);
+  assert.match(commander.querySelector('img.card-art').src, /^blob:/);
+  assert.equal(commander.querySelector('img.card-art').src, get('groups').querySelector('img.card-art').src);
+  assert.equal(get('deck-filters').hidden, true);
+  listeners.get('keydown')({key:'/',target:{closest:()=>null},preventDefault(){}});
+  assert.equal(get('filter-toggle').attrs['aria-expanded'], 'true');
+  assert.equal(get('search').focused, true);
+  get('search').value = 'Device';
+  get('search').oninput();
+  get('filter-toggle').click();
+  assert.equal(get('deck-filters').hidden, true);
+  assert.equal(get('filter-toggle').dataset.active, 'true');
+  assert.equal(get('shown').textContent, '2 张');
+  assert.equal(get('deck-total').textContent, '6 张');
+  assert.equal(get('groups').querySelector('.placeholder').querySelector('strong').textContent, 'Device');
+  get('clear').click();
+  assert.equal(get('filter-toggle').dataset.active, 'false');
+  commander.click();
+  assert.equal(get('card-modal').open, true);
+  assert.equal(calls.at(-1).searchParams.get('name'), 'Leader');
+});
+
+test('分类卡图的双主将逐张显示缩略图与信息，补译名后仍可从主将详情导航到主牌', async () => {
+  const name = 'Partner with a Long Name // The Other Face';
+  const cards = [
+    slot(name,'主将',2,{role:'commander',physical_status:'proxy',is_game_changer:true,
+      image_url_en:'/api/image?id=partner',printings:[printing('abc','17')],note:'搭档'}),
+    slot('Captain','主将',3,{role:'commander',physical_status:'unowned',binder_entries:[{qty:1}]}),
+    slot('Device','神器',1),
+  ];
+  const detail = {...editable(), ...exportDetail(cards), prefetching:true};
+  const { get, observed, timers, calls, context } = await startPanel(detail);
+  const groups = get('groups'), row = groups.querySelector('.commander-list');
+  const [first, second] = row.children;
+  assert.equal(row.children.length, 2);
+  assert.equal(first.tag, 'button');
+  assert.equal(first.disabled, false);
+  assert.equal(first.querySelector('.card-name').textContent, name);
+  assert.equal(first.querySelector('.picture').dataset.src, cards[0].image_url_en);
+  assert.ok(observed.has(first.querySelector('.picture')));
+  assert.equal(context.window.MTGManaSymbols.extractText(first.querySelector('.meta')), '1× · {1}');
+  assert.deepEqual(first.textContent.match(/代牌|GC|ABC #17|搭档/g), ['代牌','GC','ABC #17','搭档']);
+  assert.equal(second.querySelector('.in-binder').textContent, '在牌册中');
+  assert.equal(second.querySelector('.binder-loc').textContent, '未入册牌仓');
+  assert.ok(!groups.children[0].querySelector('.group-states'));
+  assert.equal(groups.querySelector('button.tile').dataset.role, 'main');
+  assert.ok(groups.querySelector('button.tile').querySelector('.picture'));
+  cards[0].zh_name = '搭档甲';
+  detail.prefetching = false;
+  await timers.shift().fn();
+  assert.equal(get('deck-status').textContent, '');
+  assert.equal(first.querySelector('.card-name').textContent, '搭档甲');
+  assert.equal(first.querySelector('.en').textContent, name);
+  second.click();
+  assert.equal(get('card-modal').open, true);
+  assert.equal(get('position').textContent, '第 2 / 3 张');
+  assert.equal(get('swap-slot').hidden, true);
+  get('next').click();
+  assert.equal(calls.at(-1).searchParams.get('name'), 'Device');
+  assert.equal(get('swap-slot').hidden, false);
+});
+
+test('紧凑主将行随筛选显隐，列表、平铺、费用与持有分组沿用普通卡牌', async () => {
+  const cards = [slot('Leader','主将',3,{role:'commander'}), slot('Device','神器',1)];
+  const { get } = await startPanel(exportDetail(cards));
+  const groups = get('groups');
+  assert.ok(groups.querySelector('button.commander-card'));
+  get('search').value = 'Device';
+  get('search').oninput();
+  assert.ok(!groups.querySelector('.commander-group'));
+  assert.equal(get('shown').textContent, '1 张');
+  get('clear').click();
+  get('text').click();
+  assert.ok(!groups.querySelector('.commander-group'));
+  assert.equal(groups.querySelector('.list-card').dataset.role, 'commander');
+  get('visual').click();
+  for (const group of ['flat','mana','state']) {
+    get('group').value = group;
+    get('group').onchange();
+    assert.ok(!groups.querySelector('.commander-group'));
+    assert.equal(groups.querySelector('.commander').textContent, '主将');
+  }
+});
+
+test('宽屏换牌从牌表勾选主牌，分组、图文切换、删行同步且旧牌格不能误选', async () => {
+  const cards = [
+    slot('Leader','主将',3,{role:'commander'}),
+    slot('Island','地牌',0,{qty:2,physical_status:'proxy',image_url_en:'/api/image?id=out'}),
+  ];
+  const { get, calls, field, pick, listeners, requests } = await swapPanel(
+    {...editable(), cards, stats:deckStats(cards)}, preview,
+    {width:1360,imageResponse:() => ({ok:true,blob:async () => new Blob(['image'])})});
+  const drawer = get('swap-modal');
+  assert.equal(drawer.shownAs, 'non-modal');
+  assert.equal(get('swap-out-search').focused, true);
+  assert.equal(get('swap-pick-hint').hidden, false);
+  assert.equal(get('deck-select').disabled, true);
+  assert.equal(get('reload').disabled, true);
+  assert.equal(get('open-swap').disabled, true);
+  assert.equal(get('export-text').disabled, true);
+  get('deck-select').value = '02';
+  get('deck-select').onchange();
+  get('reload').click();
+  get('export-text').click();
+  assert.ok(!get('export-modal').open);
+  assert.equal(get('deck-select').value, '01');
+  const commander = get('groups').querySelector('button.commander-card');
+  const main = get('groups').querySelector('button.tile');
+  assert.equal(commander.disabled,true);
+  commander.click();
+  get('commanders').children[0].click();
+  assert.ok(!get('card-modal').open);
+  assert.equal(get('swap-outgoing').children.length,0);
+  main.click();
+  get('open-swap').click();
+  await wait();
+  assert.equal(get('swap-outgoing').children.length,1);
+  assert.match(get('swap-outgoing').querySelector('img.swap-thumb-img').src, /^blob:/);
+  assert.equal(main.attrs['aria-pressed'],'true');
+  assert.equal(field('out','dest').value,'idle_proxy');
+  assert.equal(get('swap-out').children.length,1);
+  changeSwap(field('out','qty'),2);
+  get('group').value = 'flat';
+  get('group').onchange();
+  get('text').click();
+  const listMain = get('groups').querySelector('.list').children[1];
+  assert.equal(listMain.attrs['aria-pressed'],'true');
+  main.click();
+  assert.equal(field('out','qty').value,'2');
+  field('out','remove').click();
+  assert.equal(listMain.attrs['aria-pressed'],'false');
+  pick('out');
+  pick('in');
+  await get('swap-preview').click();
+  assert.equal(get('swap-confirm').disabled,false);
+  listMain.click();
+  assert.equal(get('swap-confirm').disabled,true);
+  assert.equal(get('swap-summary').hidden,true);
+  assert.equal(get('swap-outgoing').children.length,0);
+  assert.ok(requests.every(r => r.dry_run));
+  const escape = extra => listeners.get('keydown')({key:'Escape',preventDefault(){},...extra});
+  escape({isComposing:true});
+  escape({keyCode:229});
+  escape({defaultPrevented:true});
+  assert.equal(drawer.open,true);
+  escape();
+  assert.equal(drawer.open,false);
+  assert.equal(get('open-swap').focused,true);
+  assert.equal(listMain.attrs['aria-pressed'],undefined);
+  assert.equal(get('deck-select').disabled,false);
+  assert.equal(get('export-text').disabled,false);
+  assert.equal(calls.filter(u => u.pathname === '/api/deck').length,1);
+  listMain.click();
+  assert.equal(get('card-modal').open,true);
+});
+
+test('宽屏点击牌格沿用预演和修订号，写入时禁用选牌和 Esc，回读后才恢复入口', async () => {
+  let finish;
+  const detail = editable();
+  detail.cards.push(slot('Forest','地牌',0));
+  const { get, pick, listeners, requests, calls } = await swapPanel(detail, body =>
+    body.dry_run ? preview(body) : new Promise(resolve => { finish = () => resolve(reply({deck_edit_revision:nextRevision})); }),
+    {width:1360});
+  const [first,second] = get('groups').querySelector('.grid').children;
+  first.click();
+  pick('in','Forest');
+  assert.equal(requests.length,0);
+  await get('swap-preview').click();
+  assert.deepEqual(requests[0].outgoing,[{en_name:'Island',role:'main',qty:1,out_dest:'binder'}]);
+  const writing = get('swap-confirm').click();
+  assert.ok(first.disabled && second.disabled && get('swap-fields').disabled);
+  first.click();
+  second.click();
+  listeners.get('keydown')({key:'Escape',preventDefault(){}});
+  assert.equal(get('swap-modal').open,true);
+  assert.equal(get('swap-outgoing').children.length,1);
+  assert.match(get('swap-outgoing').textContent,/Island/);
+  assert.equal(requests.length,2);
+  assert.deepEqual(requests[1],{...requests[0],dry_run:false,expected_revision:revision,skip_enrich:true});
+  finish();
+  await writing;
+  assert.equal(get('swap-modal').open,false);
+  assert.equal(get('open-swap').disabled,false);
+  assert.equal(calls.filter(u => u.pathname === '/api/deck').length,2);
+  assert.equal(get('groups').querySelector('.tile').disabled,false);
+});
+
+test('窄屏换牌抽屉保留双侧查询、主牌选择、同侧去重、张数平衡和删除', async () => {
+  assert.match(html,/<button id="open-swap"[^>]*\saria-label="预演换牌"[^>]*>.*预演换牌<\/button>\s*<button id="export-text"/);
   assert.match(html,/<dialog id="swap-modal" aria-labelledby="swap-heading">/);
-  assert.match(asset('decks.css'),/\.swap-columns \{ display:grid; grid-template-columns:repeat\(2,/);
-  assert.match(asset('decks.css'),/@media \(max-width:720px\) \{\s*\.swap-columns \{ grid-template-columns:minmax\(0,1fr\)/);
+  assert.match(html,/class="swap-sides"[\s\S]*id="swap-out-search"[\s\S]*id="swap-search"/);
+  assert.match(asset('decks.css'),/@media \(max-width:899px\)[\s\S]*#swap-modal:modal\s*\{[^}]*width:100%/);
   const detail = editable({qty:2,zh_name:'海岛'});
   detail.cards.push(slot('Commander','主将',4,{role:'commander'}));
   const {get,field,pick,requests} = await swapPanel(detail);
+  assert.equal(get('swap-modal').shownAs, 'modal');
+  assert.equal(get('swap-pick-hint').hidden, true);
   for (const side of ['out','in']) {
     assert.deepEqual(get('swap-' + side).children.map(o => o.value),['','Island']);
     pick(side,'Commander');
@@ -2234,6 +2453,7 @@ test('单卡弹窗「更换此牌」权限边界、预填换出、聚焦搜索�
   const panel = await startPanel(
     { ...editable(), cards: deckCards },
     {
+      width:1360,
       deckDetail: () => {
         if (failReload) throw Error('回读断开');
         return { ...editable(), cards: deckCards, stats: deckStats(deckCards) };
@@ -2254,6 +2474,9 @@ test('单卡弹窗「更换此牌」权限边界、预填换出、聚焦搜索�
   assert.equal(get('swap-slot').hidden, false);
   get('swap-slot').click();
   assert.equal(get('swap-modal').open, true);
+  assert.equal(get('swap-modal').shownAs, 'modal');
+  assert.equal(get('card-modal').open, true);
+  assert.equal(get('swap-pick-hint').hidden, true);
   assert.equal(get('swap-outgoing').children.length, 1);
   assert.match(get('swap-outgoing').textContent, /海岛.*Island/);
   assert.equal(get('swap-search').focused, true);

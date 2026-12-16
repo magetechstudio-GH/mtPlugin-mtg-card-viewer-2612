@@ -13,6 +13,8 @@
   <script src="/mana_symbols.js" defer></script>
   <script src="/keyword_tooltips.js" defer></script>
   <script src="/card_detail.js" defer></script>
+  <script src="/binder_motion.js" defer></script>
+  <script src="/binder_pockets.js" defer></script>
   <script src="/binders.js" defer></script>
 </head><body>
   <section id="server-offline" class="notice server-offline" role="alert" hidden>本地查牌服务已断开，正在尝试自动重连（未保存草稿已保留）。刷新浏览器无法唤醒已退出的服务，请在对话中调用一次查牌或牌册状态工具。原端口恢复后本页将自动重连；若端口已更换，请使用工具返回的新面板链接。</section>
@@ -21,9 +23,7 @@
 </section>
 <header class="toolbar"><div class="toolbar-inner">
   <nav class="nav-tabs" aria-label="页面切换"><a id="nav-card" class="nav-tab" href="/">单卡</a><a id="nav-decks" class="nav-tab" href="/decks">套牌</a><span class="nav-tab" aria-current="page">牌册</span></nav>
-  <label class="deck-picker"><span class="sr-only">牌册</span><select id="binder-select" aria-label="选择牌册"></select></label>
-  <button id="new-binder" disabled>+ 新建牌册</button><button id="edit-binder" disabled>⚙ 牌册设置</button>
-  <button id="add-card" disabled>+ 添加牌张</button><button id="reload">刷新</button><button id="theme">主题</button>
+  <button id="reload">刷新</button><button id="theme">主题</button>
   <button type="button" id="panel-fullscreen" hidden>大屏展开</button>
   <small id="fullscreen-status" role="status" hidden></small>
 </div></header>
@@ -33,13 +33,23 @@
   <p id="migration-banner" class="notice" hidden>当前牌库为 Schema v4，只读浏览已启用。请运行 schema migrate --apply 升级至 Schema v5 后编辑。</p>
   <p id="external-update-banner" class="notice" role="status" hidden>外部数据已更新，保存时将自动核对冲突</p>
   <p id="decks-pool-notice" class="notice" hidden>套牌池由「我的套牌」中正版、代牌与在途牌张实时同步，仅供浏览；如需调整请前往对应套牌页或使用 CLI。</p>
-  <h1 id="scope-title">我的牌册</h1><p id="binder-status" role="status"></p>
-  <div class="bar view-controls">
-    <div class="segments" aria-label="浏览方式"><button id="view-list">文字列表</button><button id="view-grid">卡图网格</button><button id="view-binder">牌册模拟</button></div>
-    <label>分组 <select id="group"><option value="location">按位置/页码</option><option value="mana">按法术力值</option><option value="category">按类别</option><option value="color">按颜色</option><option value="flat">平铺</option></select></label>
-    <input id="search" type="search" aria-label="搜索馆藏" placeholder="搜索牌名、版本、备注（/）">
+  <div class="binder-tools bar">
+    <div class="scope-tabs" role="group" aria-label="馆藏范围">
+      <button id="scope-pool">未入册</button><button id="scope-decks">套牌池 · 只读</button><button id="scope-all">全部馆藏</button>
+    </div>
+    <label class="book-picker"><span>牌册目录</span><select id="binder-select" aria-label="选择实体牌册或馆藏范围"></select></label>
+    <button id="new-binder" disabled>＋ 新建牌册</button><button id="edit-binder" disabled>牌册设置</button>
+    <button id="add-card" disabled>＋ 添加牌张</button>
   </div>
-  <section class="panel filter-panel" aria-label="馆藏筛选">
+  <div class="bar view-controls">
+    <h1 id="scope-title">我的牌册</h1><span id="scope-count"></span>
+    <input id="search" type="search" aria-label="搜索馆藏" placeholder="搜索牌名、版本、备注（/）">
+    <button id="filter-toggle" aria-controls="filter-panel" aria-expanded="false">筛选</button>
+    <label id="group-label"><select id="group" aria-label="分组"><option value="location">按位置/页码</option><option value="mana">按法术力值</option><option value="category">按类别</option><option value="color">按颜色</option><option value="flat">平铺</option></select></label>
+    <div class="segments" aria-label="浏览方式"><button id="view-grid">网格</button><button id="view-list">列表</button><button id="view-binder">册页</button></div>
+  </div>
+  <p id="binder-status" role="status"></p>
+  <section class="filter-panel" id="filter-panel" aria-label="馆藏筛选" hidden>
     <div class="bar"><span>标识色</span><div id="colors" class="bar"></div>
       <select id="color-mode" aria-label="标识色匹配方式"><option value="include">包含</option><option value="exact">精确</option><option value="subset">指挥官子集</option></select>
       <small id="color-hint" hidden>无色牌在子集模式下已自动包含</small></div>
@@ -49,13 +59,13 @@
     <div class="bar"><div id="quick" class="bar"></div><button id="clear">清除筛选</button><span id="shown" role="status"></span></div>
   </section>
   <section id="pager" class="bar" aria-label="牌册翻页" hidden>
-    <button id="prev-page">上一页 ←</button><select id="page-select" aria-label="跳至页码"></select><button id="next-page">下一页 →</button>
+    <button id="prev-page">← 上页</button><select id="page-select" aria-label="跳至页码"></select><button id="next-page">下页 →</button>
     <select id="spread-mode" aria-label="翻页方式"><option value="single">单页</option><option value="spread">双页对开 1-2</option><option value="book">封面首页 1 / 2-3</option></select>
-    <label><input type="checkbox" id="hit-pages">仅看含筛选命中页</label>
+    <label><input type="checkbox" id="hit-pages">仅命中页</label>
   </section>
   <div id="groups"></div>
 </main>
-<aside id="draft-bar" hidden><div class="bar"><strong id="draft-count"></strong><button id="draft-preview">查看变更并确认保存</button><button id="draft-discard">放弃修改</button></div></aside>
+<aside id="draft-bar" hidden><div class="bar"><strong id="draft-count"></strong><button id="draft-undo">撤销</button><button id="draft-preview">查看变更并确认</button><button id="draft-discard">放弃修改</button></div></aside>
 <dialog id="binder-modal" aria-labelledby="binder-heading"><form id="binder-form">
   <h2 id="binder-heading">新建牌册</h2><label>名称<input id="binder-name" maxlength="64" required></label>
   <div class="bar" id="presets" aria-label="格位预设"></div>
@@ -63,7 +73,7 @@
   <label>备注<input id="binder-notes" maxlength="500"></label>
   <div id="layout-controls"><label>布局<select id="layout"><option value="preserve">保留原页格</option><option value="reflow">按序整格重排</option></select></label>
     <label>超出容量<select id="overflow"><option value="reject">禁止缩容</option><option value="pool">超界牌移回未入册牌仓</option></select></label></div>
-  <p id="capacity-warning" role="status"></p><div class="bar"><button type="submit">加入草稿</button><button type="button" data-close="binder-modal">取消</button><button type="button" id="delete-binder">删除牌册</button></div>
+  <p id="capacity-warning" role="status"></p><div class="bar"><button type="submit" id="binder-submit">加入草稿</button><button type="button" data-close="binder-modal">取消</button><button type="button" id="delete-binder">删除牌册</button></div>
 </form></dialog>
 <dialog id="entry-modal" aria-labelledby="entry-heading"><form id="entry-form">
   <h2 id="entry-heading">添加牌张</h2>
@@ -77,12 +87,33 @@
   <p id="occupants"></p><label>条目备注<input id="note" maxlength="300"></label><p id="entry-error" role="alert"></p>
   <div class="bar"><button type="submit">加入草稿</button><button type="button" data-close="entry-modal">取消</button></div>
 </form></dialog>
-<dialog id="slot-modal" aria-labelledby="slot-heading"><section class="dialog-content"><h2 id="slot-heading"></h2><ol id="slot-entries"></ol><div class="bar"><button id="slot-add">+ 向此格加牌</button><button data-close="slot-modal">完成</button></div></section></dialog>
+<dialog id="slot-modal" aria-labelledby="slot-heading">
+  <section class="tray-pane">
+    <div class="pocket-bar">
+      <h2 id="slot-heading" tabindex="-1"></h2>
+      <button id="pocket-add">＋ 加牌</button><button id="slot-add">新录入</button>
+      <button id="slot-close" aria-label="收起格位">收起 ×</button>
+    </div>
+    <div class="grid-wrap"><div id="tray-grid" class="tray-grid"></div></div>
+    <div class="pocket-bar tray-footer">
+      <span id="pocket-message" role="status"></span>
+      <button id="slot-undo">撤销</button><button id="edit-stack" aria-expanded="false" aria-controls="slot-entries">整理条目</button>
+    </div>
+    <ol id="slot-entries" hidden></ol>
+  </section>
+  <section class="warehouse" id="warehouse" aria-label="从未入册牌仓选择" hidden>
+    <div class="pocket-bar"><h2>未入册牌仓</h2><button id="cancel-pick">取消</button></div>
+    <p id="pick-intent"></p>
+    <input type="search" id="stock-search" placeholder="搜索未入册牌张或版本" aria-label="搜索未入册牌张或版本">
+    <div id="stock-grid" class="stock-grid"></div>
+    <div class="pocket-bar"><span id="pick-status" role="status"></span><button id="pick-new">新录入</button><button id="confirm-pick" disabled>确认替换</button></div>
+  </section>
+</dialog>
 <dialog id="save-modal" aria-labelledby="save-heading"><section class="dialog-content"><h2 id="save-heading">确认牌册变更</h2><p id="save-status" role="status"></p><button id="save-token-reload" type="button" hidden>刷新页面同步令牌</button><ol id="save-details"></ol><div id="save-conflicts"></div>
   <div class="bar"><button id="confirm-save" disabled>确认写入</button><button id="retry-preview">重新预览</button><button data-close="save-modal">返回</button></div></section></dialog>
 <dialog id="card-modal" aria-labelledby="title">
   <nav class="modal-nav"><button id="previous" aria-label="上一张">←</button><span id="position"></span><button id="next" aria-label="下一张">→</button>
-    <button id="refresh">刷新单卡</button>
+    <small id="preview-print"></small><button id="refresh">刷新单卡</button>
     <a id="open-single" class="modal-link" hidden>在单卡页打开 ↗</a>
     <button id="edit-current">编辑此条</button><button id="dismiss" aria-label="关闭单卡">关闭 ×</button></nav>
   <p id="status" role="status"></p>
