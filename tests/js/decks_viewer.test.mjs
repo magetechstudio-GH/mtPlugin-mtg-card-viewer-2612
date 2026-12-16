@@ -20,9 +20,13 @@ const slot = (name, section, cmc, extra = {}) => ({ en_name:name, zh_name:'', qt
 
 test('大图弹窗提供关闭按钮并用独立容器包裹卡图', () => {
   assert.match(html, /<dialog id="lightbox" aria-label="卡图大图">\s*<button id="close" aria-label="关闭大图">关闭<\/button>\s*<div class="lightbox-stage">\s*<img id="large" class="card-art" alt="放大卡图">\s*<\/div>\s*<\/dialog>/);
-  const dialog = asset('decks.css').match(/#lightbox\s*\{([^}]+)\}/)?.[1];
+  const css = asset('decks.css');
+  const dialog = css.match(/#lightbox\s*\{([^}]+)\}/)?.[1];
   assert.match(dialog, /--lb-max-w:\s*min\(90vw,\s*calc\(96vw - 24px\)\)/);
   assert.match(dialog, /--lb-max-h:\s*min\(84vh,\s*calc\(96vh - 64px\)\)/);
+  const img = css.match(/#lightbox\s+img\s*\{([^}]+)\}/)?.[1];
+  assert.match(img, /max-width:\s*var\(--lb-max-w\)/);
+  assert.match(img, /max-height:\s*var\(--lb-max-h\)/);
 });
 
 test('法术力回退与投影统计，地面和非地 MDFC 分开计数', () => {

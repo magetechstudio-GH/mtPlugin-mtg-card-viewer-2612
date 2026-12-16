@@ -191,7 +191,7 @@ test('大图方向按布局、当前牌面和原图尺寸判定', () => {
   assert.equal(rotation({ layout: 'split', faces: [{}, { oracle_text: 'Draw a card.\nAftermath (Cast from your graveyard.)' }] }), 0);
   for (const layout of ['flip', 'modal_dfc', 'adventure', 'normal']) assert.equal(rotation({ layout }), 0, layout);
   assert.equal(rotation(null), 0);
-  for (const card of [split, battle]) {
+  for (const card of [split, battle, { layout: 'room' }]) {
     assert.equal(rotation(card, 0, { naturalWidth: 680, naturalHeight: 488 }), 0);
     assert.equal(rotation(card, 0, { naturalWidth: 488, naturalHeight: 680 }), 90);
     assert.equal(rotation(card, 0, { naturalWidth: 0, naturalHeight: 0 }), 90);

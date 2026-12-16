@@ -39,7 +39,7 @@ window.MTGCardDetail = (() => {
     if (img && img.naturalWidth > 0 && img.naturalHeight > 0 && img.naturalWidth > img.naturalHeight) return 0;
     if (!card) return 0;
     const f = card.faces?.[faceIndex] ?? card.faces?.[0];
-    if (card.layout === 'planar') return 90;
+    if (card.layout === 'planar' || card.layout === 'room') return 90;
     if (card.layout === 'split') {
       if (Array.isArray(card.faces) && card.faces.length > 1 &&
           card.faces.slice(1).some(face => /(?:^|\n)Aftermath\b/i.test(face?.oracle_text || ''))) return 0;
