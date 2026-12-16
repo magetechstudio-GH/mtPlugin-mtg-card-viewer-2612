@@ -16,67 +16,98 @@
     <p id="singleton-dormant-text">单卡查牌页面已在新标签页打开，本页已停用。</p>
     <button id="singleton-reclaim" type="button">在此接管为唯一页面</button>
   </section>
-  <header>
-    <p id="conflict" role="alert" hidden>该链接属于另一项目，请在当前对话重新打开</p>
-    <div class="bar">
+  <header class="toolbar">
+    <div class="toolbar-inner">
       <nav class="nav-tabs" aria-label="页面切换"><span id="card-tab" class="nav-tab" aria-current="page">单卡</span><a id="nav-decks" class="nav-tab" href="/decks">套牌</a><a id="nav-binders" class="nav-tab" href="/binders">牌册</a></nav>
-      <input id="search" type="search" autocomplete="off" placeholder="搜中 / 英文牌名（/）" aria-label="搜索中英牌名" role="combobox" aria-autocomplete="list" aria-controls="suggestions" aria-expanded="false">
-      <button id="refresh">刷新</button>
-      <button id="theme">切换主题</button>
+      <button id="refresh" type="button" title="刷新">刷新</button>
+      <button id="theme" type="button">切换主题</button>
       <button type="button" id="panel-fullscreen" hidden>大屏展开</button>
       <small id="fullscreen-status" role="status" hidden></small>
     </div>
-    <div id="suggestions" role="listbox" hidden></div>
   </header>
+  <p id="conflict" role="alert" hidden>该链接属于另一项目，请在当前对话重新打开</p>
   <main>
-    <details id="paste"><summary>粘贴提牌</summary>
-      <textarea id="paste-text" aria-label="含牌名的对话或牌表"></textarea>
-      <button id="extract">提取牌名</button> <span id="paste-result" role="status"></span>
-    </details>
-    <details id="conversation">
-      <summary>本对话提及 (<span id="count">0</span>)</summary>
-      <div class="bar filters">
-        <select id="sort" aria-label="排列顺序"><option value="recent">最近提及</option><option value="order">对话顺序</option></select>
-        <label><input id="owned" type="checkbox"> 仅看已持有</label>
+    <aside class="rail" aria-label="查牌与本对话提及">
+      <div class="search-box">
+        <svg aria-hidden="true" width="17" height="17" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m13 13 4 4"/></svg>
+        <input id="search" type="search" autocomplete="off" placeholder="搜索中英文牌名" title="搜索中英文牌名 (/)" aria-label="搜索中英牌名" aria-keyshortcuts="/" role="combobox" aria-autocomplete="list" aria-controls="suggestions" aria-expanded="false">
+        <kbd aria-hidden="true">/</kbd>
+        <div id="suggestions" role="listbox" hidden></div>
       </div>
-      <div id="mentions"></div>
-      <p id="list-status" role="status"></p>
-    </details>
-    <p id="status" role="status"></p>
-    <article id="detail" hidden>
-      <section class="hero">
-        <button id="zoom" aria-label="放大卡图"><img id="art" class="card-art" alt=""></button>
-        <div class="hero-meta">
-          <div>
-            <h1 id="title"></h1>
-            <div class="hero-sub"><span id="subtitle"></span><span id="mana" hidden></span></div>
-          </div>
-          <p id="type-line" class="type-line"></p>
-          <div id="traits"></div>
-          <div class="hero-controls">
-            <div class="segments" role="group" aria-label="卡图语言"><button id="art-printing" hidden>牌册版本</button><button id="art-en">英文卡图</button><button id="art-zh">中文卡图</button></div>
-            <div class="bar actions"><button id="flip" hidden>🔄 翻转</button><a id="external" target="_blank" rel="noopener noreferrer">Scryfall ↗</a></div>
-          </div>
-        </div>
-      </section>
-      <section class="panel" id="rules">
-        <div class="bar"><h2>规则说明</h2><div class="segments" role="group" aria-label="规则语言"><button data-mode="zh">中文</button><button data-mode="en">英文</button></div><button id="copy">复制</button></div>
-        <div id="rule-text"></div><small id="copy-status" role="status"></small>
-      </section>
-      <details id="rulings-box" class="panel rulings-box">
-        <summary class="rulings-toggle">
-          <span id="rulings-label">展开规则</span>
-          <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8z M14 3v5h5 M9 12h6 M9 16h6"/>
-          </svg>
+      <details id="conversation">
+        <summary title="本对话提及 · 排序和筛选">
+          <span class="rail-label">本对话提及</span><span id="count">0</span>
+          <svg aria-hidden="true" width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2 6h4m4 0h8M2 14h8m4 0h4"/><circle cx="8" cy="6" r="2"/><circle cx="12" cy="14" r="2"/></svg>
+          <span class="rail-label">筛选<span class="paste-label"> · 粘贴</span></span>
         </summary>
-        <div id="rulings-list" aria-live="polite"></div>
+        <div class="bar filters">
+          <select id="sort" aria-label="排列顺序"><option value="recent">最近提及</option><option value="order">对话顺序</option></select>
+          <label><input id="owned" type="checkbox"> 仅看已持有</label>
+        </div>
+        <details id="paste"><summary>粘贴提牌</summary>
+          <textarea id="paste-text" rows="3" aria-label="含牌名的对话或牌表"></textarea>
+          <button id="extract">提取牌名</button> <span id="paste-result" role="status"></span>
+        </details>
       </details>
-      <section class="panel">
-        <div class="bar"><h2>我的牌册资产</h2><span id="ownership"></span><button id="stock">刷新库存</button></div>
-        <div id="assets"></div>
-      </section>
-    </article>
+      <div id="mentions" role="group" aria-label="本对话提及的牌"></div>
+      <p id="list-status" role="status"></p>
+    </aside>
+    <div class="stage">
+      <p id="status" role="status"></p>
+      <button id="start-search" type="button" hidden>查找一张牌 <kbd>/</kbd></button>
+      <article id="detail" aria-labelledby="title" hidden>
+        <section class="hero" aria-label="卡图">
+          <div class="segments art-languages" role="group" aria-label="卡图语言"><button id="art-printing" hidden>牌册版本</button><button id="art-en">英文卡图</button><button id="art-zh">中文卡图</button></div>
+          <div class="art-frame">
+            <button id="zoom" aria-label="放大卡图" title="放大卡图"><img id="art" class="card-art" alt=""></button>
+            <span class="art-missing">暂无卡图</span>
+          </div>
+          <button id="previous" class="card-step" aria-label="上一张提及的牌" title="上一张提及的牌" hidden></button>
+          <div class="bar actions">
+            <span id="ownership"></span>
+            <button id="flip" aria-keyshortcuts="f" title="翻转卡面 (F)" hidden>翻转</button>
+          </div>
+          <button id="next" class="card-step" aria-label="下一张提及的牌" title="下一张提及的牌" hidden></button>
+        </section>
+        <div class="card-info">
+          <div class="card-heading">
+            <h1 id="title"></h1>
+            <span id="mana" title="法术力费用" hidden></span>
+          </div>
+          <p id="subtitle" lang="en"></p>
+          <section class="panel" aria-label="牌面资料">
+            <div class="facts">
+              <p id="type-line" class="type-line"></p>
+              <div id="traits"></div>
+            </div>
+            <div id="rules" role="region" aria-label="规则说明">
+              <div id="rule-text"></div>
+              <div class="rule-actions">
+                <details id="rulings-box" class="rulings-box">
+                  <summary class="rulings-toggle" title="官方规则裁定">
+                    <span id="rulings-label">展开规则</span>
+                  </summary>
+                  <div id="rulings-list" aria-live="polite"></div>
+                </details>
+                <div class="bar rule-controls">
+                  <div class="segments" role="group" aria-label="规则语言"><button data-mode="zh">中文</button><button data-mode="en">英文</button></div>
+                  <button id="copy" aria-label="复制规则" title="复制规则"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="7" y="7" width="10" height="10" rx="2"/><path d="M4 13H3V3h10v1"/></svg></button>
+                </div>
+              </div>
+              <small id="copy-status" role="status"></small>
+            </div>
+          </section>
+          <section class="holdings" aria-label="我的牌册资产">
+            <div class="bar">
+              <h2><svg aria-hidden="true" width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"><path d="m10 2 8 4v8l-8 4-8-4V6Zm0 16v-8L2 6m8 4 8-4"/></svg>持有位置</h2>
+              <a id="external" target="_blank" rel="noopener noreferrer" hidden>Scryfall ↗</a>
+              <button id="stock">刷新库存</button>
+            </div>
+            <div id="assets"></div>
+          </section>
+        </div>
+      </article>
+    </div>
   </main>
   <dialog id="lightbox" aria-label="卡图大图"><button id="close" aria-label="关闭大图">关闭</button><img id="large" class="card-art" alt="放大卡图"></dialog>
   <script src="/viewer_connection.js"></script>

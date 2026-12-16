@@ -438,7 +438,7 @@ export class VaultClient {
       const actual = data?.card?.en_name?.toLowerCase();
       if (!data?.ambiguous && actual && (data.card.zh_name?.replace(/\*+$/, '') === query || actual === key || actual.split(' // ')[0] === key || key.split(' // ')[0] === actual)) {
         const card = data.card;
-        Object.assign(value, { found: true, zh_name: (card.zh_name || '').replace(/\*+$/, ''), mana_cost: card.mana_cost,
+        Object.assign(value, { found: true, en_name: card.en_name, zh_name: (card.zh_name || '').replace(/\*+$/, ''), mana_cost: card.mana_cost,
           is_game_changer: card.is_game_changer === 1, color_identity: card.color_identity || '',
           binder_entries: data.binder_entries || [], binder_items: data.binder_items || [], idle_proxies: data.idle_proxies || [],
           unbound_transit_printings: data.unbound_transit_printings || [],

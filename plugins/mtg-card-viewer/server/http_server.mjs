@@ -10,6 +10,7 @@ import { tokenMatches } from '../core/payload_utils.mjs';
 const pages = new Map([['/', '/index.html'], ['/decks', '/decks.html'], ['/binders', '/binders.html']]);
 const csp = "default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; script-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-src 'none'";
 const assets = new Map([['/styles.css', 'text/css'], ['/app.js', 'application/javascript'],
+  ['/binder_pockets.js', 'application/javascript'], ['/binder_motion.js', 'application/javascript'],
   ['/mana_symbols.js', 'application/javascript'], ['/keyword_tooltips.js', 'application/javascript'],
   ['/card_detail.js', 'application/javascript'],
   ['/viewer_fullscreen.js', 'application/javascript'],
@@ -282,10 +283,11 @@ export async function startHttp({ projectId, api, token = randomBytes(32).toStri
       }
     }
     const isMedia = path === '/api/image' || path === '/api/symbol';
-    const mediaRequest = isMedia ? new AbortController() : null;
+    const isSearch = req.method === 'GET' && path === '/api/search';
+    const mediaRequest = (isMedia || isSearch) ? new AbortController() : null;
     let mediaTimeout, mediaTimedOut = false, clientClosed = false;
     if (mediaRequest) {
-      mediaTimeout = setTimeout(() => { mediaTimedOut = true; mediaRequest.abort(); }, 12000);
+      if (isMedia) mediaTimeout = setTimeout(() => { mediaTimedOut = true; mediaRequest.abort(); }, 12000);
       res.once('close', () => { clearTimeout(mediaTimeout); clientClosed = true; mediaRequest.abort(); });
     }
     let input = query;
@@ -308,7 +310,10 @@ export async function startHttp({ projectId, api, token = randomBytes(32).toStri
     } catch (error) {
       clearTimeout(mediaTimeout);
       if (vaultWrite) return sendError(res, error);
-      if (!mediaRequest) throw error;
+      if (!isMedia) {
+        if (isSearch && (clientClosed || res.destroyed)) return;
+        throw error;
+      }
       if (clientClosed || res.destroyed) return;
       // 媒体下载内部另有 12 秒 AbortSignal.timeout，与这里的定时器存在竞态，两侧的超时都要认。
       if (error?.name === 'TimeoutError' || (mediaTimedOut && error?.name === 'AbortError')) {

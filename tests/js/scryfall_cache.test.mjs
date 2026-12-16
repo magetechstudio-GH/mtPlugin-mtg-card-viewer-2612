@@ -2882,3 +2882,263 @@ test('符号流声明或实读超限立即取消，坏图和网络失败冷却�
   assert.equal(calls.length, 6);
   assert.deepEqual(await client.getSymbolSvg('W', { refresh: true }), svgBytes);
 });
+
+test('远端中文搜索与 fuzzyNamed 输入清洗、颜色归一化与错误降级', async t => {
+  const { client } = setup(t, url => {
+    if (url.hostname === 'mtgch.com' && url.pathname === '/api/v2/result') {
+      return {
+        items: [
+          { oracle_id: id, name: 'Sol Ring', zhs_oracle: { name: '阳光戒*' }, color_identity: [] },
+          { oracle_id: id, name: 'Bad\x00Name' + 'x'.repeat(210), zhs_oracle: { name: '超长' }, color_identity: ['U'] },
+          { oracle_id: id, name: 'Lightning Bolt', zhs_card: { name: '闪电击' }, color_identity: ['R', 'INVALID'] },
+        ],
+      };
+    }
+    if (url.pathname === '/cards/named' && url.searchParams.get('fuzzy') === 'rhystic stdy') {
+      return { name: 'Rhystic Study', color_identity: ['U'] };
+    }
+    if (url.pathname === '/cards/named') return new Response(null, { status: 404 });
+    return null;
+  });
+  const zh = await client.searchChinese('阳光');
+  assert.deepEqual(zh, [
+    { en_name: 'Sol Ring', zh_name: '阳光戒', color_identity: 'C', source: 'mtgch' },
+    { en_name: 'Lightning Bolt', zh_name: '闪电击', color_identity: '', source: 'mtgch' },
+  ]);
+  assert.deepEqual(await client.fuzzyNamed('rhystic stdy'), {
+    en_name: 'Rhystic Study', zh_name: '', color_identity: 'U', source: 'scryfall',
+  });
+  assert.equal(await client.fuzzyNamed('no-such-card-xyz'), null);
+});
+
+test('/api/search 跨来源排序：20 条本地弱模糊不截断远端精确命中，纯标点/短查询不发远端，两阶段双面牌防歧义且不覆盖本地可信字段', async t => {
+  const { client, store } = setup(t, assert.fail);
+  const weakCards = Array.from({ length: 22 }, (_, i) => ({
+    en_name: `Alpha Beta Gamma ${String.fromCharCode(65 + (i % 26))} Card`,
+    zh_name: '',
+  }));
+  const vault = {
+    version: 1,
+    dictionary: [
+      ...weakCards,
+      { en_name: 'Twin // One', zh_name: '双面一', color_identity: 'W', in_vault_hint: 'owned', is_game_changer: true },
+    ],
+  };
+  const session = { id: 'abcdef12', state: { version: 1 }, getFocus: () => ({ card: null, seq: 0 }), listMentions: () => [] };
+  client.ensureCatalogNames = async () => [];
+  let autoCalls = 0, fuzzyCalls = 0, zhCalls = 0;
+  client.autocomplete = async q => {
+    autoCalls++;
+    if (q === 'abgc') return [{ en_name: 'Abgc', zh_name: '', color_identity: 'U', source: 'scryfall' }];
+    if (q === 'Twin') return [
+      { en_name: 'Twin', zh_name: '', color_identity: '', source: 'scryfall' },
+      { en_name: 'Twin // Two', zh_name: '', color_identity: 'B', source: 'scryfall' },
+      { en_name: 'Twin // One', zh_name: '远端覆盖', color_identity: 'R', source: 'scryfall' },
+    ];
+    return [];
+  };
+  client.fuzzyNamed = async q => {
+    fuzzyCalls++;
+    if (q === 'rhystic stdy') return { en_name: 'Rhystic Study', zh_name: '', color_identity: 'U', source: 'scryfall' };
+    return null;
+  };
+  client.searchChinese = async q => {
+    zhCalls++;
+    return [{ en_name: 'Sol Ring', zh_name: '阳光戒', color_identity: 'C', source: 'mtgch' }];
+  };
+  const call = routes({ store, scryfall: client, vault, session });
+
+  // Punctuation / control / short query guard: zero remote calls
+  for (const q of ['---', '///', '***', '###', '；；', '（）', '\u0085\u0085', 'a', '测']) {
+    const res = await call('search', { q });
+    assert.deepEqual(res.results, q === '测' || q === 'a' ? res.results : [], JSON.stringify(q));
+  }
+  assert.equal(autoCalls, 0);
+  assert.equal(fuzzyCalls, 0);
+  assert.equal(zhCalls, 0);
+
+  // 22 weak local subsequence hits (strongCount=0) + 1 remote exact hit -> remote exact ranks #1
+  const ranked = await call('search', { q: 'abgc' });
+  assert.equal(ranked.results[0].en_name, 'Abgc');
+  assert.equal(ranked.results.length, 20);
+
+  // Typo fallback invokes fuzzyNamed when autocomplete returns []
+  const fuzzyBefore = fuzzyCalls;
+  const typo = await call('search', { q: 'rhystic stdy' });
+  assert.equal(typo.results[0].en_name, 'Rhystic Study');
+  assert.equal(fuzzyCalls, fuzzyBefore + 1);
+
+  // Chinese search invokes searchChinese
+  const zhRes = await call('search', { q: '阳光戒' });
+  assert.equal(zhRes.results[0].en_name, 'Sol Ring');
+  assert.equal(zhCalls, 1);
+
+  // Two-phase DFC dedup: local Twin // One + remote Twin & Twin // Two -> Twin is NOT silently merged, local trusted fields preserved
+  const twinRes = await call('search', { q: 'Twin' });
+  const names = twinRes.results.map(r => r.en_name);
+  assert.ok(names.includes('Twin // One'));
+  assert.ok(names.includes('Twin // Two'));
+  assert.ok(names.includes('Twin'));
+  const localOne = twinRes.results.find(r => r.en_name === 'Twin // One');
+  assert.equal(localOne.zh_name, '双面一');
+  assert.equal(localOne.color_identity, 'W');
+  assert.equal(localOne.in_vault_hint, 'owned');
+  assert.equal(localOne.is_game_changer, true);
+});
+
+test('/api/search 旧库单斜杠全名保留原键和 GC，多个背面不吸收短名', async t => {
+  const { client, store } = setup(t, assert.fail);
+  const vault = { version: 1, dictionary: [{ en_name: 'Twin / One', is_game_changer: true }] };
+  client.ensureCatalogNames = async () => [];
+  client.autocomplete = async q => [{ en_name: 'Twin' }, { en_name: q === 'Twin' ? 'Twin // One' : 'Twin // Two' }];
+  const call = routes({ store, scryfall: client, vault, session: {} });
+  const unique = await call('search', { q: 'Twin' });
+  assert.deepEqual(unique.results.map(c => [c.en_name, c.is_game_changer]), [['Twin / One', true]]);
+  const shared = await call('search', { q: 'Twin //' });
+  assert.deepEqual(shared.results.map(c => c.en_name).sort(), ['Twin', 'Twin / One', 'Twin // Two']);
+});
+
+test('/api/search 远端超时经 AbortSignal 取消且不写入缓存', async t => {
+  const { client, store } = setup(t, assert.fail);
+  const vault = { version: 1, dictionary: [{ en_name: 'Sol Ring', zh_name: '阳光戒' }] };
+  const session = { id: 'abcdef12', state: { version: 1 }, getFocus: () => ({ card: null, seq: 0 }), listMentions: () => [] };
+  client.ensureCatalogNames = async () => [];
+  let aborted = false, callCount = 0;
+  client.autocomplete = async (_q, opts) => {
+    callCount++;
+    if (callCount === 1) {
+      return new Promise((_, reject) => {
+        opts?.signal?.addEventListener('abort', () => { aborted = true; reject(Error('aborted')); });
+      });
+    }
+    return [{ en_name: 'Sol Talisman', zh_name: '', color_identity: 'C', source: 'scryfall' }];
+  };
+  client.fuzzyNamed = async () => null;
+  const call = routes({ store, scryfall: client, vault, session });
+  const timedOut = await call('search', { q: 'Sol Ta' });
+  assert.equal(aborted, true);
+  assert.deepEqual(timedOut.results, []);
+  // Second call is NOT polluted by cached empty timeout result
+  const recovered = await call('search', { q: 'Sol Ta' });
+  assert.equal(callCount, 2);
+  assert.equal(recovered.results[0].en_name, 'Sol Talisman');
+  assert.deepEqual(await call('search', { q: 'Sol Ta' }), recovered);
+  assert.equal(callCount, 2);
+});
+
+test('/api/search 本地短名与远端唯一全名合并去重，上游 TimeoutError 不缓存空结果，排队请求响应 AbortSignal', async t => {
+  // 1) Local short name + remote unique full name -> merged to single entry preserving local trusted metadata
+  const { client: c1, store: s1 } = setup(t, assert.fail);
+  const v1 = { version: 1, dictionary: [{ en_name: 'SoloFront', zh_name: '唯一正面', color_identity: 'G', in_vault_hint: 'owned', is_game_changer: true }] };
+  const sess = { id: 'abcdef12', state: { version: 1 }, getFocus: () => ({ card: null, seq: 0 }), listMentions: () => [] };
+  c1.ensureCatalogNames = async () => [];
+  c1.autocomplete = async () => [{ en_name: 'SoloFront // SoloBack', zh_name: '', color_identity: 'U', source: 'scryfall' }];
+  c1.fuzzyNamed = async () => null;
+  const call1 = routes({ store: s1, scryfall: c1, vault: v1, session: sess });
+  const merged = await call1('search', { q: 'SoloFront' });
+  assert.equal(merged.results.length, 1);
+  assert.equal(merged.results[0].en_name, 'SoloFront // SoloBack');
+  assert.equal(merged.results[0].zh_name, '唯一正面');
+  assert.equal(merged.results[0].in_vault_hint, 'owned');
+  assert.equal(merged.results[0].is_game_changer, true);
+
+  // 2) Upstream TimeoutError must NOT cache empty result
+  let attempts = 0;
+  const { client: c2, store: s2 } = setup(t, assert.fail);
+  c2.ensureCatalogNames = async () => [];
+  c2.autocomplete = async () => {
+    attempts++;
+    if (attempts === 1) throw Object.assign(new Error('timeout'), { name: 'TimeoutError' });
+    return [{ en_name: 'Mana Vault', zh_name: '', color_identity: 'C', source: 'scryfall' }];
+  };
+  c2.fuzzyNamed = async () => null;
+  const call2 = routes({ store: s2, scryfall: c2, vault: { version: 1, dictionary: [] }, session: sess });
+  assert.deepEqual((await call2('search', { q: 'Mana Va' })).results, []);
+  const second = await call2('search', { q: 'Mana Va' });
+  assert.equal(attempts, 2);
+  assert.equal(second.results[0].en_name, 'Mana Vault');
+
+  // 3) Real ScryfallClient queue wait honors AbortSignal immediately instead of waiting for blocked queue
+  const { client: c3 } = setup(t, () => ({ data: [] }));
+  let releaseTurn;
+  c3.turn = new Promise(resolve => { releaseTurn = resolve; });
+  const ac = new AbortController();
+  const start = performance.now();
+  setTimeout(() => ac.abort(new Error('budget')), 40);
+  await assert.rejects(c3.autocomplete('Second', { signal: ac.signal }), /budget/);
+  assert.ok(performance.now() - start < 500);
+  releaseTurn();
+});
+
+test('/api/search 共享在途任务首位断连不取消次位，原始查询缓存键隔离 Twin 与 Twin //，空远端仍归并本地唯一全名', async t => {
+  // 1) Shared inflight: aborting caller #1 must NOT cancel live caller #2
+  let resolveAuto;
+  const { client: c1, store: s1 } = setup(t, assert.fail);
+  const sess = { id: 'abcdef12', state: { version: 1 }, getFocus: () => ({ card: null, seq: 0 }), listMentions: () => [] };
+  c1.ensureCatalogNames = async () => [];
+  c1.autocomplete = async (_q, opts) => new Promise((resolve, reject) => {
+    opts?.signal?.addEventListener('abort', () => reject(Error('aborted')));
+    resolveAuto = () => resolve([{ en_name: 'Mana Vault', zh_name: '', color_identity: 'C', source: 'scryfall' }]);
+  });
+  c1.fuzzyNamed = async () => null;
+  const searchHandler = createApi({ store: s1, scryfall: c1, vault: { version: 1, dictionary: [] }, session: sess }).routes.get('GET /api/search');
+  const ac1 = new AbortController(), ac2 = new AbortController();
+  const p1 = searchHandler({ q: 'Mana Va' }, ac1.signal);
+  const p2 = searchHandler({ q: 'Mana Va' }, ac2.signal);
+  await new Promise(r => setImmediate(r));
+  ac1.abort();
+  resolveAuto();
+  const [r1, r2] = await Promise.all([p1, p2]);
+  assert.deepEqual(r1.results, []);
+  assert.equal(r2.results[0].en_name, 'Mana Vault');
+
+  // 1b) Last waiter disconnects -> inflight immediately evicted so next caller starts fresh and succeeds (no stale aborted reuse)
+  let seq1b = 0;
+  const { client: c1b, store: s1b } = setup(t, assert.fail);
+  c1b.ensureCatalogNames = async () => [];
+  c1b.autocomplete = async (_q, opts) => {
+    const id = ++seq1b;
+    if (id === 1) {
+      return new Promise((_, reject) => opts?.signal?.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' }))));
+    }
+    return [{ en_name: 'Mana Crypt', zh_name: '', color_identity: 'C', source: 'scryfall' }];
+  };
+  c1b.fuzzyNamed = async () => null;
+  const search1b = createApi({ store: s1b, scryfall: c1b, vault: { version: 1, dictionary: [] }, session: sess }).routes.get('GET /api/search');
+  const acOld = new AbortController();
+  const pOld = search1b({ q: 'Mana Cr' }, acOld.signal);
+  await new Promise(r => setImmediate(r));
+  acOld.abort();
+  const pFresh = search1b({ q: 'Mana Cr' });
+  const [rOld, rFresh] = await Promise.all([pOld, pFresh]);
+  assert.deepEqual(rOld.results, []);
+  assert.equal(rFresh.results[0].en_name, 'Mana Crypt');
+
+  // 2) Distinct raw query cache keys: empty result for 'Twin' must not mask 'Twin //'
+  const { client: c2, store: s2 } = setup(t, assert.fail);
+  c2.ensureCatalogNames = async () => [];
+  c2.autocomplete = async q => q === 'Twin' ? [] : [
+    { en_name: 'Twin // One', zh_name: '', color_identity: 'W', source: 'scryfall' },
+    { en_name: 'Twin // Two', zh_name: '', color_identity: 'B', source: 'scryfall' },
+  ];
+  c2.fuzzyNamed = async () => null;
+  const call2 = routes({ store: s2, scryfall: c2, vault: { version: 1, dictionary: [] }, session: sess });
+  assert.deepEqual((await call2('search', { q: 'Twin' })).results, []);
+  const slashRes = await call2('search', { q: 'Twin //' });
+  assert.deepEqual(slashRes.results.map(r => r.en_name).sort(), ['Twin // One', 'Twin // Two']);
+
+  // 3) Empty remote response still deduplicates local short name with local unique full DFC
+  const { client: c3, store: s3 } = setup(t, assert.fail);
+  c3.ensureCatalogNames = async () => [];
+  c3.autocomplete = async () => [];
+  c3.fuzzyNamed = async () => null;
+  const v3 = { version: 1, dictionary: [
+    { en_name: 'Solo', zh_name: '本地短名', in_vault_hint: 'owned' },
+    { en_name: 'Solo // Back', zh_name: '' },
+  ] };
+  const call3 = routes({ store: s3, scryfall: c3, vault: v3, session: sess });
+  const localDedup = await call3('search', { q: 'Solo' });
+  assert.equal(localDedup.results.length, 1);
+  assert.equal(localDedup.results[0].en_name, 'Solo // Back');
+  assert.equal(localDedup.results[0].in_vault_hint, 'owned');
+});

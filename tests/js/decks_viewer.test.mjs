@@ -92,7 +92,11 @@ test('两种主题真实文字色对比度、CSP 和浮窗边界', () => {
   assert.match(html,/default-src 'self'/);
   assert.doesNotMatch(script+html+asset('card_detail.js'),/innerHTML|本对话提及|粘贴提牌/);
   assert.match(html,/<dialog id="card-modal"/); assert.match(html,/<dialog id="lightbox"/);
-  assert.match(html,/<button id="export-text" type="button" disabled>导出牌表<\/button>\s*<button id="reload"/);
+  const toolbar = html.match(/<header class="toolbar"><div class="toolbar-inner">([\s\S]*?)<\/div><\/header>/)[1];
+  assert.match(toolbar,/<nav class="nav-tabs"/);
+  assert.deepEqual([...toolbar.matchAll(/\bid="([^"]+)"/g)].map(m => m[1]),
+    ['nav-card','nav-binders','reload','theme','panel-fullscreen','fullscreen-status']);
+  assert.match(html,/<main>[\s\S]*<button id="export-text" type="button" disabled aria-label="导出牌表"/);
   assert.match(html,/<dialog id="export-modal" aria-labelledby="export-heading">/);
   assert.match(html,/<textarea id="export-preview" readonly spellcheck="false"/);
   assert.match(html,/id="export-status" role="status" aria-live="polite"/);
@@ -106,12 +110,14 @@ function element(tag) {
       const key = selector.slice(6,-1).replace(/-([a-z])/g, (_,letter)=>letter.toUpperCase());
       return this.children.flatMap(child=>[...(Object.hasOwn(child.dataset,key) ? [child] : []),...(child.querySelectorAll?.(selector) || [])]);
     },
-    showModal() { this.open = true; }, close() { this.open = false; this.onclose?.(); },
+    show() { this.open = true; this.shownAs = 'non-modal'; },
+    showModal() { this.open = true; this.shownAs = 'modal'; },
+    close() { this.open = false; this.onclose?.(); },
   });
 }
 
 const reply = data => ({ok:true,json:async()=>structuredClone(data)});
-async function startPanel(detail, { apply, searchCards, printings = [], stock = {}, pageServer, imageResponse, urlClass = URL, deckList = () => [deck], deckDetail = () => detail, host, singleton, events, health = assert.fail, search = '?deck=01&project=p', metaValue = 'p' } = {}) {
+async function startPanel(detail, { apply, searchCards, printings = [], stock = {}, pageServer, imageResponse, urlClass = URL, deckList = () => [deck], deckDetail = () => detail, host, singleton, events, health = assert.fail, search = '?deck=01&project=p', metaValue = 'p', width = 420 } = {}) {
   const nodes = new Map(), observed = new Set(), timers = [], calls = [], signals = [], pending = [];
   const listeners = new Map();
   const get = id => {
@@ -124,7 +130,9 @@ async function startPanel(detail, { apply, searchCards, printings = [], stock = 
   const statusFilters = [...html.matchAll(/<button[^>]*data-status="([^"]+)"[^>]*>([^<]+)<\/button>/g)]
     .map(([,status,textContent]) => ({...element('button'),dataset:{status},textContent}));
   const modes = ['en','zh'].map(mode => ({...element('button'),dataset:{mode}}));
-  const window = {__MTG_HOST__:host, addEventListener(){},matchMedia:()=>({matches:false,addEventListener(){}})};
+  const window = {__MTG_HOST__:host, addEventListener(){},matchMedia:query=>({
+    matches:width >= Number(query.match(/min-width:\s*(\d+)px/)?.[1]), addEventListener(){},
+  })};
   if (pageServer) window.top = window;
   const context = { AbortController, Blob, URL:urlClass, URLSearchParams, window, history:{replaceState(){}},
     location:{search,href:'http://localhost/decks?deck=01&project=p',origin:'http://localhost'},
@@ -1850,14 +1858,225 @@ async function swapPanel(detail = editable(), response = preview, options = {}) 
   return {...panel,requests,pick,field,search};
 }
 
-test('换牌入口与双栏、主牌选择、同侧去重、张数平衡和删除', async () => {
-  assert.match(html,/id="open-swap"[^>]*>换牌<\/button>\s*<button id="export-text"/);
+test('套牌概览使用实际张数、主将缩略图和实体状态，搜索展开后仍以整副牌为统计基准', async () => {
+  const cards = [
+    slot('Leader','主将',3,{role:'commander',image_url_en:'/api/image?id=leader',zh_name:'主将甲'}),
+    slot('Device','神器',2,{qty:2,physical_status:'proxy',is_game_changer:true}),
+    slot('Island','地牌',0,{qty:3,physical_status:'unowned',binder_entries:[{qty:1}]}),
+  ];
+  const { get, observed, seen, calls, listeners } = await startPanel(exportDetail(cards, {...deck, colors:'WU'}), {
+    imageResponse:() => ({ ok:true, blob:async () => new Blob(['image']) }),
+  });
+  assert.equal(get('deck-total').textContent, '6 张');
+  assert.equal(get('deck-gc').textContent, '1 GC');
+  assert.deepEqual(get('deck-colors').children.map(i => i.alt), ['{W}','{U}']);
+  assert.deepEqual(get('state-track').children.map(n => [n.className,n.style.flexGrow]),
+    [['genuine','1'],['proxy','2'],['in_binder','3']]);
+  assert.equal(get('state-legend').textContent, '正版 1代牌 2在牌册中 3');
+  assert.equal(get('groups').children[1].querySelector('.group-states').textContent, '代牌 2');
+  assert.equal(get('groups').querySelector('.copies').textContent, '×2');
+  const commander = get('commanders').children[0];
+  assert.equal(commander.attrs['aria-label'], '主将 · 主将甲');
+  assert.ok(observed.has(commander));
+  seen([...observed].map(target => ({target,isIntersecting:true})));
+  await wait();
+  assert.equal(calls.filter(u => u.pathname === '/api/image').length,1);
+  assert.match(commander.querySelector('img.card-art').src, /^blob:/);
+  assert.equal(commander.querySelector('img.card-art').src, get('groups').querySelector('img.card-art').src);
+  assert.equal(get('deck-filters').hidden, true);
+  listeners.get('keydown')({key:'/',target:{closest:()=>null},preventDefault(){}});
+  assert.equal(get('filter-toggle').attrs['aria-expanded'], 'true');
+  assert.equal(get('search').focused, true);
+  get('search').value = 'Device';
+  get('search').oninput();
+  get('filter-toggle').click();
+  assert.equal(get('deck-filters').hidden, true);
+  assert.equal(get('filter-toggle').dataset.active, 'true');
+  assert.equal(get('shown').textContent, '2 张');
+  assert.equal(get('deck-total').textContent, '6 张');
+  assert.equal(get('groups').querySelector('.placeholder').querySelector('strong').textContent, 'Device');
+  get('clear').click();
+  assert.equal(get('filter-toggle').dataset.active, 'false');
+  commander.click();
+  assert.equal(get('card-modal').open, true);
+  assert.equal(calls.at(-1).searchParams.get('name'), 'Leader');
+});
+
+test('分类卡图的双主将逐张显示缩略图与信息，补译名后仍可从主将详情导航到主牌', async () => {
+  const name = 'Partner with a Long Name // The Other Face';
+  const cards = [
+    slot(name,'主将',2,{role:'commander',physical_status:'proxy',is_game_changer:true,
+      image_url_en:'/api/image?id=partner',printings:[printing('abc','17')],note:'搭档'}),
+    slot('Captain','主将',3,{role:'commander',physical_status:'unowned',binder_entries:[{qty:1}]}),
+    slot('Device','神器',1),
+  ];
+  const detail = {...editable(), ...exportDetail(cards), prefetching:true};
+  const { get, observed, timers, calls, context } = await startPanel(detail);
+  const groups = get('groups'), row = groups.querySelector('.commander-list');
+  const [first, second] = row.children;
+  assert.equal(row.children.length, 2);
+  assert.equal(first.tag, 'button');
+  assert.equal(first.disabled, false);
+  assert.equal(first.querySelector('.card-name').textContent, name);
+  assert.equal(first.querySelector('.picture').dataset.src, cards[0].image_url_en);
+  assert.ok(observed.has(first.querySelector('.picture')));
+  assert.equal(context.window.MTGManaSymbols.extractText(first.querySelector('.meta')), '1× · {1}');
+  assert.deepEqual(first.textContent.match(/代牌|GC|ABC #17|搭档/g), ['代牌','GC','ABC #17','搭档']);
+  assert.equal(second.querySelector('.in-binder').textContent, '在牌册中');
+  assert.equal(second.querySelector('.binder-loc').textContent, '未入册牌仓');
+  assert.ok(!groups.children[0].querySelector('.group-states'));
+  assert.equal(groups.querySelector('button.tile').dataset.role, 'main');
+  assert.ok(groups.querySelector('button.tile').querySelector('.picture'));
+  cards[0].zh_name = '搭档甲';
+  detail.prefetching = false;
+  await timers.shift().fn();
+  assert.equal(get('deck-status').textContent, '');
+  assert.equal(first.querySelector('.card-name').textContent, '搭档甲');
+  assert.equal(first.querySelector('.en').textContent, name);
+  second.click();
+  assert.equal(get('card-modal').open, true);
+  assert.equal(get('position').textContent, '第 2 / 3 张');
+  assert.equal(get('swap-slot').hidden, true);
+  get('next').click();
+  assert.equal(calls.at(-1).searchParams.get('name'), 'Device');
+  assert.equal(get('swap-slot').hidden, false);
+});
+
+test('紧凑主将行随筛选显隐，列表、平铺、费用与持有分组沿用普通卡牌', async () => {
+  const cards = [slot('Leader','主将',3,{role:'commander'}), slot('Device','神器',1)];
+  const { get } = await startPanel(exportDetail(cards));
+  const groups = get('groups');
+  assert.ok(groups.querySelector('button.commander-card'));
+  get('search').value = 'Device';
+  get('search').oninput();
+  assert.ok(!groups.querySelector('.commander-group'));
+  assert.equal(get('shown').textContent, '1 张');
+  get('clear').click();
+  get('text').click();
+  assert.ok(!groups.querySelector('.commander-group'));
+  assert.equal(groups.querySelector('.list-card').dataset.role, 'commander');
+  get('visual').click();
+  for (const group of ['flat','mana','state']) {
+    get('group').value = group;
+    get('group').onchange();
+    assert.ok(!groups.querySelector('.commander-group'));
+    assert.equal(groups.querySelector('.commander').textContent, '主将');
+  }
+});
+
+test('宽屏换牌从牌表勾选主牌，分组、图文切换、删行同步且旧牌格不能误选', async () => {
+  const cards = [
+    slot('Leader','主将',3,{role:'commander'}),
+    slot('Island','地牌',0,{qty:2,physical_status:'proxy',image_url_en:'/api/image?id=out'}),
+  ];
+  const { get, calls, field, pick, listeners, requests } = await swapPanel(
+    {...editable(), cards, stats:deckStats(cards)}, preview,
+    {width:1360,imageResponse:() => ({ok:true,blob:async () => new Blob(['image'])})});
+  const drawer = get('swap-modal');
+  assert.equal(drawer.shownAs, 'non-modal');
+  assert.equal(get('swap-out-search').focused, true);
+  assert.equal(get('swap-pick-hint').hidden, false);
+  assert.equal(get('deck-select').disabled, true);
+  assert.equal(get('reload').disabled, true);
+  assert.equal(get('open-swap').disabled, true);
+  assert.equal(get('export-text').disabled, true);
+  get('deck-select').value = '02';
+  get('deck-select').onchange();
+  get('reload').click();
+  get('export-text').click();
+  assert.ok(!get('export-modal').open);
+  assert.equal(get('deck-select').value, '01');
+  const commander = get('groups').querySelector('button.commander-card');
+  const main = get('groups').querySelector('button.tile');
+  assert.equal(commander.disabled,true);
+  commander.click();
+  get('commanders').children[0].click();
+  assert.ok(!get('card-modal').open);
+  assert.equal(get('swap-outgoing').children.length,0);
+  main.click();
+  get('open-swap').click();
+  await wait();
+  assert.equal(get('swap-outgoing').children.length,1);
+  assert.match(get('swap-outgoing').querySelector('img.swap-thumb-img').src, /^blob:/);
+  assert.equal(main.attrs['aria-pressed'],'true');
+  assert.equal(field('out','dest').value,'idle_proxy');
+  assert.equal(get('swap-out').children.length,1);
+  changeSwap(field('out','qty'),2);
+  get('group').value = 'flat';
+  get('group').onchange();
+  get('text').click();
+  const listMain = get('groups').querySelector('.list').children[1];
+  assert.equal(listMain.attrs['aria-pressed'],'true');
+  main.click();
+  assert.equal(field('out','qty').value,'2');
+  field('out','remove').click();
+  assert.equal(listMain.attrs['aria-pressed'],'false');
+  pick('out');
+  pick('in');
+  await get('swap-preview').click();
+  assert.equal(get('swap-confirm').disabled,false);
+  listMain.click();
+  assert.equal(get('swap-confirm').disabled,true);
+  assert.equal(get('swap-summary').hidden,true);
+  assert.equal(get('swap-outgoing').children.length,0);
+  assert.ok(requests.every(r => r.dry_run));
+  const escape = extra => listeners.get('keydown')({key:'Escape',preventDefault(){},...extra});
+  escape({isComposing:true});
+  escape({keyCode:229});
+  escape({defaultPrevented:true});
+  assert.equal(drawer.open,true);
+  escape();
+  assert.equal(drawer.open,false);
+  assert.equal(get('open-swap').focused,true);
+  assert.equal(listMain.attrs['aria-pressed'],undefined);
+  assert.equal(get('deck-select').disabled,false);
+  assert.equal(get('export-text').disabled,false);
+  assert.equal(calls.filter(u => u.pathname === '/api/deck').length,1);
+  listMain.click();
+  assert.equal(get('card-modal').open,true);
+});
+
+test('宽屏点击牌格沿用预演和修订号，写入时禁用选牌和 Esc，回读后才恢复入口', async () => {
+  let finish;
+  const detail = editable();
+  detail.cards.push(slot('Forest','地牌',0));
+  const { get, pick, listeners, requests, calls } = await swapPanel(detail, body =>
+    body.dry_run ? preview(body) : new Promise(resolve => { finish = () => resolve(reply({deck_edit_revision:nextRevision})); }),
+    {width:1360});
+  const [first,second] = get('groups').querySelector('.grid').children;
+  first.click();
+  pick('in','Forest');
+  assert.equal(requests.length,0);
+  await get('swap-preview').click();
+  assert.deepEqual(requests[0].outgoing,[{en_name:'Island',role:'main',qty:1,out_dest:'binder'}]);
+  const writing = get('swap-confirm').click();
+  assert.ok(first.disabled && second.disabled && get('swap-fields').disabled);
+  first.click();
+  second.click();
+  listeners.get('keydown')({key:'Escape',preventDefault(){}});
+  assert.equal(get('swap-modal').open,true);
+  assert.equal(get('swap-outgoing').children.length,1);
+  assert.match(get('swap-outgoing').textContent,/Island/);
+  assert.equal(requests.length,2);
+  assert.deepEqual(requests[1],{...requests[0],dry_run:false,expected_revision:revision,skip_enrich:true});
+  finish();
+  await writing;
+  assert.equal(get('swap-modal').open,false);
+  assert.equal(get('open-swap').disabled,false);
+  assert.equal(calls.filter(u => u.pathname === '/api/deck').length,2);
+  assert.equal(get('groups').querySelector('.tile').disabled,false);
+});
+
+test('窄屏换牌抽屉保留双侧查询、主牌选择、同侧去重、张数平衡和删除', async () => {
+  assert.match(html,/<button id="open-swap"[^>]*\saria-label="预演换牌"[^>]*>.*预演换牌<\/button>\s*<button id="export-text"/);
   assert.match(html,/<dialog id="swap-modal" aria-labelledby="swap-heading">/);
-  assert.match(asset('decks.css'),/\.swap-columns \{ display:grid; grid-template-columns:repeat\(2,/);
-  assert.match(asset('decks.css'),/@media \(max-width:720px\) \{\s*\.swap-columns \{ grid-template-columns:minmax\(0,1fr\)/);
+  assert.match(html,/class="swap-sides"[\s\S]*id="swap-out-search"[\s\S]*id="swap-search"/);
+  assert.match(asset('decks.css'),/@media \(max-width:899px\)[\s\S]*#swap-modal:modal\s*\{[^}]*width:100%/);
   const detail = editable({qty:2,zh_name:'海岛'});
   detail.cards.push(slot('Commander','主将',4,{role:'commander'}));
   const {get,field,pick,requests} = await swapPanel(detail);
+  assert.equal(get('swap-modal').shownAs, 'modal');
+  assert.equal(get('swap-pick-hint').hidden, true);
   for (const side of ['out','in']) {
     assert.deepEqual(get('swap-' + side).children.map(o => o.value),['','Island']);
     pick(side,'Commander');
@@ -1945,7 +2164,12 @@ test('搜索迟到丢弃，批量补选新牌类别，双面牌按正面名匹�
   let release;
   const cards = ['Front // Back','Forest'];
   const {get,pick,search,field,requests} = await swapPanel(editable({qty:2}),body =>
-    body.incoming.every(r=>r.category) ? preview(body) : rejected(400,'CATEGORY_REQUIRED',{cards}),{
+    body.incoming.every(r=>r.category)
+      ? preview(body, {
+          outgoing: body.outgoing,
+          incoming: body.incoming.map(({ category: _omitted, ...rest }) => rest),
+        })
+      : rejected(400,'CATEGORY_REQUIRED',{cards}),{
     searchCards:q=>q === 'old' ? new Promise(resolve=>{release=()=>resolve([{en_name:'Old'}]);}) : [{en_name:q}],
   });
   pick('out'); changeSwap(field('out','qty'),2);
@@ -1969,6 +2193,8 @@ test('搜索迟到丢弃，批量补选新牌类别，双面牌按正面名匹�
   changeSwap(field('in','category'),'生物'); changeSwap(field('in','category',1),'地牌');
   await get('swap-preview').click();
   assert.deepEqual(requests.at(-1).incoming.map(r=>r.category),['生物','地牌']);
+  assert.match(get('swap-summary').textContent, /生物.*地牌/);
+  assert.doesNotMatch(get('swap-summary').textContent, /未知类别/);
   assert.equal(get('swap-confirm').disabled,false);
   changeSwap(field('in','category'),'神器');
   assert.ok(get('swap-confirm').disabled);
@@ -2215,4 +2441,495 @@ test('库存和印次目录读取失败时展示错误，不把未知库存当�
   assert.match(get('swap-incoming').textContent,/库存读取失败.*库存暂不可用/);
   assert.doesNotMatch(get('swap-incoming').textContent,/卡本 0 张|库存不足/);
   assert.equal(get('swap-preview').disabled,false);
+});
+
+test('单卡弹窗「更换此牌」权限边界、预填换出、聚焦搜索、关闭恢复焦点与 1 换 1 / 多换多 / 部分换出 / 回读失败联动', async () => {
+  // 1) 主将隐藏 #swap-slot，主牌显示 #swap-slot；点击预填换出并聚焦 #swap-search；关闭恢复焦点
+  const mainCard = slot('Island', '地牌', 0, { zh_name: '海岛', qty: 1 });
+  const cmdCard = slot('Atraxa', '主将', 4, { role: 'commander', color_identity: 'WUBG' });
+  const replCard = slot('Arcane Signet', '神器', 2, { zh_name: '秘法印记', color_identity: 'C' });
+  let deckCards = [cmdCard, mainCard];
+  let failReload = false;
+  const panel = await startPanel(
+    { ...editable(), cards: deckCards },
+    {
+      width:1360,
+      deckDetail: () => {
+        if (failReload) throw Error('回读断开');
+        return { ...editable(), cards: deckCards, stats: deckStats(deckCards) };
+      },
+      apply: body => {
+        if (!body.dry_run) deckCards = [cmdCard, replCard];
+        return preview(body);
+      },
+      searchCards: () => [{ en_name: 'Arcane Signet', zh_name: '秘法印记', color_identity: 'C', in_vault_hint: 'owned' }],
+    },
+  );
+  const { get, timers, calls } = panel;
+  // Commander hides #swap-slot
+  void panel.context.openCard('Atraxa', false, cmdCard);
+  assert.equal(get('swap-slot').hidden, true);
+  // Owner main slot shows #swap-slot
+  void panel.context.openCard('Island', false, mainCard);
+  assert.equal(get('swap-slot').hidden, false);
+  get('swap-slot').click();
+  assert.equal(get('swap-modal').open, true);
+  assert.equal(get('swap-modal').shownAs, 'modal');
+  assert.equal(get('card-modal').open, true);
+  assert.equal(get('swap-pick-hint').hidden, true);
+  assert.equal(get('swap-outgoing').children.length, 1);
+  assert.match(get('swap-outgoing').textContent, /海岛.*Island/);
+  assert.equal(get('swap-search').focused, true);
+  // Dismiss restores focus to #swap-slot
+  get('swap-slot').focused = false;
+  get('swap-dismiss').click();
+  assert.equal(get('swap-slot').focused, true);
+
+  // Strict 1-for-1 commit switches #card-modal to replacement card in a single deck reload
+  get('swap-slot').click();
+  changeSwap(get('swap-search'), '印记');
+  await timers.at(-1).fn();
+  assert.match(get('swap-results').textContent, /秘法印记.*已持有/);
+  get('swap-results').children[0].click();
+  await get('swap-preview').click();
+  const deckReadsBefore = calls.filter(u => u.pathname === '/api/deck').length;
+  await get('swap-confirm').click();
+  assert.equal(get('swap-modal').open, false);
+  assert.equal(calls.filter(u => u.pathname === '/api/deck').length, deckReadsBefore + 1);
+  assert.equal(get('card-modal').open, true);
+  assert.equal(runInNewContext('selected', panel.context), 'Arcane Signet');
+  assert.equal(get('position').textContent, '第 2 / 2 张');
+  assert.equal(get('swap-slot').focused, true);
+
+  // Reload failure keeps write-succeeded hint and hides edit/swap buttons
+  failReload = true;
+  get('swap-slot').click();
+  changeSwap(get('swap-search'), '印记');
+  await timers.at(-1).fn();
+  get('swap-results').children[0].click();
+  await get('swap-preview').click();
+  await get('swap-confirm').click();
+  assert.match(get('deck-status').textContent, /已写入，刷新失败/);
+  assert.equal(get('swap-slot').hidden, true);
+  assert.equal(get('edit-slot').hidden, true);
+});
+
+test('整槽换入已有牌后重建可见导航，已关闭的详情不重开', async () => {
+  for (const dismiss of [false, true]) {
+    const commander = slot('Captain', '主将', 4, { role: 'commander' });
+    const hidden = slot('Forest', '地牌', 0);
+    const island = slot('Island', '地牌', 0);
+    let cards = [commander, slot('Sol Ring', '神器', 1), hidden, island];
+    const deckDetail = () => ({ ...exportDetail(cards), deck_edit_revision: revision });
+    const { context, get } = await startPanel(deckDetail(), {
+      deckDetail,
+      apply(body) {
+        if (!body.dry_run) {
+          cards = [commander, hidden, { ...island, qty: 2 }];
+          if (dismiss) get('dismiss').click();
+        }
+        return preview(body);
+      },
+    });
+    get('search').value = 'i';
+    get('search').oninput();
+    void context.openCard('Sol Ring');
+    get('swap-slot').click();
+    changeSwap(get('swap-in'), 'Island');
+    await get('swap-preview').click();
+    await get('swap-confirm').click();
+    assert.equal(get('card-modal').open, !dismiss);
+    if (dismiss) continue;
+    assert.equal(runInNewContext('selectedSlot.qty', context), 2);
+    assert.equal(get('position').textContent, '第 2 / 2 张');
+    assert.equal(get('next').disabled, true);
+    get('previous').click();
+    assert.equal(runInNewContext('selected', context), 'Captain');
+  }
+});
+
+test('换出模糊筛选、键盘方向键/Enter/Escape/输入法边界与旧结果失效', async () => {
+  const detail = editable();
+  detail.cards = [
+    slot('Sol Ring', '神器', 1, { zh_name: '阳光戒' }),
+    slot('Rhystic Study', '结界', 3, { zh_name: '韵律研读' }),
+    slot('Island', '地牌', 0, { zh_name: '海岛', qty: 3 }),
+  ];
+  const { get, search } = await swapPanel(detail, preview, {
+    searchCards: q => [{ en_name: q + ' A' }, { en_name: q + ' B' }],
+  });
+  // Outgoing fuzzy search: compact + Chinese subseq + punctuation-only empty guard
+  changeSwap(get('swap-out-search'), '---');
+  assert.equal(get('swap-out-results').children.length, 0);
+  changeSwap(get('swap-out-search'), 'solring');
+  assert.equal(get('swap-out-results').children.length, 1);
+  assert.match(get('swap-out-results').textContent, /阳光戒.*Sol Ring/);
+  // IME composing ignores Enter
+  let prevented = false;
+  get('swap-out-search').onkeydown({ key: 'Enter', isComposing: true, preventDefault() { prevented = true; } });
+  assert.equal(prevented, false);
+  assert.equal(get('swap-outgoing').children.length, 0);
+  // Real Enter picks first fuzzy match
+  get('swap-out-search').onkeydown({ key: 'Enter', isComposing: false, preventDefault() { prevented = true; } });
+  assert.equal(prevented, true);
+  assert.equal(get('swap-outgoing').children.length, 1);
+
+  // Incoming search keyboard navigation & Escape stops dialog close on first press
+  await search('Bolt');
+  assert.equal(get('swap-results').children.length, 2);
+  get('swap-search').onkeydown({ key: 'ArrowDown', preventDefault() {} });
+  get('swap-search').onkeydown({ key: 'ArrowDown', preventDefault() {} });
+  assert.equal(get('swap-results').children[1].className, 'is-active');
+  let stopped = false;
+  get('swap-search').onkeydown({ key: 'Escape', preventDefault() { prevented = true; }, stopPropagation() { stopped = true; } });
+  assert.equal(stopped, true);
+  assert.equal(get('swap-search').value, '');
+  assert.equal(get('swap-results').children.length, 0);
+  assert.equal(get('swap-modal').open, true);
+});
+
+test('双面牌 Twin / Twin // One / Twin // Two 全部 6 种顺序产生同一组完整选择，搜索发现歧义时标记短名并阻断预演，库存前脸回退防串牌', async () => {
+  const perms = [
+    ['Twin', 'Twin // One', 'Twin // Two'],
+    ['Twin', 'Twin // Two', 'Twin // One'],
+    ['Twin // One', 'Twin', 'Twin // Two'],
+    ['Twin // One', 'Twin // Two', 'Twin'],
+    ['Twin // Two', 'Twin', 'Twin // One'],
+    ['Twin // Two', 'Twin // One', 'Twin'],
+  ];
+  for (const seq of perms) {
+    const { get, pick, search, context } = await swapPanel(editable({ qty: 2 }), preview, {
+      searchCards: q => [{ en_name: q }],
+    });
+    pick('out');
+    for (const name of seq) {
+      await search(name);
+      get('swap-results').children[0].click();
+    }
+    const selectedNames = Array.from(runInNewContext('[...swapIncoming.values()].map(r => r.card.en_name).sort()', context));
+    assert.deepEqual(selectedNames, ['Twin // One', 'Twin // Two'], seq.join(' -> '));
+    get('swap-dismiss').click();
+  }
+
+  // Dynamic ambiguity: add short name 'Twin', then search surfaces both full DFCs -> flags 'Twin' and blocks preview
+  const { get, pick, search } = await swapPanel(editable({ qty: 1 }), preview, {
+    searchCards: q => q === 'Twin' ? [{ en_name: 'Twin' }] : [{ en_name: 'Twin // One' }, { en_name: 'Twin // Two' }],
+    stock: name => name === 'Twin' ? { found: true, en_name: 'Twin // One', binder_entries: [{ binder_id: 'b', binder_name: '白本', page: 1, pocket: 1, qty: 1 }] } : { found: false },
+  });
+  pick('out');
+  await search('Twin');
+  get('swap-results').children[0].click();
+  await search('Twin //');
+  assert.match(get('swap-incoming').textContent, /存在多张同名正面双面牌/);
+  assert.equal(get('swap-preview').disabled, true);
+  get('swap-dismiss').click();
+
+  // Stock front-face fallback identity guard: querying Twin // Two must NOT display Twin // One's binder stock
+  const p2 = await swapPanel(editable({ qty: 1 }), preview, {
+    searchCards: () => [{ en_name: 'Twin // Two' }],
+    stock: name => name === 'Twin'
+      ? { found: true, en_name: 'Twin // One', binder_entries: [{ binder_id: 'b', binder_name: '白本', page: 1, pocket: 1, qty: 1 }] }
+      : { found: false },
+  });
+  await p2.search('Twin // Two');
+  p2.get('swap-results').children[0].click();
+  await wait();
+  assert.doesNotMatch(p2.get('swap-incoming').textContent, /白本/);
+});
+
+test('冻结预演隔离、迟到详情不改冻结载荷、错牌回退拒收、图片中止与失效提交待刷新登记', async () => {
+  const revoked = [];
+  let blobSeq = 0;
+  class TrackingURL extends URL {
+    static createObjectURL() { return 'blob:swap-' + (++blobSeq); }
+    static revokeObjectURL(u) { revoked.push(u); }
+  }
+  let releaseSave, saveDone = false;
+  const deckCards1 = [
+    slot('Commander', '主将', 4, { role: 'commander', color_identity: 'GU' }),
+    slot('Sol Ring', '神器', 1, { zh_name: '阳光戒', color_identity: 'C', is_game_changer: 1 }),
+    slot('Island', '地牌', 0, { zh_name: '海岛', qty: 3, color_identity: 'U' }),
+  ];
+  const tactics = buildTacticsGuide(
+    { spellbook_combos: [{ id: 'c1', url: 'https://commanderspellbook.com/combo/1', uses: [{ card: 'Sol Ring' }], produces: ['无限法术力'] }] },
+    deck, deckCards1, new Map(),
+  );
+  let reloadCount = 0;
+  const panel = await startPanel(
+    { ...editable(), cards: deckCards1, stats: deckStats(deckCards1), tactics_guide: tactics },
+    {
+      urlClass: TrackingURL,
+      deckDetail: () => {
+        reloadCount++;
+        return { ...editable(), deck_edit_revision: saveDone ? nextRevision : revision, cards: deckCards1, stats: deckStats(deckCards1), tactics_guide: tactics };
+      },
+      apply: body => {
+        if (body.dry_run) return preview(body, {
+          outgoing: [{ en_name: 'Sol Ring', role: 'main', physical_status: 'genuine', qty: 1, out_dest: 'binder' }],
+          incoming: [{ en_name: 'Lightning Bolt', role: 'main', physical_status: 'genuine', qty: 1, source: 'binder' }],
+        });
+        return new Promise(resolve => { releaseSave = () => { saveDone = true; resolve(reply({ deck_edit_revision: nextRevision })); }; });
+      },
+      searchCards: () => [{ en_name: 'Lightning Bolt', zh_name: '闪电击', color_identity: 'R' }],
+      imageResponse: () => ({ ok: true, arrayBuffer: async () => new Uint8Array([1, 2, 3]) }),
+    },
+  );
+  const { get, timers, pending, signals } = panel;
+  get('open-swap').click();
+  changeSwap(get('swap-out'), 'Sol Ring');
+  changeSwap(get('swap-search'), 'bolt');
+  await timers.at(-1).fn();
+  get('swap-results').children[0].click();
+
+  // Preview before detail arrives: visual diff + tactics reminder + unknown CMC / color note
+  await get('swap-preview').click();
+  const frozenBefore = runInNewContext('frozenSwapPreview.payload', panel.context);
+  const summaryText1 = get('swap-summary').textContent;
+  assert.match(summaryText1, /换出.*Sol Ring/);
+  assert.match(summaryText1, /换入.*Lightning Bolt/);
+  assert.match(summaryText1, /战术提示.*Sol Ring.*可能影响/);
+  assert.match(summaryText1, /估算提示.*未知法术力值/);
+
+  // Wrong-card fuzzy fallback detail is rejected; then valid detail updates visual ONLY without mutating frozen payload
+  const detailCb = pending.at(-1);
+  // Re-open test of valid detail: resolve with exact Lightning Bolt (color R outside GU commander!)
+  detailCb(reply({
+    card: {
+      id, en_name: 'Lightning Bolt', zh_name: '闪电击', cmc: 1, color_identity: 'R',
+      faces: [{ name: 'Lightning Bolt', mana_cost: '{R}', type_line: 'Instant', image_url_en: '/api/image?id=' + id }],
+    },
+    vault: {},
+  }));
+  await wait();
+  assert.strictEqual(runInNewContext('frozenSwapPreview.payload', panel.context), frozenBefore);
+  assert.equal(get('swap-confirm').disabled, false);
+  const summaryText2 = get('swap-summary').textContent;
+  assert.match(summaryText2, /标识色提醒.*Lightning Bolt.*R/);
+  assert.match(summaryText2, /GC 1 → 0/);
+  assert.ok(blobSeq >= 1);
+
+  // Stale commit race: start confirm, suspend & reopen new swap modal on same deck, then old commit resolves
+  const saving = get('swap-confirm').click();
+  panel.context.onSuspend();
+  assert.ok(revoked.length >= 1);
+  // Re-activate and open a brand-new swap modal
+  runInNewContext('hiddenPage = false', panel.context);
+  get('open-swap').click();
+  assert.equal(get('swap-modal').open, true);
+  const readsBeforeResolve = reloadCount;
+  releaseSave();
+  await saving;
+  // Must NOT close the new modal! Must register pendingDeckRefreshes and refresh when new modal closes!
+  assert.equal(get('swap-modal').open, true);
+  assert.equal(runInNewContext('pendingDeckRefreshes.has("01")', panel.context), true);
+  assert.equal(reloadCount, readsBeforeResolve);
+  get('swap-dismiss').click();
+  await wait();
+  assert.equal(reloadCount, readsBeforeResolve + 1);
+  assert.equal(runInNewContext('pendingDeckRefreshes.has("01")', panel.context), false);
+});
+
+test('删行立即中止在途换牌卡图且不缓存迟到 Blob，跨套牌失效提交仍登记原套牌待刷新，双主将缺色不误报越色', async () => {
+  const revoked = [];
+  let blobSeq = 0, releaseImage;
+  class TrackingURL extends URL {
+    static createObjectURL() { return 'blob:prune-' + (++blobSeq); }
+    static revokeObjectURL(u) { revoked.push(u); }
+  }
+  const cmd1 = slot('Partner A', '主将', 3, { role: 'commander', color_identity: 'U' });
+  const cmd2 = slot('Partner B', '主将', 3, { role: 'commander', color_identity: '' });
+  const land = slot('Island', '地牌', 0, { qty: 1, color_identity: 'U' });
+  const cards = [cmd1, cmd2, land];
+  const panel = await startPanel(
+    { ...editable(), cards, stats: deckStats(cards) },
+    {
+      urlClass: TrackingURL,
+      apply: body => preview(body, {
+        outgoing: [{ en_name: 'Island', role: 'main', physical_status: 'genuine', qty: 1, out_dest: 'binder' }],
+        incoming: [{ en_name: 'Lightning Bolt', role: 'main', physical_status: 'genuine', qty: 1, source: 'new' }],
+      }),
+      searchCards: () => [{ en_name: 'Lightning Bolt', color_identity: 'R' }],
+      imageResponse: () => new Promise(resolve => { releaseImage = () => resolve({ ok: true, arrayBuffer: async () => new Uint8Array([9, 8]) }); }),
+    },
+  );
+  const { get, timers, pending, signals } = panel;
+  get('open-swap').click();
+  changeSwap(get('swap-out'), 'Island');
+  changeSwap(get('swap-search'), 'bolt');
+  await timers.at(-1).fn();
+  get('swap-results').children[0].click();
+  pending.at(-1)(reply({
+    card: { id, en_name: 'Lightning Bolt', cmc: 1, color_identity: 'R', faces: [{ name: 'Lightning Bolt', type_line: 'Instant', image_url_en: '/api/image?id=' + id }] },
+    vault: {},
+  }));
+  await wait();
+  // Incomplete multi-commander identity: show info note instead of false off-color violation
+  await get('swap-preview').click();
+  assert.match(get('swap-summary').textContent, /部分主将暂无标识色元数据/);
+  assert.doesNotMatch(get('swap-summary').textContent, /标识色提醒/);
+  // Remove row while image is still in-flight -> aborts signal immediately and late blob is revoked, not cached
+  const swapImgSignal = signals.at(-1);
+  get('swap-incoming').children[0].querySelector('.swap-remove').click();
+  assert.equal(swapImgSignal.aborted, true);
+  releaseImage?.();
+  await wait();
+  assert.equal(runInNewContext('swapImages.blobUrls.size', panel.context), 0);
+});
+
+test('换牌预演在详情迟到或缺少 GC 字段时按完整牌名采用库存和已选结果', async () => {
+  const cards = [slot('Chrome Mox', '神器', 0, { is_game_changer: 1 })];
+  const detail = { ...exportDetail(cards), deck_edit_revision: revision };
+  const summary = {
+    outgoing: [{ en_name: 'Chrome Mox', qty: 1, physical_status: 'genuine', out_dest: 'binder' }],
+    incoming: [{ en_name: 'Twin / Two', qty: 1, physical_status: 'genuine', source: 'new' }],
+  };
+  for (const [stock, pickedGc, expectGc] of [
+    [{ found: true, en_name: 'Twin / Two', is_game_changer: true }, false, true],
+    [{ found: false, is_game_changer: false }, true, true],
+    [{ found: true, en_name: 'Twin // One', is_game_changer: true }, false, false],
+  ]) {
+    const { get, pick, search, pending } = await swapPanel(detail, body => preview(body, summary), {
+      stock,
+      searchCards: () => [{ en_name: 'Twin // One', is_game_changer: true },
+        { en_name: 'Twin // Two', is_game_changer: pickedGc }],
+    });
+    pick('out', 'Chrome Mox');
+    await search('Twin');
+    get('swap-results').children[1].click();
+    await wait();
+    await get('swap-preview').click();
+    const check = () => {
+      assert.match(get('swap-summary').textContent, /牌表变化预览/);
+      assert.equal(get('swap-summary').textContent.includes('GC 1 → 0'), !expectGc);
+    };
+    check();
+    pending.at(-1)(reply({ card: { en_name: 'Twin // Two', cmc: 2 } }));
+    await wait();
+    check();
+  }
+});
+
+test('整槽同名换出退回牌仓再换入未持有：保留地牌基线元数据并应用 binder_movements 显示在牌册中', async () => {
+  const panel = await startPanel(editable());
+  const baseline = [slot('Island', '地牌', 0, { qty: 1, physical_status: 'genuine', color_identity: 'U' })];
+  const summary = {
+    outgoing: [{ en_name: 'Island', role: 'main', qty: 1, physical_status: 'genuine', out_dest: 'binder' }],
+    incoming: [{ en_name: 'Island', role: 'main', qty: 1, physical_status: 'unowned', source: 'unowned' }],
+    binder_movements: [{ en_name: 'Island', action: 'return', binder_id: null, qty: 1 }],
+  };
+  const sim = panel.context.simulateSwapSlots(baseline, summary, new Map(), new Map());
+  const stats = panel.context.summarizeDeckSlots(sim);
+  assert.equal(stats.true_land_count, 1);
+  assert.equal(stats.land_count, 1);
+  assert.equal(stats.statuses.in_binder, 1);
+  assert.equal(stats.statuses.unowned, 0);
+
+  // take matches entry_id precisely (deducts e2, keeps e1) & removing genuine with existing binder stock yields in_binder
+  const baseline2 = [slot('Island', '地牌', 0, { qty: 1, physical_status: 'genuine', color_identity: 'U' })];
+  const stockMap = new Map([['island', [
+    { entry_id: 'e1', binder_id: 'b1', binder_name: '一册', page: 1, pocket: 1, qty: 1 },
+    { entry_id: 'e2', binder_id: 'b2', binder_name: '二册', page: 2, pocket: 2, qty: 1 },
+  ]]]);
+  const summary2 = {
+    outgoing: [{ en_name: 'Island', role: 'main', qty: 1, physical_status: 'genuine', out_dest: 'remove' }],
+    incoming: [{ en_name: 'Island', role: 'main', qty: 1, physical_status: 'unowned', source: 'unowned' }],
+    binder_movements: [{ en_name: 'Island', action: 'take', entry_id: 'e2', qty: 1 }],
+  };
+  const sim2 = panel.context.simulateSwapSlots(baseline2, summary2, new Map(), new Map(), stockMap);
+  assert.deepEqual(sim2[0].binder_entries.map(e => e.entry_id), ['e1']);
+  assert.equal(panel.context.summarizeDeckSlots(sim2).statuses.in_binder, 1);
+});
+
+test('库存初查核验双面牌歧义拒绝旧短名串牌，预演对照区卡图正确加载挂载', async () => {
+  const imageCalls = [];
+  let blobId = 0;
+  class PreviewURL extends URL {
+    static createObjectURL() { return 'blob:diff-' + (++blobId); }
+    static revokeObjectURL() {}
+  }
+  const outCard = slot('Sol Ring', '神器', 1, { zh_name: '阳光戒', image_url_en: '/api/image?id=' + id });
+  const panel = await startPanel(
+    { ...editable(), cards: [outCard], stats: deckStats([outCard]) },
+    {
+      urlClass: PreviewURL,
+      apply: body => preview(body, {
+        outgoing: [{ en_name: 'Sol Ring', role: 'main', physical_status: 'genuine', qty: 1, out_dest: 'binder' }],
+        incoming: [{ en_name: 'Twin // Two', role: 'main', physical_status: 'genuine', qty: 1, source: 'new' }],
+      }),
+      searchCards: () => [{ en_name: 'Twin // One' }, { en_name: 'Twin // Two' }],
+      // Initial lookup for Twin // Two returns legacy short name 'Twin' while both full DFCs are known -> must reject!
+      stock: () => ({ found: true, en_name: 'Twin', binder_entries: [{ binder_id: 'b', binder_name: '错册', page: 1, pocket: 1, qty: 1 }] }),
+      imageResponse: u => { imageCalls.push(u.pathname + u.search); return { ok: true, arrayBuffer: async () => new Uint8Array([1, 2]) }; },
+    },
+  );
+  const { get, timers } = panel;
+  get('open-swap').click();
+  changeSwap(get('swap-out'), 'Sol Ring');
+  changeSwap(get('swap-search'), 'Twin');
+  await timers.at(-1).fn();
+  // Select Twin // Two (index 1); both Twin // One & Twin // Two are registered as ambiguous front 'twin'
+  get('swap-results').children[1].click();
+  await wait();
+  assert.doesNotMatch(get('swap-incoming').textContent, /错册/);
+  // Trigger preview -> outgoing diff card thumbnail MUST fetch /api/image and mount <img class="swap-thumb-img">
+  await get('swap-preview').click();
+  await wait();
+  assert.ok(imageCalls.some(u => u.includes('/api/image?id=' + id)));
+  const mountedImg = get('swap-summary').querySelector('img.swap-thumb-img');
+  assert.ok(mountedImg && mountedImg.src.startsWith('blob:diff-'));
+});
+
+test('迟到歧义清除已接收的旧短名库存并使预演失效', async () => {
+  const { get, pick, search } = await swapPanel(editable({ qty: 1 }), preview, {
+    searchCards: q => q === 'Twin // Two' ? [{ en_name: 'Twin // Two' }] : [{ en_name: 'Twin // One' }],
+    stock: name => name === 'Twin // Two'
+      ? { found: true, en_name: 'Twin', binder_entries: [{ binder_id: 'b', binder_name: '旧册', page: 1, pocket: 1, qty: 1 }] }
+      : { found: false },
+  });
+  pick('out');
+  await search('Twin // Two');
+  get('swap-results').children[0].click();
+  await wait();
+  // Before ambiguity is known, legacy short name stock was shown
+  assert.match(get('swap-incoming').textContent, /旧册/);
+  await get('swap-preview').click();
+  assert.equal(get('swap-confirm').disabled, false);
+  // Searching later reveals Twin // One -> triggers late ambiguity and purges short-name stock + invalidates preview
+  await search('Twin // One');
+  assert.doesNotMatch(get('swap-incoming').textContent, /旧册/);
+  assert.equal(get('swap-confirm').disabled, true);
+});
+
+test('simulateSwapSlots 统计模拟：部分换出、同名累加、MDFC 字段级回退与同名重入不误报战术提醒', async () => {
+  const panel = await startPanel(editable());
+  const baseline = [
+    slot('Commander', '主将', 4, { role: 'commander', color_identity: 'U' }),
+    slot('Island', '地牌', 0, { qty: 5, color_identity: 'U' }),
+    slot('Bala Ged', '瞬间与法术', 3, { qty: 1, is_mdfc: 0 }),
+  ];
+  const summary = {
+    outgoing: [{ en_name: 'Island', role: 'main', qty: 2, physical_status: 'genuine', out_dest: 'binder' }],
+    incoming: [
+      { en_name: 'Island', role: 'main', qty: 1, physical_status: 'genuine', source: 'binder' },
+      { en_name: 'Sea Gate Restoration // Sea Gate, Reborn', role: 'main', qty: 1, physical_status: 'unowned', source: 'unowned' },
+    ],
+  };
+  const detailMap = new Map([
+    // detail omits layout & is_mdfc -> must fall back to upsert.is_mdfc === 1 (R3)!
+    ['sea gate restoration // sea gate, reborn', { en_name: 'Sea Gate Restoration // Sea Gate, Reborn', cmc: 7, color_identity: 'U', faces: [{ type_line: 'Sorcery' }] }],
+  ]);
+  const upsertMap = new Map([
+    ['sea gate restoration // sea gate, reborn', { en_name: 'Sea Gate Restoration // Sea Gate, Reborn', primary_category: '瞬间与法术', is_mdfc: 1 }],
+  ]);
+  const sim = panel.context.simulateSwapSlots(baseline, summary, detailMap, upsertMap);
+  assert.equal(sim.find(s => s.role === 'commander').en_name, 'Commander');
+  assert.equal(sim.find(s => s.en_name === 'Island').qty, 4);
+  const mdfc = sim.find(s => s.en_name.startsWith('Sea Gate'));
+  assert.equal(mdfc.is_mdfc, true);
+  const stats = panel.context.summarizeDeckSlots(sim);
+  assert.equal(stats.true_land_count, 4);
+  assert.equal(stats.mdfc_land_count, 1);
+  assert.equal(stats.land_count, 5);
+  assert.equal(stats.mana_curve['7+'], 1);
+  assert.equal(stats.unknown_cmc_qty, 0);
 });

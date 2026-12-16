@@ -94,3 +94,73 @@ test('缓存译名优先，新旧译名与正面别名均可搜索和扫描；�
   assert.equal(dict.search('Other')[0].zh_name, '本地');
   assert.equal(dict.search('仅有别名')[0].zh_name, '仅有别名');
 });
+
+test('模糊查找覆盖去空格、去标点/重音、多词、子序列、首字符错/换位、中文子序列与中英混合', () => {
+  const dict = new CardMatcher(
+    [
+      { en_name: 'Sol Ring', zh_name: '阳光戒' },
+      { en_name: 'Rhystic Study', zh_name: '韵律研读' },
+      { en_name: 'Cyclonic Rift', zh_name: '龙卷裂空' },
+      { en_name: 'Swords to Plowshares', zh_name: '化剑为犁' },
+      { en_name: "Urza's Saga", zh_name: '克撒传' },
+      { en_name: "Lim-Dûl's Vault", zh_name: '林杜尔的宝库' },
+    ],
+    ['Arcane Signet', 'Lightning Bolt', 'Counterspell', 'Twin // One', 'Twin // Two'],
+  );
+  assert.equal(dict.search('solring')[0].en_name, 'Sol Ring');
+  assert.equal(dict.search('urza saga')[0].en_name, "Urza's Saga");
+  assert.equal(dict.search('lim dul')[0].en_name, "Lim-Dûl's Vault");
+  assert.equal(dict.search('swords plow')[0].en_name, 'Swords to Plowshares');
+  assert.equal(dict.search('slrng')[0].en_name, 'Sol Ring');
+  assert.equal(dict.search('oslring')[0].en_name, 'Sol Ring');
+  assert.equal(dict.search('sol rign')[0].en_name, 'Sol Ring');
+  assert.equal(dict.search('rhystic stdy')[0].en_name, 'Rhystic Study');
+  assert.equal(dict.search('cyclonc rift')[0].en_name, 'Cyclonic Rift');
+  assert.equal(dict.search('阳戒')[0].en_name, 'Sol Ring');
+  assert.equal(dict.search('韵读')[0].en_name, 'Rhystic Study');
+  assert.equal(dict.search('sol 戒')[0].en_name, 'Sol Ring');
+  assert.equal(dict.uniqueFrontToCard.get('twin'), null);
+  const twins = dict.search('Twin').map(c => c.en_name);
+  assert.ok(twins.includes('Twin // One') && twins.includes('Twin // Two'));
+  // Lazy search index: constructor does not eagerly populate searchIndex until searched
+  const lazy = new CardMatcher([{ en_name: 'Sol Ring', zh_name: '阳光戒' }], ['Arcane Signet']);
+  assert.equal(lazy.searchIndex, undefined);
+  assert.equal(lazy.search('solring')[0].en_name, 'Sol Ring');
+  assert.ok(Array.isArray(lazy.searchIndex));
+});
+
+test('归一化空查询保护：纯标点、全角标点、特殊符号、空白与控制字符均返回空', () => {
+  for (const bad of ['', '   ', '---', '///', '...', '***', '###', '；；', '（）', '，。！？', '\x00\x1f\t\n', '\u0085\u0085']) {
+    const detailed = matcher.searchDetailed(bad);
+    assert.deepEqual(detailed.results, [], JSON.stringify(bad));
+    assert.equal(detailed.strongCount, 0, JSON.stringify(bad));
+    assert.deepEqual(matcher.search(bad), [], JSON.stringify(bad));
+  }
+});
+
+test('35,000 词典规模索引初始化与多场景查询性能基准', t => {
+  const names = [];
+  for (let i = 0; i < 34995; i++) names.push(`Synthetic Card Number ${i} Of Dominaria`);
+  names.push('Sol Ring', 'Rhystic Study', 'Cyclonic Rift', "Urza's Saga", 'Lightning Bolt');
+  const t0 = performance.now();
+  const big = new CardMatcher([{ en_name: 'Sol Ring', zh_name: '阳光戒' }], names);
+  const initMs = performance.now() - t0;
+  const cases = [
+    ['exact', 'Sol Ring', 'Sol Ring'],
+    ['short', 'Sol', 'Sol Ring'],
+    ['nomatch_long', 'zzzzzzzzzz qqqqqqqqqq', null],
+    ['typo1', 'rhystic stdy', 'Rhystic Study'],
+    ['typo2', 'cyclonci rfit', 'Cyclonic Rift'],
+    ['mixed', 'sol 戒', 'Sol Ring'],
+  ];
+  for (const [label, q, expected] of cases) {
+    const start = performance.now();
+    const res = big.search(q);
+    const ms = performance.now() - start;
+    t.diagnostic(`${label} (${q}): ${ms.toFixed(1)}ms, hits=${res.length}`);
+    if (expected) assert.equal(res[0]?.en_name, expected, label);
+    assert.ok(ms < 1000, `${label} took ${ms.toFixed(1)}ms`);
+  }
+  t.diagnostic(`35k index init: ${initMs.toFixed(1)}ms`);
+  assert.ok(initMs < 4000, `index init took ${initMs.toFixed(1)}ms`);
+});

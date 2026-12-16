@@ -103,6 +103,7 @@ function putImage(node, src) {
   if (!node.querySelector('img.card-art')) {
     const img = el('img', '', node.className === 'list-card' ? 'card-art preview' : 'card-art');
     img.alt = '';
+    img.onerror = () => img.remove();
     img.src = src;
     node.append(img);
   }
@@ -163,25 +164,43 @@ function costSpan(cost) {
   return span;
 }
 
-function cardButton(c) {
-  const visual = modeView === 'visual';
-  const b = el('button', '', visual ? 'tile' : 'list-card');
-  b.onclick = () => openCard(c.en_name, false, c);
-  const status = displayStatus(c);
-  const planned = status === 'unowned';
-  const inBinder = status === 'in_binder';
-  const unallocated = planned || inBinder;
-  const tags = [unallocated ? '' : states[status], c.is_game_changer ? 'GC' : '',
-    unallocated ? '' : c.collector_number, c.note].filter(Boolean);
-  const printings = c.printings || [];
-  const picture = visual ? el('span', '', 'picture') : b;
+function setPictureSource(picture, c) {
   const preferred = c.printing_image_url || c.image_url_en;
   picture.dataset.src = (failed.has(preferred) ? c.image_url_en : preferred) || '';
   picture.dataset.fallback = c.image_url_en || '';
+}
+function cardTitle(c) {
+  return [[c.zh_name, c.en_name].filter(Boolean).join(' · ') + ' ×' + c.qty,
+    c.role === 'commander' && '主将', states[displayStatus(c)], c.is_game_changer && 'GC',
+    c.note, ...(c.printings || []).map(printingLabel)].filter(Boolean).join(' · ');
+}
+function cardButton(c, compact = false) {
+  const visual = modeView === 'visual';
+  const b = el('button', '', compact ? 'commander-card' : visual ? 'tile' : 'list-card');
+  b.title = cardTitle(c);
+  b.dataset.role = c.role;
+  b.onclick = () => {
+    if (swapModal.open) return toggleOutgoing(c, b);
+    if (!isDeckEditBusy()) return openCard(c.en_name, false, c);
+  };
+  const status = displayStatus(c);
+  b.dataset.state = status;
+  const planned = status === 'unowned';
+  const inBinder = status === 'in_binder';
+  const unallocated = planned || inBinder;
+  const printings = c.printings || [];
+  const number = unallocated ? '' : c.collector_number;
+  const tags = (compact
+    ? [!printings.length && number]
+    : [!unallocated && states[status], c.is_game_changer && 'GC', number, c.note]).filter(Boolean);
+  const picture = visual ? el('span', '', 'picture') : b;
+  setPictureSource(picture, c);
   if (visual) {
-    const stub = el('span', '', 'placeholder');
-    stub.append(el('strong', c.zh_name || c.en_name), costSpan(c.mana_cost), el('small', c.note_section_label));
-    picture.append(stub);
+    if (!compact) {
+      const stub = el('span', '', 'placeholder');
+      stub.append(el('strong', c.zh_name || c.en_name), costSpan(c.mana_cost), el('small', c.note_section_label));
+      picture.append(stub);
+    }
     b.append(picture);
     const src = images.get(picture.dataset.src);
     if (src) putImage(picture, src);
@@ -189,58 +208,88 @@ function cardButton(c) {
   } else {
     b.append(el('span', c.qty + '×', 'qty'));
     b.onpointerenter = b.onfocus = () => {
+      const row = b.getBoundingClientRect?.();
+      if (row) {
+        const pane = $('deck-scroll').getBoundingClientRect();
+        b.dataset.preview = row.top - pane.top < pane.bottom - row.bottom ? 'below' : 'above';
+      }
       nearby.add(b);
       pumpImages();
     };
     b.onpointerleave = b.onblur = () => nearby.delete(b);
   }
-  b.append(el('strong', c.zh_name || c.en_name, 'card-name'));
+  const caption = visual ? el('span', '', compact ? 'commander-info' : 'tile-caption') : b;
+  caption.append(el('strong', c.zh_name || c.en_name, 'card-name'));
   if (!visual) b.append(costSpan(c.mana_cost));
-  b.append(el('span', c.zh_name ? c.en_name : '', 'en'));
-  if (planned) b.append(badge(states.unowned, 'unowned'));
-  if (inBinder) b.append(badge(states.in_binder, 'in-binder'));
+  caption.append(el('span', c.zh_name ? c.en_name : '', 'en'));
+  if (!visual && planned) b.append(badge(states.unowned, 'unowned'));
+  if (!visual && inBinder) b.append(badge(states.in_binder, 'in-binder'));
   const meta = el('span', '', 'meta');
   if (visual) {
     meta.append(document.createTextNode(c.qty + '×'));
     if (c.mana_cost) meta.append(document.createTextNode(' · '), costSpan(c.mana_cost));
   }
   if (tags.length) meta.append(document.createTextNode((visual ? ' · ' : '') + tags.join(' · ')));
+  if (visual) {
+    caption.append(meta);
+    const flags = el('span', '', 'card-flags');
+    if (!compact && c.role === 'commander') flags.append(badge('主将', 'commander'));
+    flags.append(badge(states[status], inBinder ? 'in-binder' : status));
+    if (c.is_game_changer) flags.append(badge('GC', 'gc'));
+    if (!compact && c.qty > 1) flags.append(badge('×' + c.qty, 'copies'));
+    (compact ? caption : picture).append(flags);
+    b.append(caption);
+  }
+  const footer = compact ? caption : visual ? b : meta;
   const hasPrefix = Boolean(visual || tags.length);
   if (inBinder) {
     const loc = formatBinderLocations(c.binder_entries, c.qty);
     if (loc.text) {
       const node = el('span', loc.text, hasPrefix ? 'binder-loc' : 'binder-loc solo');
       if (loc.full !== loc.text) node.title = loc.full;
-      meta.append(node);
+      footer.append(node);
     }
   }
-  if (printings.length) meta.append(el('span', printingLabel(printings[0]) +
+  if (printings.length) footer.append(el('span', printingLabel(printings[0]) +
     (printings.length > 1 ? ' +' + (printings.length - 1) : ''), 'printing-badge'));
-  b.append(meta);
+  if (!visual) b.append(meta);
+  if (visual && c.note) footer.append(el('span', c.note, 'tile-note'));
   return b;
 }
 const tileNodes = new Map();
+const commanderNodes = new Map();
 function drawCards() {
   observer.disconnect();
   nearby.clear();
   tileNodes.clear();
+  for (const button of commanderNodes.values()) observer.observe(button);
   const sections = grouped((data?.cards || []).filter(matches), $('group').value);
   visible = sections.flatMap(([, cards]) => cards);
   const root = $('groups');
   root.className = modeView === 'text' ? 'text-groups' : '';
   root.replaceChildren(...sections.map(([label, cards]) => {
-    const section = el('section', '', 'group'), heading = el('h2', label);
-    heading.append(el('small', cards.reduce((sum,c) => sum + c.qty, 0) + ' 张'));
-    const list = el('div', '', modeView === 'visual' ? 'grid' : 'list');
+    const compact = modeView === 'visual' && label === '主将' && cards.every(c => c.role === 'commander');
+    const section = el('section', '', compact ? 'group commander-group' : 'group'), heading = el('h2', label);
+    if (!compact) heading.append(el('small', sumQty(cards) + ' 张', 'group-count'));
+    if (!compact && data.deck.is_owner_deck) {
+      const breakdown = el('small', '', 'group-states');
+      for (const [key, count] of statusTotals(cards)) {
+        breakdown.append(el('span', states[key] + ' ' + count));
+      }
+      heading.append(breakdown);
+    }
+    const list = el('div', '', compact ? 'commander-list' : modeView === 'visual' ? 'grid' : 'list');
     for (const c of cards) {
-      const b = cardButton(c);
+      const b = cardButton(c, compact);
       tileNodes.set(c, b);
       list.append(b);
     }
     section.append(heading, list);
     return section;
   }));
-  $('shown').textContent = visible.reduce((sum,c) => sum + c.qty, 0) + ' 张';
+  $('shown').textContent = sumQty(visible) + ' 张';
+  $('filter-toggle').dataset.active = String(hasActiveFilters());
+  syncSwapPicking();
   if (data && !visible.length) root.append(el('p', '没有符合筛选条件的牌。'));
   pressed($('visual'), modeView === 'visual'); pressed($('text'), modeView === 'text');
   for (const b of document.querySelectorAll('[data-filter]')) {
@@ -250,17 +299,34 @@ function drawCards() {
     pressed(b, selectedStatuses.has(b.dataset.status));
   }
 }
+function statusTotals(cards) {
+  const counts = { genuine:0, proxy:0, in_transit:0, in_binder:0, unowned:0 };
+  for (const c of cards) {
+    const status = displayStatus(c);
+    if (Object.hasOwn(counts, status)) counts[status] += c.qty;
+  }
+  return Object.entries(counts).filter(([, count]) => count);
+}
 function drawStatusFilters() {
   const box = $('status-filters');
-  if (!box) return;
   const owner = Boolean(data?.deck?.is_owner_deck);
   box.hidden = !owner;
-  if (!owner) { selectedStatuses.clear(); return; }
-  const counts = { genuine: 0, proxy: 0, in_transit: 0, in_binder: 0, unowned: 0 };
-  for (const c of data.cards || []) {
-    const s = displayStatus(c);
-    if (s in counts) counts[s] += c.qty;
+  const track = $('state-track'), legend = $('state-legend');
+  track.replaceChildren();
+  legend.replaceChildren();
+  if (!owner) {
+    selectedStatuses.clear();
+    legend.append(el('span', '牌友套牌', 'untracked'));
+    return;
   }
+  const totals = statusTotals(data.cards);
+  for (const [key, count] of totals) {
+    const part = el('span', '', key);
+    part.style.flexGrow = String(count);
+    track.append(part);
+    legend.append(el('span', states[key] + ' ' + count, key));
+  }
+  const counts = Object.fromEntries(totals);
   for (const b of document.querySelectorAll('[data-status]')) {
     const key = b.dataset.status;
     const count = counts[key] || 0;
@@ -272,11 +338,15 @@ function drawCurve() {
   const curve = data.stats.mana_curve, max = Math.max(1,...Object.values(curve));
   $('curve').replaceChildren(...buckets.map(key => {
     const b = el('button'), bar = el('span','','column');
-    bar.style.height = (70 * curve[key] / max) + 'px';
+    bar.style.height = (28 * curve[key] / max) + 'px';
     b.append(el('strong', curve[key]), bar, el('span', key));
     b.setAttribute('aria-label', '法术力值 ' + key + '，' + curve[key] + ' 张');
     pressed(b, manaFilter === key);
-    b.onclick = () => { manaFilter = manaFilter === key ? '' : key; drawCurve(); drawCards(); };
+    b.onclick = () => {
+      manaFilter = manaFilter === key ? '' : key;
+      for (const item of $('curve').children) pressed(item, item === b && Boolean(manaFilter));
+      drawCards();
+    };
     return b;
   }));
 }
@@ -284,11 +354,24 @@ function drawOverview() {
   const d = data.deck, s = data.stats;
   $('overview').hidden = false;
   $('deck-title').textContent = d.title;
+  $('deck-select').title = d.title + ' · 切换套牌';
   $('deck-id').textContent = d.deck_id;
   $('ownership-label').textContent = d.is_owner_deck ? '本人套牌' : '牌友套牌';
-  $('byline').textContent = [d.author, d.colors, d.bracket, d.group_tag].filter(Boolean).join(' · ');
+  $('deck-total').textContent = s.total_cards + ' 张';
+  $('deck-gc').textContent = s.gc_count + ' GC';
+  const colors = normalizeColorIdentityLocal(d.colors);
+  manaSymbols.renderColorIdentity($('deck-colors'), colors);
+  $('byline').textContent = [d.author, !colors && d.colors, d.bracket, d.group_tag].filter(Boolean).join(' · ');
+  $('byline').title = $('byline').textContent;
+  commanderNodes.clear();
   $('commanders').replaceChildren(...data.cards.filter(c => c.role === 'commander').map(c => {
-    const b = el('button', '主将 · ' + (c.zh_name || c.en_name)); b.onclick = () => openCard(c.en_name, false, c); return b;
+    const b = el('button', '主将');
+    b.title = '主将 · ' + (c.zh_name || c.en_name);
+    b.setAttribute('aria-label', b.title);
+    b.onclick = () => openCard(c.en_name, false, c);
+    setPictureSource(b, c);
+    commanderNodes.set(c, b);
+    return b;
   }));
   const metrics = [['总张数',s.total_cards],['地牌（含 MDFC）',s.land_count],['GC',s.gc_count]];
   if (d.is_owner_deck) {
@@ -481,6 +564,26 @@ function drawTactics(changed) {
 function resetFilters() {
   gcOnly = false; selectedStatuses.clear(); manaFilter = ''; $('category').value = ''; $('color').value = ''; $('search').value = '';
 }
+function showFilters(show) {
+  $('deck-filters').hidden = !show;
+  $('filter-toggle').setAttribute('aria-expanded', String(show));
+  if (show) {
+    $('deck-scroll').scrollTop = 0;
+    $('search').focus();
+  }
+}
+$('filter-toggle').onclick = () => showFilters($('deck-filters').hidden);
+function clearOverview() {
+  $('overview').hidden = $('tactics-panel').hidden = true;
+  showFilters(false);
+  $('deck-scroll').scrollTop = 0;
+  $('deck-title').textContent = '选择套牌';
+  $('deck-select').title = '切换套牌';
+  $('byline').title = $('byline').textContent = '';
+  $('deck-colors').replaceChildren();
+  commanderNodes.clear();
+  $('commanders').replaceChildren();
+}
 const delays = [1500,3000,5000,6000,6000,6000,6000,6000];
 const metadataFields = ['printing_image_url_back','separate_images','card_id','image_url_en','image_url_zh','cmc','zh_name'];
 function enrich(seq, result, attempt = 0) {
@@ -504,8 +607,8 @@ function enrich(seq, result, attempt = 0) {
         if (c.image_url_en !== updated.image_url_en) {
           if (c.image_url_en) retired.add(c.image_url_en);
           failed.delete(updated.image_url_en);
-          const target = picture || tile;
-          if (target) {
+          for (const target of [picture || tile, commanderNodes.get(c)]) {
+            if (!target) continue;
             target.dataset.fallback = updated.image_url_en || '';
             if (!c.printing_image_url || failed.has(c.printing_image_url)) {
               target.querySelector('img.card-art')?.remove();
@@ -515,11 +618,18 @@ function enrich(seq, result, attempt = 0) {
         }
         if (c.zh_name !== updated.zh_name) {
           renamed = true;
+          const commander = commanderNodes.get(c);
+          if (commander) {
+            commander.title = '主将 · ' + (updated.zh_name || c.en_name);
+            commander.setAttribute('aria-label', commander.title);
+          }
           if (tile) {
+            tile.title = cardTitle({ ...c, zh_name:updated.zh_name });
             const title = updated.zh_name || c.en_name;
             tile.querySelector('.card-name').textContent = title;
             tile.querySelector('.en').textContent = updated.zh_name ? c.en_name : '';
-            if (picture) picture.querySelector('strong').textContent = title;
+            const placeholder = picture?.querySelector('strong');
+            if (placeholder) placeholder.textContent = title;
           }
         }
         if ($('group').value === 'mana' && bucket(c) !== bucket(updated)) redraw = true;
@@ -534,8 +644,8 @@ function enrich(seq, result, attempt = 0) {
         failed.delete(src);
       }
       data.stats.mana_curve = next.stats.mana_curve;
-      if (renamed) { drawOverview(); if (data.tactics_guide) refreshTacticsCardLabels(); }
-      else drawCurve();
+      if (renamed && data.tactics_guide) refreshTacticsCardLabels();
+      drawCurve();
       if (redraw) drawCards();
       pumpImages();
       enrich(seq, next, attempt + 1);
@@ -596,10 +706,10 @@ function hasActiveFilters() {
   return Boolean($('search').value.trim() || $('category').value || $('color').value || manaFilter || gcOnly || selectedStatuses.size);
 }
 function syncExportButton() {
-  $('export-text').disabled = !data?.deck;
+  $('export-text').disabled = hiddenPage || !data?.deck || swapModal.open || deckSaving;
 }
 $('export-text').onclick = () => {
-  if (!data?.deck) return;
+  if (!data?.deck || isDeckEditBusy()) return;
   ++exportModalSeq;
   clearTimeout(exportCopyTimer);
   $('export-copy').textContent = '一键复制';
@@ -702,6 +812,7 @@ const canEditDeck = () => Boolean(data?.deck?.is_owner_deck) &&
   !data?.migration_required && Boolean(data?.deck_edit_revision);
 let previewSeq = 0, frozenPreview = null, deckSaving = false;
 let pendingFocusDeckId = '', editBlock = '', slotCatalog = [], catalogSeq = 0;
+const pendingDeckRefreshes = new Set();
 function isDeckEditBusy() { return Boolean(editModal?.open || swapModal?.open || deckSaving); }
 function syncEditVisibility() {
   singleton?.busyChanged();
@@ -712,8 +823,10 @@ function syncDeckAccess() {
   const banner = $('readonly-mode-banner');
   banner.textContent = data?.migration_required ? '当前牌册数据库为旧版 Schema，请在终端执行迁移后再编辑' : '';
   banner.hidden = !banner.textContent;
-  $('open-swap').hidden = $('open-swap').disabled = !canEditDeck();
+  $('open-swap').hidden = !canEditDeck();
+  $('open-swap').disabled = !canEditDeck() || swapModal.open || deckSaving;
   $('edit-slot').hidden = !canEditDeck() || !selectedSlot;
+  $('swap-slot').hidden = !canEditDeck() || !selectedSlot || selectedSlot.role !== 'main';
 }
 const sources = {
   genuine: [['binder','从牌册取出'], ['new','新购入']],
@@ -743,7 +856,7 @@ function arrivalOrder(slot) {
 }
 function syncSlotControls() {
   const blocked = deckSaving || Boolean(editBlock) || !canEditDeck() || connection.conflict;
-  $('edit-slot').disabled = $('slot-fields').disabled = $('slot-dismiss').disabled = deckSaving;
+  $('edit-slot').disabled = $('swap-slot').disabled = $('slot-fields').disabled = $('slot-dismiss').disabled = deckSaving;
   $('slot-arrive').disabled = $('slot-preview').disabled = blocked;
   $('slot-confirm').disabled = blocked || !frozenPreview;
 }
@@ -890,13 +1003,17 @@ const printText = p => printingLabel(p) + ' ×' + p.qty;
 const printList = rows => rows.map(printText).join('、') || '无印次';
 const transitActions = { arrived:'到货', created:'新建', merged:'合并', split:'拆分',
   unbound:'解绑', cancelled:'取消', rebound:'重新绑定' };
-function showPreview({ payload, summary, warnings }) {
+function showPreview(previewData) {
+  const { payload, summary, warnings } = previewData;
   const swap = payload.op === 'swap';
   const result = $(swap ? 'swap-summary' : 'slot-summary');
   const line = (text, warning = false) => result.append(el('p', text, warning ? 'slot-warning' : ''));
   const arrive = payload.op === 'transit_arrive';
   result.replaceChildren(el('h3', arrive ? '到货预演 · 转为正版' : '变更预演'));
   if (swap) {
+    const visualHost = el('div', '', 'swap-preview-visual');
+    result.append(visualHost);
+    renderSwapPreviewVisual(visualHost, previewData);
     for (const row of summary.outgoing || []) {
       const dest = destinations[row.physical_status]?.find(([key]) => key === row.out_dest);
       line(['换出', row.en_name, states[row.physical_status] + ' ×' + row.qty, dest?.[1]].filter(Boolean).join(' · '),
@@ -932,7 +1049,7 @@ function showPreview({ payload, summary, warnings }) {
   }
   for (const warning of warnings) line(warning, true);
   result.hidden = false;
-  result.scrollIntoView?.({ block:'nearest' });
+  result.scrollIntoView?.({ block:swap ? 'start' : 'nearest' });
 }
 function editErrorMessage(error, reason) {
   const { code, details } = error;
@@ -1039,18 +1156,828 @@ editModal.onclose = () => {
 
 // Keep both sides independent so the same card can be released and acquired in one transaction.
 const swapOutgoing = new Map(), swapIncoming = new Map();
-let swapPreviewSeq = 0, frozenSwapPreview = null, swapSearchSeq = 0, swapSearchTimer;
-let swapRefreshing = false;
-const swapKey = name => name.normalize('NFC').trim().replace(/\s+/gu, ' ').split(/\/\/| \/ /)[0].trim().toLowerCase();
+const wideSwap = window.matchMedia('(min-width: 900px)');
+const swapKnownFulls = new Map();
+let swapSessionSeq = 0, swapPreviewSeq = 0, frozenSwapPreview = null, swapSearchSeq = 0, swapSearchTimer, swapSearchController = null;
+let swapRefreshing = false, swapOrigin = null, swapTrigger = null, pendingFocusRestore = null, activeSaveToken = 0;
+let swapOutActiveIdx = -1, swapInActiveIdx = -1;
+const SWAP_HINTS = { owned: '已持有', proxy_or_transit: '代牌/在途', precon_maybe: '预组可能', friend_deck_only: '朋友套牌' };
+const SWAP_HINT_CLASS = { owned: 'owned', proxy_or_transit: 'proxy', precon_maybe: 'precon', friend_deck_only: 'friend' };
+const SWAP_CONTROL_RE = /[\p{Cc}\p{Cf}]+/gu;
+const SWAP_NONWORD_RE = /[^\p{L}\p{N}]+/gu;
+const SWAP_ALPHANUM_RE = /[\p{L}\p{N}]/u;
+const SWAP_HAN_RE = /\p{Script=Han}/u;
+const SWAP_LATIN_COMPACT_RE = /^[a-z0-9]+$/;
+const WUBRG_ORDER = ['W', 'U', 'B', 'R', 'G'];
+const WUBRG_SET = new Set(WUBRG_ORDER);
+
+function normalizeSwapName(name) {
+  return String(name || '').normalize('NFC').trim().replace(/\s+/gu, ' ')
+    .replace(/(?<!\/) \/ (?!\/)/g, ' // ').replace(/ *\/\/ */g, ' // ');
+}
+const normSwapFull = name => normalizeSwapName(name).toLowerCase();
+const swapFrontOf = name => normSwapFull(name).split(' // ')[0].trim();
+const swapKey = name => normSwapFull(name);
 const swapLabel = card => [card.zh_name, card.en_name].filter(Boolean).join(' · ');
-const mainSlots = () => data.cards.filter(c => c.role === 'main');
+const mainSlots = () => (data?.cards || []).filter(c => c.role === 'main');
 const sumQty = rows => rows.reduce((sum, row) => sum + row.qty, 0);
 
+function normalizeSearchQuery(raw) {
+  if (typeof raw !== 'string') return { raw: '', norm: '', compact: '', tokens: [], isHan: false };
+  const cleaned = raw.replace(SWAP_CONTROL_RE, ' ').trim().slice(0, 120);
+  if (!cleaned) return { raw: '', norm: '', compact: '', tokens: [], isHan: false };
+  const ascii = cleaned.normalize('NFC').replace(/[\uFF01-\uFF5E]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xFEE0));
+  const folded = ascii.normalize('NFD').replace(/\p{Diacritic}/gu, '').normalize('NFC').toLowerCase();
+  const norm = folded.replace(SWAP_NONWORD_RE, ' ').replace(/\s+/g, ' ').trim();
+  const compact = norm.replace(/\s+/g, '');
+  if (!norm || !compact || !SWAP_ALPHANUM_RE.test(compact)) return { raw: '', norm: '', compact: '', tokens: [], isHan: false };
+  const tokens = norm.split(' ').filter(Boolean);
+  return { raw: ascii.toLowerCase(), norm, compact, tokens, isHan: SWAP_HAN_RE.test(norm) };
+}
+
+function boundedOsa1(a, b) {
+  const m = a.length, n = b.length;
+  if (Math.abs(m - n) > 1) return 2;
+  if (a === b) return 0;
+  let i = 0, j = 0, edits = 0;
+  while (i < m && j < n) {
+    if (a.charCodeAt(i) === b.charCodeAt(j)) { i++; j++; continue; }
+    if (++edits > 1) return 2;
+    if (m === n) {
+      if (i + 1 < m && a.charCodeAt(i) === b.charCodeAt(j + 1) && a.charCodeAt(i + 1) === b.charCodeAt(j)) {
+        i += 2; j += 2;
+      } else { i++; j++; }
+    } else if (m > n) i++;
+    else j++;
+  }
+  if (i < m || j < n) edits++;
+  return edits;
+}
+
+function subseqMatchScore(qChars, target, isHan) {
+  const tChars = isHan ? Array.from(target) : target;
+  const qLen = qChars.length, tLen = tChars.length;
+  if (!qLen || qLen > tLen) return 0;
+  let qi = 0, first = -1, last = -1;
+  for (let ti = 0; ti < tLen && qi < qLen; ti++) {
+    if (tChars[ti] === qChars[qi]) {
+      if (first < 0) first = ti;
+      last = ti;
+      qi++;
+    }
+  }
+  if (qi < qLen) return 0;
+  const span = last - first + 1;
+  const maxSpan = isHan ? qLen * 3 + 2 : qLen * 3 + 4;
+  if (span > maxSpan) return 0;
+  return 360 + Math.min(80, Math.round((qLen / span) * 40) + (first === 0 ? 15 : 0));
+}
+
+function fuzzyScoreCard(card, parsed) {
+  const { raw: key, norm: qNorm, compact: qCompact, tokens: qTokens, isHan: qIsHan } = parsed;
+  const multiToken = qTokens.length >= 2;
+  const qChars = qIsHan ? Array.from(qCompact) : qCompact;
+  const canSubseq = qIsHan ? qChars.length >= 2 : (SWAP_LATIN_COMPACT_RE.test(qCompact) && qCompact.length >= 3);
+  const canOsa = !qIsHan && SWAP_LATIN_COMPACT_RE.test(qCompact) && qCompact.length >= 4;
+  let best = 0;
+  const candidates = [card.en_name, card.zh_name].filter(Boolean);
+  for (const name of candidates) {
+    const p = normalizeSearchQuery(name);
+    if (!p.norm || !p.compact) continue;
+    let s = 0;
+    if (p.raw === key || p.norm === qNorm || (qCompact.length >= 2 && p.compact === qCompact)) s = 1000;
+    else if (p.raw.startsWith(key) || p.norm.startsWith(qNorm)) s = 880;
+    else if (qCompact.length >= 2 && p.compact.startsWith(qCompact)) s = 840;
+    else if (!multiToken && p.tokens.some(w => w.startsWith(qNorm))) s = 800;
+    else if (p.raw.includes(key) || p.norm.includes(qNorm)) s = 720;
+    else if (qCompact.length >= 2 && p.compact.includes(qCompact)) s = 680;
+    else if (multiToken && qTokens.every(t => p.norm.includes(t))) s = 560;
+    else if (canSubseq && p.isHan === qIsHan) s = subseqMatchScore(qChars, p.compact, qIsHan);
+    if (!s && canOsa && !p.isHan) {
+      if (boundedOsa1(qCompact, p.compact) <= 1) s = 270;
+      else if (multiToken && qTokens.every(t => p.tokens.some(w => w.startsWith(t) || w.includes(t) || (t.length >= 4 && boundedOsa1(t, w) <= 1)))) {
+        s = 240;
+      }
+    }
+    if (s > best) best = s;
+  }
+  if (!best && multiToken && card.zh_name) {
+    const combined = normalizeSearchQuery(card.en_name + ' ' + card.zh_name);
+    if (combined.norm && qTokens.every(t => combined.norm.includes(t))) best = 540;
+  }
+  return best;
+}
+
+function fuzzyRankDeckCards(cards, rawQuery, limit = 8) {
+  const parsed = normalizeSearchQuery(rawQuery);
+  if (!parsed.norm || !parsed.compact || !parsed.tokens.length) return [];
+  const scored = [];
+  for (const c of cards) {
+    const score = fuzzyScoreCard(c, parsed);
+    if (score > 0) scored.push({ card: c, score, len: c.en_name.length });
+  }
+  scored.sort((a, b) => b.score - a.score || a.len - b.len || a.card.en_name.localeCompare(b.card.en_name));
+  return scored.slice(0, limit).map(x => x.card);
+}
+
+function normalizeColorIdentityLocal(raw) {
+  if (Array.isArray(raw)) {
+    if (!raw.length) return 'C';
+    const set = new Set();
+    for (const c of raw) {
+      if (typeof c !== 'string') return null;
+      const up = c.trim().toUpperCase();
+      if (!WUBRG_SET.has(up)) return null;
+      set.add(up);
+    }
+    return WUBRG_ORDER.filter(c => set.has(c)).join('');
+  }
+  if (typeof raw === 'string') {
+    const up = raw.trim().toUpperCase();
+    if (!up) return null;
+    if (up === 'C') return 'C';
+    if (!/^[WUBRG]+$/.test(up)) return null;
+    const set = new Set(up);
+    return WUBRG_ORDER.filter(c => set.has(c)).join('');
+  }
+  return null;
+}
+
+function parseManaValueLocal(cost, isLand = false) {
+  if (isLand) return 0;
+  let value = 0;
+  for (const [, symbol] of String(cost || '').matchAll(/\{([^}]+)\}/g)) {
+    const first = symbol.toUpperCase().split('/')[0];
+    if (/^\d+$/.test(first)) value += Number(first);
+    else if (/^[WUBRGCS]$/.test(first)) value++;
+  }
+  return value;
+}
+
+function inferCategoryFromTypeLine(typeLine) {
+  const frontType = String(typeLine || '').split(' // ')[0].split('—')[0].toLowerCase();
+  if (!frontType.trim()) return null;
+  if (/\bland\b|地/.test(frontType)) return '地牌';
+  if (/\bcreature\b|生物/.test(frontType)) return '生物';
+  if (/\bplaneswalker\b|鹏洛客/.test(frontType)) return '鹏洛客';
+  if (/\bbattle\b|战役/.test(frontType)) return '战役';
+  if (/\bartifact\b|神器/.test(frontType)) return '神器';
+  if (/\benchantment\b|结界/.test(frontType)) return '结界';
+  if (/\binstant\b|\bsorcery\b|瞬间|法术/.test(frontType)) return '瞬间与法术';
+  return null;
+}
+
+function isFrontAmbiguous(front) {
+  return (swapKnownFulls.get(front)?.size || 0) >= 2;
+}
+
+function registerKnownFullName(name) {
+  const full = normSwapFull(name);
+  if (!full.includes(' // ')) return false;
+  const f = full.split(' // ')[0].trim();
+  let set = swapKnownFulls.get(f);
+  const prevSize = set ? set.size : 0;
+  if (!set) { set = new Set(); swapKnownFulls.set(f, set); }
+  set.add(full);
+  if (prevSize < 2 && set.size >= 2) recheckShortNameRows(f);
+  return true;
+}
+
+function recheckShortNameRows(front) {
+  let changed = false;
+  const emptyStock = { found: false, binder_entries: [], idle_proxies: [], in_transit_items: [], precon_maybe_items: [] };
+  for (const rows of [swapOutgoing, swapIncoming]) {
+    for (const row of rows.values()) {
+      const full = normSwapFull(row.card.en_name);
+      if (!full.includes(' // ') && full === front) {
+        row.ambiguous = true;
+        row.cardDetail = null;
+        if (row.metaBox) row.metaBox.replaceChildren();
+        if (row.ambiguityNotice) {
+          row.ambiguityNotice.textContent = '存在多张同名正面双面牌，请删除后选择完整双面牌名';
+          row.ambiguityNotice.hidden = false;
+        }
+        changed = true;
+      } else if (rows === swapIncoming && full.includes(' // ') && swapFrontOf(full) === front && row.stockResolvedFromShort) {
+        row.stockResolvedFromShort = false;
+        showSwapStock(row, emptyStock);
+        swapVersions(row, [], emptyStock);
+        changed = true;
+      }
+    }
+  }
+  if (changed) {
+    swapImages.pruneUnused();
+    invalidateSwapPreview();
+  }
+}
+
+function matchesCardIdentity(requestedName, actualName) {
+  if (!requestedName || !actualName) return false;
+  registerKnownFullName(actualName);
+  const req = normSwapFull(requestedName), act = normSwapFull(actualName);
+  if (!req || !act) return false;
+  if (req === act) return true;
+  if (!req.includes(' // ') && swapFrontOf(act) === req && !isFrontAmbiguous(req)) return true;
+  return false;
+}
+
+function matchesStockIdentity(requestedName, actualName) {
+  if (!requestedName || !actualName) return false;
+  registerKnownFullName(actualName);
+  const req = normSwapFull(requestedName), act = normSwapFull(actualName);
+  if (!req || !act) return false;
+  if (req === act) return true;
+  if (swapFrontOf(req) !== swapFrontOf(act)) return false;
+  if (req.includes(' // ') && act.includes(' // ')) return false;
+  return !isFrontAmbiguous(swapFrontOf(req));
+}
+
+function findSwapRowByName(rows, name) {
+  registerKnownFullName(name);
+  const full = normSwapFull(name), f = swapFrontOf(name), isShort = !full.includes(' // ');
+  if (rows.has(full)) return { status: 'duplicate', row: rows.get(full) };
+  if (isShort && isFrontAmbiguous(f)) return { status: 'ambiguous' };
+  if (!isFrontAmbiguous(f)) {
+    for (const row of rows.values()) {
+      const rowFull = normSwapFull(row.card.en_name);
+      if (swapFrontOf(rowFull) === f) {
+        if (!isShort && !rowFull.includes(' // ')) return { status: 'upgrade', row };
+        if (isShort) return { status: 'duplicate', row };
+      }
+    }
+  }
+  return { status: 'none' };
+}
+
+function isRowAlreadySelected(rows, name) {
+  const full = normSwapFull(name), f = swapFrontOf(name), isShort = !full.includes(' // ');
+  if (rows.has(full)) return true;
+  if (isFrontAmbiguous(f)) return false;
+  for (const row of rows.values()) {
+    const rowFull = normSwapFull(row.card.en_name);
+    if (swapFrontOf(rowFull) === f && (isShort || !rowFull.includes(' // '))) return true;
+  }
+  return false;
+}
+
+const swapImages = (() => {
+  const blobUrls = new Map();
+  const inflight = new Map();
+  const queue = [];
+  let activeCount = 0;
+  const MAX_CONCURRENT = 4;
+
+  function safeImageUrl(src) {
+    if (!src || typeof src !== 'string') return null;
+    try {
+      const url = new URL(src, location.href);
+      return url.origin === location.origin && url.pathname === '/api/image' ? url : null;
+    } catch { return null; }
+  }
+
+  function collectUsedSrcs(node, used) {
+    if (!node) return;
+    if (node.dataset?.swapImgSrc) used.add(node.dataset.swapImgSrc);
+    for (const child of node.children || []) collectUsedSrcs(child, used);
+  }
+
+  function activeSources() {
+    const used = new Set();
+    collectUsedSrcs($('swap-outgoing'), used);
+    collectUsedSrcs($('swap-incoming'), used);
+    collectUsedSrcs($('swap-summary'), used);
+    return used;
+  }
+
+  function pump() {
+    while (activeCount < MAX_CONCURRENT && queue.length) {
+      const item = queue.shift();
+      if (item.sessionSeq !== swapSessionSeq || item.controller.signal.aborted || !activeSources().has(item.src)) {
+        item.controller.abort();
+        if (inflight.get(item.src) === item) inflight.delete(item.src);
+        continue;
+      }
+      activeCount++;
+      void (async () => {
+        try {
+          const response = await request(item.url.pathname, Object.fromEntries(item.url.searchParams), null, item.controller.signal);
+          if (!response.ok) throw Error('卡图不可用');
+          const blob = response.blob ? await response.blob() : new Blob([await response.arrayBuffer()]);
+          const objectUrl = URL.createObjectURL(blob);
+          if (item.sessionSeq !== swapSessionSeq || item.controller.signal.aborted || !activeSources().has(item.src)) {
+            URL.revokeObjectURL?.(objectUrl);
+            return;
+          }
+          const existing = blobUrls.get(item.src);
+          if (existing && existing !== objectUrl) URL.revokeObjectURL?.(existing);
+          blobUrls.set(item.src, objectUrl);
+          for (const waiter of item.waiters) {
+            if (waiter.sessionSeq === swapSessionSeq) waiter.cb(objectUrl);
+          }
+        } catch { /* Graceful fallback to placeholder. */ }
+        finally {
+          if (inflight.get(item.src) === item) inflight.delete(item.src);
+          activeCount--;
+          pump();
+        }
+      })();
+    }
+  }
+
+  function load(src, sessionSeq, cb) {
+    const url = safeImageUrl(src);
+    if (!url || sessionSeq !== swapSessionSeq) return;
+    const cached = blobUrls.get(src);
+    if (cached) { cb(cached); return; }
+    const pending = inflight.get(src);
+    if (pending && pending.sessionSeq === sessionSeq) {
+      pending.waiters.push({ sessionSeq, cb });
+      return;
+    }
+    const controller = new AbortController();
+    const item = { src, url, sessionSeq, controller, waiters: [{ sessionSeq, cb }] };
+    inflight.set(src, item);
+    queue.push(item);
+    pump();
+  }
+
+  function pruneUnused() {
+    const used = activeSources();
+    for (let i = queue.length - 1; i >= 0; i--) {
+      if (!used.has(queue[i].src)) {
+        queue[i].controller.abort();
+        if (inflight.get(queue[i].src) === queue[i]) inflight.delete(queue[i].src);
+        queue.splice(i, 1);
+      }
+    }
+    for (const [src, item] of [...inflight.entries()]) {
+      if (!used.has(src)) {
+        item.controller.abort();
+        inflight.delete(src);
+      }
+    }
+    for (const [src, objectUrl] of [...blobUrls.entries()]) {
+      if (!used.has(src)) {
+        URL.revokeObjectURL?.(objectUrl);
+        blobUrls.delete(src);
+      }
+    }
+  }
+
+  function clear() {
+    for (const item of inflight.values()) item.controller.abort();
+    inflight.clear();
+    queue.length = 0;
+    for (const objectUrl of blobUrls.values()) URL.revokeObjectURL?.(objectUrl);
+    blobUrls.clear();
+  }
+
+  return { load, pruneUnused, clear, blobUrls };
+})();
+
+function mountSwapThumb(container, src, alt, sessionSeq, checkValid = () => true) {
+  const wrap = el('span', '', 'swap-thumb');
+  wrap.append(el('span', '卡图'));
+  if (!src) { container.append(wrap); return wrap; }
+  wrap.dataset.swapImgSrc = src;
+  container.append(wrap);
+  swapImages.load(src, sessionSeq, objectUrl => {
+    if (sessionSeq !== swapSessionSeq || !wrap.isConnected || !checkValid()) return;
+    const img = el('img', '', 'swap-thumb-img');
+    img.alt = alt || '';
+    img.src = objectUrl;
+    wrap.replaceChildren(img);
+  });
+  return wrap;
+}
+
+function cloneDeckCards(cards = []) {
+  return cards.map(c => ({
+    ...c,
+    binder_entries: Array.isArray(c.binder_entries) ? c.binder_entries.map(e => ({ ...e })) : [],
+    printings: Array.isArray(c.printings) ? c.printings.map(p => ({ ...p })) : [],
+  }));
+}
+
+function resolveSlotInList(slots, role, enName) {
+  const full = normSwapFull(enName);
+  const exact = slots.find(s => s.role === role && normSwapFull(s.en_name) === full);
+  if (exact) return exact;
+  if (!full.includes(' // ') && !isFrontAmbiguous(full)) {
+    const matches = slots.filter(s => s.role === role && swapFrontOf(s.en_name) === full);
+    if (matches.length === 1) return matches[0];
+  }
+  return null;
+}
+
+function lookupMetaByName(map, enName) {
+  const full = normSwapFull(enName);
+  if (map.has(full)) return map.get(full);
+  if (!full.includes(' // ') && !isFrontAmbiguous(full)) {
+    const hits = [...map.entries()].filter(([k]) => swapFrontOf(k) === full);
+    if (hits.length === 1) return hits[0][1];
+  }
+  return null;
+}
+
+function simulateSwapSlots(baselineCards, summary, detailByKey, upsertByKey, stockByKey = new Map(), categoryByKey = new Map()) {
+  const slots = cloneDeckCards(baselineCards);
+  const baselineByKey = new Map();
+  for (const c of baselineCards) {
+    if (c.role === 'main') baselineByKey.set(normSwapFull(c.en_name), c);
+  }
+  for (const out of summary.outgoing || []) {
+    const slot = resolveSlotInList(slots, out.role || 'main', out.en_name);
+    if (!slot) continue;
+    slot.qty = Math.max(0, (Number(slot.qty) || 0) - (Number(out.qty) || 0));
+    if (slot.qty <= 0) slots.splice(slots.indexOf(slot), 1);
+  }
+  for (const inc of summary.incoming || []) {
+    const role = inc.role || 'main';
+    const qty = Number(inc.qty) || 0;
+    const existing = resolveSlotInList(slots, role, inc.en_name);
+    if (existing) {
+      existing.qty += qty;
+      if (inc.physical_status) existing.physical_status = inc.physical_status;
+      continue;
+    }
+    const detail = lookupMetaByName(detailByKey, inc.en_name);
+    const upsert = lookupMetaByName(upsertByKey, inc.en_name);
+    const base = lookupMetaByName(baselineByKey, inc.en_name);
+    const knownStock = lookupMetaByName(stockByKey, inc.en_name);
+    const pickedCategory = lookupMetaByName(categoryByKey, inc.en_name);
+    const face0 = detail?.faces?.[0];
+    const typeLine = face0?.type_line || detail?.type_line || '';
+    const category = inc.category || pickedCategory || upsert?.primary_category || inferCategoryFromTypeLine(typeLine)
+      || base?.note_section_label || '未知类别';
+    const isLand = category === '地牌';
+    const manaCost = face0?.mana_cost || detail?.mana_cost || upsert?.mana_cost || base?.mana_cost || '';
+    const isMdfc = detail?.layout === 'modal_dfc'
+      ? true
+      : detail?.is_mdfc
+        ?? (detail?.layout ? false : undefined)
+        ?? upsert?.is_mdfc
+        ?? base?.is_mdfc
+        ?? false;
+    const cmc = isLand
+      ? 0
+      : Number.isFinite(detail?.cmc)
+        ? detail.cmc
+        : Number.isFinite(base?.cmc)
+          ? base.cmc
+          : manaCost
+            ? parseManaValueLocal(manaCost, false)
+            : null;
+    const colorIdentity = normalizeColorIdentityLocal(detail?.color_identity)
+      ?? normalizeColorIdentityLocal(upsert?.color_identity)
+      ?? normalizeColorIdentityLocal(base?.color_identity);
+    const initialBinderEntries = Array.isArray(knownStock)
+      ? knownStock.map(e => ({ ...e }))
+      : Array.isArray(base?.binder_entries)
+        ? base.binder_entries.map(e => ({ ...e }))
+        : [];
+    slots.push({
+      en_name: detail?.en_name || upsert?.en_name || base?.en_name || inc.en_name,
+      zh_name: detail?.zh_name || upsert?.zh_name || base?.zh_name || '',
+      role,
+      qty,
+      physical_status: inc.physical_status || 'unowned',
+      note_section_label: category,
+      mana_cost: manaCost,
+      cmc,
+      is_mdfc: Boolean(isMdfc),
+      is_game_changer: Boolean(detail?.is_game_changer ?? base?.is_game_changer ?? false),
+      color_identity: colorIdentity,
+      binder_entries: initialBinderEntries,
+      image_url_en: face0?.image_url_en || base?.image_url_en || null,
+      image_url_zh: face0?.image_url_zh || base?.image_url_zh || null,
+    });
+  }
+  for (const m of summary.binder_movements || []) {
+    if (!m?.en_name) continue;
+    const slot = resolveSlotInList(slots, 'main', m.en_name);
+    if (!slot) continue;
+    if (!Array.isArray(slot.binder_entries)) slot.binder_entries = [];
+    const moveQty = Number(m.qty) || 0;
+    if (m.action === 'return' && moveQty > 0) {
+      slot.binder_entries.push({
+        entry_id: m.entry_id || null,
+        binder_id: m.binder_id ?? null,
+        binder_name: m.binder_name || '',
+        page: m.page ?? null,
+        pocket: m.pocket ?? null,
+        qty: moveQty,
+      });
+    } else if (m.action === 'take' && moveQty > 0) {
+      let rem = moveQty;
+      const deductFrom = predicate => {
+        for (let i = 0; i < slot.binder_entries.length && rem > 0; i++) {
+          const entry = slot.binder_entries[i];
+          if (!predicate(entry)) continue;
+          const take = Math.min(rem, Number(entry.qty) || 0);
+          entry.qty = (Number(entry.qty) || 0) - take;
+          rem -= take;
+        }
+      };
+      if (m.entry_id) deductFrom(e => e.entry_id === m.entry_id);
+      if (rem > 0 && ('binder_id' in m || 'page' in m || 'pocket' in m)) {
+        deductFrom(e => (e.binder_id ?? null) === (m.binder_id ?? null)
+          && (e.page ?? null) === (m.page ?? null) && (e.pocket ?? null) === (m.pocket ?? null));
+      }
+      if (rem > 0) deductFrom(() => true);
+      slot.binder_entries = slot.binder_entries.filter(e => (Number(e.qty) || 0) > 0);
+    }
+  }
+  return slots;
+}
+
+function summarizeDeckSlots(slots) {
+  const stats = {
+    total_cards: 0,
+    true_land_count: 0,
+    mdfc_land_count: 0,
+    land_count: 0,
+    gc_count: 0,
+    mana_curve: Object.fromEntries(buckets.map(k => [k, 0])),
+    known_nonland_qty: 0,
+    known_nonland_cmc_sum: 0,
+    unknown_cmc_qty: 0,
+    avg_cmc: null,
+    categories: {},
+    statuses: { genuine: 0, proxy: 0, in_transit: 0, in_binder: 0, unowned: 0 },
+  };
+  for (const c of slots) {
+    const qty = Number(c.qty) || 0;
+    stats.total_cards += qty;
+    const cat = c.note_section_label || '未知类别';
+    stats.categories[cat] = (stats.categories[cat] || 0) + qty;
+    if (cat === '地牌') {
+      stats.true_land_count += qty;
+    } else {
+      if (c.is_mdfc) stats.mdfc_land_count += qty;
+      if (Number.isFinite(c.cmc)) {
+        const key = c.cmc >= 7 ? '7+' : String(Math.floor(c.cmc));
+        stats.mana_curve[key] += qty;
+        stats.known_nonland_qty += qty;
+        stats.known_nonland_cmc_sum += c.cmc * qty;
+      } else {
+        stats.unknown_cmc_qty += qty;
+      }
+    }
+    if (c.is_game_changer) stats.gc_count++;
+    const st = displayStatus(c);
+    if (st in stats.statuses) stats.statuses[st] += qty;
+  }
+  stats.land_count = stats.true_land_count + stats.mdfc_land_count;
+  stats.avg_cmc = stats.known_nonland_qty > 0 ? stats.known_nonland_cmc_sum / stats.known_nonland_qty : null;
+  return stats;
+}
+
+function deltaChip(label, before, after, fmt = v => String(v)) {
+  const diff = after - before;
+  const sign = diff > 0 ? '+' : '';
+  const cls = 'swap-delta-chip' + (diff > 0 ? ' is-up' : diff < 0 ? ' is-down' : '');
+  return el('span', label + ' ' + fmt(before) + ' → ' + fmt(after) + ' (' + sign + fmt(diff) + ')', cls);
+}
+
+function renderSwapPreviewVisual(container, previewData) {
+  container.replaceChildren();
+  const { payload, summary, baselineCards = [], sessionSeq = swapSessionSeq, previewSeq = swapPreviewSeq } = previewData;
+  const checkValid = () => sessionSeq === swapSessionSeq && previewSeq === swapPreviewSeq && swapModal.open;
+
+  const detailByKey = new Map();
+  const stockByKey = new Map();
+  for (const row of swapIncoming.values()) {
+    if (row.ambiguous) continue;
+    const detail = { ...row.cardDetail,
+      is_game_changer: row.cardDetail?.is_game_changer ?? row.stockCard?.is_game_changer ?? row.card.is_game_changer };
+    const keys = new Set([row.key]);
+    if (detail.en_name) keys.add(normSwapFull(detail.en_name));
+    if (row.stockCard) keys.add(normSwapFull(row.stockCard.en_name));
+    for (const key of keys) {
+      detailByKey.set(key, detail);
+      if (Array.isArray(row.stockBinderEntries)) stockByKey.set(key, row.stockBinderEntries);
+    }
+  }
+  const upsertByKey = new Map();
+  for (const card of payload.upsert_cards || []) {
+    if (card?.en_name) upsertByKey.set(normSwapFull(card.en_name), card);
+  }
+  const categoryByKey = new Map();
+  for (const item of payload.incoming || []) {
+    if (item?.en_name && item.category) categoryByKey.set(normSwapFull(item.en_name), item.category);
+  }
+
+  // Attach diffGrid and columns to container BEFORE mounting thumbnails so swapImages sees connected consumers.
+  const diffGrid = el('div', '', 'swap-diff-grid');
+  const outCol = el('div', '', 'swap-diff-col');
+  const inCol = el('div', '', 'swap-diff-col');
+  diffGrid.append(outCol, inCol);
+  container.append(diffGrid);
+
+  outCol.append(el('h4', '换出（−' + sumQty(summary.outgoing || []) + '）'));
+  for (const row of summary.outgoing || []) {
+    const slot = resolveSlotInList(baselineCards, row.role || 'main', row.en_name);
+    const cardBox = el('article', '', 'swap-diff-card is-out');
+    outCol.append(cardBox);
+    const thumbSrc = slot?.printing_image_url || slot?.image_url_en || '';
+    mountSwapThumb(cardBox, thumbSrc, row.en_name, sessionSeq, checkValid);
+    const info = el('div', '', 'swap-diff-info');
+    info.append(el('strong', '−' + row.qty + ' ' + swapLabel(slot || row)));
+    const metaLine = el('div', '', 'bar');
+    if (slot?.mana_cost) metaLine.append(costSpan(slot.mana_cost));
+    const dest = destinations[row.physical_status]?.find(([k]) => k === row.out_dest)?.[1];
+    const parts = [slot?.note_section_label, states[row.physical_status], dest].filter(Boolean);
+    if (parts.length) metaLine.append(el('span', parts.join(' · '), 'meta'));
+    info.append(metaLine);
+    cardBox.append(info);
+  }
+
+  inCol.append(el('h4', '换入（+' + sumQty(summary.incoming || []) + '）'));
+  for (const row of summary.incoming || []) {
+    const detail = lookupMetaByName(detailByKey, row.en_name);
+    const upsert = lookupMetaByName(upsertByKey, row.en_name);
+    const existing = resolveSlotInList(baselineCards, row.role || 'main', row.en_name);
+    const face0 = detail?.faces?.[0];
+    const thumbSrc = face0?.image_url_zh || face0?.image_url_en || existing?.printing_image_url || existing?.image_url_en || '';
+    const cardBox = el('article', '', 'swap-diff-card is-in');
+    inCol.append(cardBox);
+    mountSwapThumb(cardBox, thumbSrc, row.en_name, sessionSeq, checkValid);
+    const info = el('div', '', 'swap-diff-info');
+    const zhName = detail?.zh_name || upsert?.zh_name || existing?.zh_name || '';
+    info.append(el('strong', '+' + row.qty + ' ' + swapLabel({ en_name: row.en_name, zh_name: zhName })));
+    const metaLine = el('div', '', 'bar');
+    const manaCost = face0?.mana_cost || detail?.mana_cost || upsert?.mana_cost || existing?.mana_cost || '';
+    if (manaCost) metaLine.append(costSpan(manaCost));
+    const cat = row.category || lookupMetaByName(categoryByKey, row.en_name) || upsert?.primary_category || inferCategoryFromTypeLine(face0?.type_line || detail?.type_line) || existing?.note_section_label || '未知类别';
+    const srcLabel = sources[row.physical_status]?.find(([k]) => k === row.source)?.[1] || row.source;
+    const parts = [cat, states[row.physical_status], srcLabel].filter(Boolean);
+    if (parts.length) metaLine.append(el('span', parts.join(' · '), 'meta'));
+    info.append(metaLine);
+    cardBox.append(info);
+  }
+
+  // Section B: Simulated deck impact preview.
+  if (!baselineCards.length) return;
+  const beforeStats = summarizeDeckSlots(baselineCards);
+  const afterSlots = simulateSwapSlots(baselineCards, summary, detailByKey, upsertByKey, stockByKey, categoryByKey);
+  const afterStats = summarizeDeckSlots(afterSlots);
+
+  const impact = el('div', '', 'swap-impact');
+  impact.append(el('h4', '牌表变化预览'));
+
+  const metrics = el('div', '', 'swap-impact-metrics');
+  if (beforeStats.avg_cmc !== null && afterStats.avg_cmc !== null && Math.abs(afterStats.avg_cmc - beforeStats.avg_cmc) >= 0.005) {
+    metrics.append(deltaChip('均费', beforeStats.avg_cmc, afterStats.avg_cmc, v => v.toFixed(2)));
+  }
+  if (beforeStats.land_count !== afterStats.land_count) {
+    metrics.append(deltaChip('地牌（含 MDFC）', beforeStats.land_count, afterStats.land_count));
+  }
+  if (beforeStats.gc_count !== afterStats.gc_count) {
+    metrics.append(deltaChip('GC', beforeStats.gc_count, afterStats.gc_count));
+  }
+  for (const [stKey, stLabel] of [['genuine', '正版'], ['proxy', '代牌'], ['in_transit', '在途'], ['in_binder', '在牌册中'], ['unowned', '未持有']]) {
+    if (beforeStats.statuses[stKey] !== afterStats.statuses[stKey]) {
+      metrics.append(deltaChip(stLabel, beforeStats.statuses[stKey], afterStats.statuses[stKey]));
+    }
+  }
+  const allCats = new Set([...Object.keys(beforeStats.categories), ...Object.keys(afterStats.categories)]);
+  for (const cat of allCats) {
+    const b = beforeStats.categories[cat] || 0, a = afterStats.categories[cat] || 0;
+    if (b !== a) metrics.append(deltaChip(cat, b, a));
+  }
+  if (metrics.children.length) impact.append(metrics);
+  else impact.append(el('p', '牌表关键统计无变化', 'meta'));
+
+  const curveDeltas = el('div', '', 'swap-curve-deltas');
+  for (const k of buckets) {
+    if (beforeStats.mana_curve[k] !== afterStats.mana_curve[k]) {
+      curveDeltas.append(deltaChip(k + '费', beforeStats.mana_curve[k], afterStats.mana_curve[k]));
+    }
+  }
+  if (curveDeltas.children.length) impact.append(curveDeltas);
+
+  if (afterStats.unknown_cmc_qty > 0) {
+    impact.append(el('p', '估算提示：含 ' + afterStats.unknown_cmc_qty + ' 张未知法术力值的换入牌，未计入 0 费与均费', 'meta'));
+  }
+
+  // Commander color identity union reminder (non-blocking; require complete commander identities).
+  const commanders = baselineCards.filter(c => c.role === 'commander');
+  const cmdColors = new Set();
+  const allCmdIdentitiesKnown = commanders.length > 0 && commanders.every(cmd => {
+    const normId = normalizeColorIdentityLocal(cmd.color_identity);
+    if (!normId) return false;
+    if (normId !== 'C') for (const ch of normId) cmdColors.add(ch);
+    return true;
+  });
+  if (commanders.length && !allCmdIdentitiesKnown) {
+    impact.append(el('p', '标识色信息不足 · 部分主将暂无标识色元数据，暂无法核验主将色域', 'meta'));
+  } else if (commanders.length && allCmdIdentitiesKnown) {
+    for (const row of summary.incoming || []) {
+      const detail = lookupMetaByName(detailByKey, row.en_name);
+      const upsert = lookupMetaByName(upsertByKey, row.en_name);
+      const existing = resolveSlotInList(baselineCards, row.role || 'main', row.en_name);
+      const id = normalizeColorIdentityLocal(detail?.color_identity)
+        ?? normalizeColorIdentityLocal(upsert?.color_identity)
+        ?? normalizeColorIdentityLocal(existing?.color_identity);
+      if (!id) {
+        impact.append(el('p', '标识色信息不足 · ' + row.en_name + ' 暂无标识色元数据，暂无法核验主将色域', 'meta'));
+      } else if (id !== 'C') {
+        const extra = [...id].filter(ch => !cmdColors.has(ch));
+        if (extra.length) {
+          impact.append(el('p', '标识色提醒 · ' + row.en_name + ' 含主将标识色外的颜色（' + extra.join('') + '）', 'swap-reminder'));
+        }
+      }
+    }
+  }
+
+  // Final-deck tactics reminder (non-blocking, based on post-swap simulated slots).
+  const guide = data?.tactics_guide;
+  if (guide) {
+    const finalNames = new Set();
+    const finalFronts = new Set();
+    for (const s of afterSlots) {
+      const full = normSwapFull(s.en_name);
+      finalNames.add(full);
+      finalFronts.add(swapFrontOf(full));
+    }
+    const removedNames = [];
+    for (const out of summary.outgoing || []) {
+      const full = normSwapFull(out.en_name);
+      const front = swapFrontOf(full);
+      const stillPresent = finalNames.has(full) || (!full.includes(' // ') && !isFrontAmbiguous(full) && finalFronts.has(front));
+      if (!stillPresent) removedNames.push({ raw: out.en_name, full, front });
+    }
+    const matchesTacticCard = (refName, target) => {
+      const refFull = normSwapFull(refName);
+      return refFull === target.full || (!refFull.includes(' // ') && !isFrontAmbiguous(refFull) && refFull === target.front)
+        || (!target.full.includes(' // ') && !isFrontAmbiguous(target.full) && swapFrontOf(refFull) === target.front);
+    };
+    const textOfTokens = tokens => (tokens || []).map(t => t.text || '').join('').trim();
+    for (const removed of removedNames) {
+      const hits = new Set();
+      if ((guide.core_plan?.key_cards || []).some(name => matchesTacticCard(name, removed))) {
+        hits.add('核心组件');
+      }
+      for (const combo of guide.combos || []) {
+        if ((combo.uses || []).some(u => matchesTacticCard(u.card, removed))) {
+          hits.add(textOfTokens(combo.title) || combo.id || '组合技');
+        }
+      }
+      if (hits.size) {
+        impact.append(el('p', '战术提示 · 换出 ' + removed.raw + ' 后可能影响现有组合/核心组件：' + [...hits].join('、') + '（以 Agent 同步结果为准）', 'swap-reminder'));
+      }
+    }
+  }
+
+  container.append(impact);
+}
+
+function hasAmbiguousSwapRow() {
+  for (const rows of [swapOutgoing, swapIncoming]) {
+    for (const row of rows.values()) if (row.ambiguous) return true;
+  }
+  return false;
+}
+
+function isSwapDocked() {
+  return swapModal.open && !swapOrigin && wideSwap.matches;
+}
+function syncSwapPicking() {
+  const picking = isSwapDocked();
+  const locked = swapModal.open || deckSaving;
+  const canPick = picking && !deckSaving && !swapRefreshing && canEditDeck() && !connection.conflict;
+  $('swap-pick-hint').hidden = !picking;
+  $('deck-select').disabled = $('reload').disabled = locked;
+  $('commanders').inert = $('tactics-panel').inert = locked;
+  $('open-swap').disabled = locked || !canEditDeck();
+  syncExportButton();
+  for (const [slot, button] of tileNodes) {
+    const main = slot.role === 'main';
+    button.disabled = locked && (!canPick || !main);
+    if (picking && main) pressed(button, swapOutgoing.has(swapKey(slot.en_name)));
+    else button.removeAttribute('aria-pressed');
+  }
+}
+function toggleOutgoing(slot, button) {
+  if (!isSwapDocked() || deckSaving || swapRefreshing || !canEditDeck() || connection.conflict ||
+      slot.role !== 'main' || tileNodes.get(slot) !== button) return;
+  const row = swapOutgoing.get(swapKey(slot.en_name));
+  if (row) row.remove();
+  else {
+    addOutgoing(slot);
+    swapOutgoing.get(swapKey(slot.en_name))?.box.scrollIntoView?.({ block:'nearest' });
+  }
+}
 function syncSwapControls() {
+  syncSwapPicking();
   const total = rows => [...rows.values()].reduce((sum, row) => sum + Number(row.qty.value), 0);
   const out = total(swapOutgoing), into = total(swapIncoming);
+  const ambiguous = hasAmbiguousSwapRow();
   $('swap-balance').textContent = '换出 ' + out + ' 张 / 换入 ' + into + ' 张';
-  $('swap-gap').textContent = out !== into ? '差 ' + Math.abs(out - into) + ' 张，换出与换入总张数必须相等'
+  $('swap-gap').textContent = ambiguous ? '存在歧义短名，请先删除并选择完整双面牌名'
+    : out !== into ? '差 ' + Math.abs(out - into) + ' 张，换出与换入总张数必须相等'
     : !out ? '请添加换出和换入的牌' : '';
   const reason = [...swapOutgoing.values()].some(row =>
     row.card.physical_status === 'genuine' && row.dest.value === 'remove');
@@ -1058,9 +1985,10 @@ function syncSwapControls() {
   $('swap-reason-row').hidden = !reason;
   const busy = deckSaving || swapRefreshing;
   const blocked = busy || Boolean(editBlock) || !canEditDeck() || connection.conflict;
+  $('swap-slot').disabled = deckSaving;
   $('swap-fields').disabled = $('swap-dismiss').disabled = $('swap-refresh').disabled = busy;
-  $('swap-preview').disabled = blocked || !(out > 0 && out === into);
-  $('swap-confirm').disabled = blocked || !frozenSwapPreview;
+  $('swap-preview').disabled = blocked || ambiguous || !(out > 0 && out === into);
+  $('swap-confirm').disabled = blocked || ambiguous || !frozenSwapPreview;
   $('swap-refresh').hidden = !editBlock || editBlock === 'VIEWER_TOKEN_INVALID';
   $('swap-reload').hidden = editBlock !== 'VIEWER_TOKEN_INVALID';
 }
@@ -1072,15 +2000,17 @@ function clearSwapPreview() {
   frozenSwapPreview = null;
   $('swap-summary').replaceChildren();
   $('swap-summary').hidden = true;
+  swapImages.pruneUnused();
   if (!editBlock) $('swap-feedback').textContent = '';
   syncSwapControls();
 }
 function swapPickers() {
   const slots = mainSlots();
   for (const [id, label, rows] of [['swap-out','选择要换出的主牌',swapOutgoing],['swap-in','从当前主牌快速添加',swapIncoming]]) {
-    slotOptions(id, [['', label], ...slots.filter(c => !rows.has(swapKey(c.en_name)))
+    slotOptions(id, [['', label], ...slots.filter(c => !isRowAlreadySelected(rows, c.en_name))
       .map(c => [c.en_name, swapLabel(c) + ' ×' + c.qty])]);
   }
+  renderSwapOutResults();
 }
 function swapField(parent, label, name, options, wide = false) {
   const wrap = el('label', '', wide ? 'slot-wide' : '');
@@ -1110,17 +2040,23 @@ function swapRow(card, rows, container) {
   const header = el('div', '', 'bar slot-wide'), remove = el('button', '删除', 'swap-remove');
   remove.type = 'button';
   remove.setAttribute('aria-label', '删除' + swapLabel(card));
-  remove.onclick = () => {
-    rows.delete(key);
+  const ambiguityNotice = el('p', '', 'slot-wide slot-warning');
+  ambiguityNotice.hidden = true;
+  const title = el('strong', swapLabel(card));
+  const portrait = rows === swapOutgoing ? el('span', '', 'swap-portrait') : null;
+  if (portrait) header.append(portrait);
+  header.append(title, remove);
+  box.append(header, ambiguityNotice);
+  $(container).append(box);
+  const row = { key, card, box, title, portrait, ambiguityNotice, ambiguous: false };
+  row.remove = remove.onclick = () => {
+    if (deckSaving || swapRefreshing) return;
+    rows.delete(row.key);
     box.remove();
+    swapImages.pruneUnused();
     swapPickers();
     invalidateSwapPreview();
   };
-  const title = el('strong', swapLabel(card));
-  header.append(title, remove);
-  box.append(header);
-  $(container).append(box);
-  const row = { card, box, title };
   rows.set(key, row);
   return row;
 }
@@ -1158,6 +2094,7 @@ function updateAllocationCount(row) {
   row.count.className = total === Number(row.qty.value) ? '' : 'slot-warning';
 }
 function setOutgoingSlot(row, slot) {
+  row.portrait.replaceChildren();
   if (!slot) {
     row.missing = true;
     row.title.textContent = swapLabel(row.card) + ' · 已不在主牌中，请删除';
@@ -1165,6 +2102,9 @@ function setOutgoingSlot(row, slot) {
   }
   row.missing = false;
   const status = slot.physical_status;
+  const src = slot.printing_image_url || slot.image_url_en;
+  if (src) mountSwapThumb(row.portrait, src, slot.en_name, swapSessionSeq);
+  row.box.dataset.state = status;
   row.title.textContent = swapLabel(slot) + ' · ' + states[status] + ' ×' + slot.qty;
   row.qty.max = String(slot.qty);
   if (row.card.physical_status !== status || !row.dest.children.length) {
@@ -1176,7 +2116,13 @@ function setOutgoingSlot(row, slot) {
   updateAllocations(row);
 }
 function addOutgoing(card) {
-  if (swapOutgoing.has(swapKey(card.en_name))) return;
+  if (!swapModal.open || deckSaving || swapRefreshing || card.role !== 'main') return;
+  const check = findSwapRowByName(swapOutgoing, card.en_name);
+  if (check.status === 'ambiguous') {
+    $('swap-feedback').textContent = '存在多张同名正面双面牌，请选择完整双面牌名';
+    return;
+  }
+  if (check.status === 'duplicate') return;
   const row = swapRow(card, swapOutgoing, 'swap-outgoing');
   row.qty = swapNumber(row.box, '换出张数', 'qty', 1, card.qty);
   const dest = swapField(row.box, '原实体去向', 'dest', []);
@@ -1201,6 +2147,9 @@ function updateIncoming(row) {
     ? '卡本库存不足，当前可用 ' + row.available + ' 张。同名牌先换出再换入，以预演为准。' : '';
 }
 function showSwapStock(row, stock) {
+  // A failed lookup also carries is_game_changer=false. Only use an identified hit.
+  row.stockCard = stock.found && stock.en_name ? stock : null;
+  row.stockBinderEntries = Array.isArray(stock.binder_entries) ? stock.binder_entries.map(e => ({ ...e })) : [];
   const locations = binderLocationGroups(stock.binder_entries);
   row.available = sumQty(locations);
   const transit = (stock.in_transit_items || []).filter(order => order.target_deck_id == null);
@@ -1213,6 +2162,10 @@ function showSwapStock(row, stock) {
     row.stock.append(badge('可能存在（预组：' + item.precon_sources + '）'));
   }
   updateIncoming(row);
+  if (frozenSwapPreview && frozenSwapPreview.sessionSeq === swapSessionSeq && frozenSwapPreview.previewSeq === swapPreviewSeq) {
+    const visualHost = $('swap-summary').querySelector('.swap-preview-visual');
+    if (visualHost) renderSwapPreviewVisual(visualHost, frozenSwapPreview);
+  }
 }
 function swapVersions(row, catalog, stock) {
   // Keep an explicit choice stable when the other request completes or stock changes.
@@ -1234,9 +2187,60 @@ function swapVersions(row, catalog, stock) {
   }
   updateIncoming(row);
 }
+function renderIncomingCardMeta(row, sessionSeq) {
+  if (!row.metaBox) return;
+  row.metaBox.replaceChildren();
+  const detailCard = row.cardDetail;
+  if (!detailCard || row.ambiguous) return;
+  const face0 = detailCard.faces?.[0];
+  const thumbSrc = face0?.image_url_zh || face0?.image_url_en || '';
+  mountSwapThumb(row.metaBox, thumbSrc, detailCard.en_name, sessionSeq,
+    () => swapIncoming.get(row.key) === row && !row.ambiguous);
+  const brief = el('div', '', 'swap-card-brief');
+  const line1 = el('div', '', 'bar');
+  const cost = face0?.mana_cost || detailCard.mana_cost || '';
+  if (cost) line1.append(costSpan(cost));
+  const id = normalizeColorIdentityLocal(detailCard.color_identity);
+  if (id) {
+    const idBadge = badge('', 'identity');
+    manaSymbols?.renderColorIdentity(idBadge, id);
+    line1.append(idBadge);
+  }
+  if (detailCard.is_game_changer) line1.append(badge('GC', 'gc'));
+  if (line1.children.length) brief.append(line1);
+  const typeText = face0?.printed_type_line || face0?.type_line || detailCard.type_line || '';
+  if (typeText) brief.append(el('span', typeText, 'meta'));
+  row.metaBox.append(brief);
+}
+function loadIncomingCardDetail(row) {
+  const sessionSeq = swapSessionSeq;
+  const detailSeq = ++row.detailSeq;
+  const requestedName = row.card.en_name;
+  const current = () => sessionSeq === swapSessionSeq && detailSeq === row.detailSeq
+    && swapIncoming.get(row.key) === row && swapModal.open && !row.ambiguous;
+  void api('card', { name: requestedName }).then(result => {
+    if (!current()) return;
+    const fetched = result?.card;
+    if (!fetched?.en_name || !matchesCardIdentity(requestedName, fetched.en_name)) return;
+    if (!current()) return;
+    row.cardDetail = fetched;
+    if (fetched.zh_name && !row.card.zh_name) {
+      row.card = { ...row.card, zh_name: fetched.zh_name };
+      row.title.textContent = swapLabel(row.card);
+    }
+    renderIncomingCardMeta(row, sessionSeq);
+    if (frozenSwapPreview && frozenSwapPreview.sessionSeq === swapSessionSeq && frozenSwapPreview.previewSeq === swapPreviewSeq) {
+      const visualHost = $('swap-summary').querySelector('.swap-preview-visual');
+      if (visualHost) renderSwapPreviewVisual(visualHost, frozenSwapPreview);
+    }
+  }).catch(() => { /* Detail preview is best-effort. */ });
+}
 function loadSwapStock(row) {
+  const sessionSeq = swapSessionSeq;
   const seq = ++row.stockSeq, query = { name:row.card.en_name };
-  const current = () => seq === row.stockSeq && swapIncoming.get(swapKey(query.name)) === row;
+  const fullName = normalizeSwapName(query.name);
+  const current = () => sessionSeq === swapSessionSeq && seq === row.stockSeq && swapIncoming.get(row.key) === row;
+  row.stockCard = null;
   row.stock.textContent = '正在读取库存…';
   row.available = undefined;
   updateIncoming(row);
@@ -1244,11 +2248,25 @@ function loadSwapStock(row) {
   let stock = {}, catalog = [];
   void api('stock', query).then(async result => {
     if (!current()) return;
-    if (result?.found === false && query.name.includes(' // ')) {
-      result = await api('stock', { name:query.name.split(' // ')[0].trim() });
+    const emptyStock = { found: false, binder_entries: [], idle_proxies: [], in_transit_items: [], precon_maybe_items: [] };
+    let fromShort = false;
+    if (result?.en_name && !matchesStockIdentity(query.name, result.en_name)) {
+      result = emptyStock;
+    } else if (result?.found && fullName.includes(' // ') && result.en_name && !normSwapFull(result.en_name).includes(' // ')) {
+      fromShort = true;
+    }
+    if (result?.found === false && fullName.includes(' // ') && !isFrontAmbiguous(swapFrontOf(fullName))) {
+      const frontRes = await api('stock', { name:fullName.split(' // ')[0] });
       if (!current()) return;
+      if (!frontRes?.en_name || matchesStockIdentity(query.name, frontRes.en_name)) {
+        result = frontRes;
+        if (frontRes?.found && !normSwapFull(frontRes.en_name).includes(' // ')) fromShort = true;
+      } else {
+        result = emptyStock;
+      }
     }
     if (result.error) throw Error(result.error);
+    row.stockResolvedFromShort = fromShort;
     stock = result;
     showSwapStock(row, stock);
     swapVersions(row, catalog, stock);
@@ -1266,16 +2284,42 @@ function loadSwapStock(row) {
   });
 }
 function addIncoming(card) {
+  if (!swapModal.open || deckSaving || swapRefreshing) return;
   clearSwapSearch();
-  if (swapIncoming.has(swapKey(card.en_name))) {
+  const check = findSwapRowByName(swapIncoming, card.en_name);
+  if (check.status === 'ambiguous') {
+    $('swap-feedback').textContent = '存在多张同名正面双面牌，请选择完整双面牌名';
+    return;
+  }
+  if (check.status === 'upgrade') {
+    const row = check.row;
+    swapIncoming.delete(row.key);
+    row.key = normSwapFull(card.en_name);
+    row.card = { ...row.card, ...card, en_name: card.en_name };
+    row.title.textContent = swapLabel(row.card);
+    row.ambiguous = false;
+    row.ambiguityNotice.hidden = true;
+    row.cardDetail = null;
+    if (row.metaBox) row.metaBox.replaceChildren();
+    swapIncoming.set(row.key, row);
+    loadSwapStock(row);
+    loadIncomingCardDetail(row);
+    swapPickers();
+    invalidateSwapPreview();
+    return;
+  }
+  if (check.status === 'duplicate') {
     $('swap-feedback').textContent = '该牌已在换入清单中，请直接调整张数';
     return;
   }
   const row = swapRow(card, swapIncoming, 'swap-incoming');
   row.stockSeq = 0;
+  row.detailSeq = 0;
+  row.cardDetail = null;
+  row.metaBox = el('div', '', 'swap-card-meta slot-wide');
   row.stock = el('div', '', 'slot-wide');
   row.shortage = el('p', '', 'slot-wide slot-warning');
-  row.box.append(row.stock, row.shortage);
+  row.box.append(row.metaBox, row.stock, row.shortage);
   row.qty = swapNumber(row.box, '换入张数', 'qty', 1);
   row.source = swapField(row.box, '来源', 'source', Object.values(sources).flat()).input;
   const category = swapField(row.box, '新牌类别（必填）', 'category',
@@ -1302,36 +2346,150 @@ function addIncoming(card) {
   row.qty.oninput = row.source.onchange = () => { updateIncoming(row); invalidateSwapPreview(); };
   updateIncoming(row);
   loadSwapStock(row);
+  loadIncomingCardDetail(row);
   swapPickers();
   invalidateSwapPreview();
 }
+
+function syncActiveOption(container, index) {
+  const items = container.children || [];
+  for (let i = 0; i < items.length; i++) {
+    const active = i === index;
+    items[i].className = active ? 'is-active' : '';
+    items[i].setAttribute?.('aria-selected', String(active));
+    if (active) items[i].scrollIntoView?.({ block:'nearest' });
+  }
+}
+
+function wireSwapSearchKeyboard(inputEl, resultsEl, getIdx, setIdx, onClear) {
+  inputEl.onkeydown = e => {
+    if (!e || e.isComposing || e.keyCode === 229) return;
+    const count = (resultsEl.children || []).length;
+    if (e.key === 'ArrowDown' && count > 0) {
+      e.preventDefault();
+      const next = (getIdx() + 1) % count;
+      setIdx(next);
+      syncActiveOption(resultsEl, next);
+    } else if (e.key === 'ArrowUp' && count > 0) {
+      e.preventDefault();
+      const next = getIdx() <= 0 ? count - 1 : getIdx() - 1;
+      setIdx(next);
+      syncActiveOption(resultsEl, next);
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      if (count > 0) {
+        const idx = getIdx();
+        resultsEl.children[idx >= 0 && idx < count ? idx : 0]?.click();
+      }
+    } else if (e.key === 'Escape') {
+      if (inputEl.value.trim() || count > 0 || resultsEl.textContent) {
+        e.preventDefault();
+        e.stopPropagation?.();
+        onClear();
+      }
+    }
+  };
+}
+
+function clearSwapOutSearch() {
+  swapOutActiveIdx = -1;
+  $('swap-out-search').value = '';
+  $('swap-out-results').replaceChildren();
+}
+function renderSwapOutResults() {
+  const input = $('swap-out-search'), results = $('swap-out-results');
+  if (!input || !results) return;
+  swapOutActiveIdx = -1;
+  const q = input.value.trim();
+  results.replaceChildren();
+  if (!q) return;
+  const parsed = normalizeSearchQuery(q);
+  if (!parsed.norm || !parsed.compact) return;
+  const available = mainSlots().filter(c => !isRowAlreadySelected(swapOutgoing, c.en_name));
+  const hits = fuzzyRankDeckCards(available, q, 8);
+  for (const card of hits) {
+    const button = el('button');
+    button.append(el('span', swapLabel(card), 'swap-result-name'), badge(states[displayStatus(card)] + ' ×' + card.qty, displayStatus(card)));
+    button.type = 'button';
+    button.onclick = () => { clearSwapOutSearch(); addOutgoing(card); };
+    results.append(button);
+  }
+  if (!hits.length) results.textContent = '当前主牌中未找到匹配项';
+}
+$('swap-out-search').oninput = () => renderSwapOutResults();
+wireSwapSearchKeyboard($('swap-out-search'), $('swap-out-results'),
+  () => swapOutActiveIdx, v => { swapOutActiveIdx = v; }, clearSwapOutSearch);
+
 function clearSwapSearch() {
   ++swapSearchSeq;
+  swapInActiveIdx = -1;
   clearTimeout(swapSearchTimer);
+  if (swapSearchController) { swapSearchController.abort(); swapSearchController = null; }
   $('swap-search').value = '';
   $('swap-results').replaceChildren();
 }
+function renderSwapSearchButton(card) {
+  const button = el('button');
+  button.type = 'button';
+  const hasColor = Boolean(normalizeColorIdentityLocal(card.color_identity));
+  const hintLabel = card.in_vault_hint && card.in_vault_hint !== 'none' ? SWAP_HINTS[card.in_vault_hint] : '';
+  if (!hasColor && !hintLabel) {
+    button.textContent = swapLabel(card);
+  } else {
+    button.append(el('span', swapLabel(card), 'swap-result-name'));
+    if (hasColor) {
+      const idBadge = badge('', 'identity');
+      manaSymbols?.renderColorIdentity(idBadge, normalizeColorIdentityLocal(card.color_identity));
+      button.append(idBadge);
+    }
+    if (hintLabel) {
+      button.append(badge(hintLabel, SWAP_HINT_CLASS[card.in_vault_hint] || ''));
+    }
+  }
+  button.onclick = () => addIncoming(card);
+  return button;
+}
 $('swap-search').oninput = () => {
+  const sessionSeq = swapSessionSeq;
   const seq = ++swapSearchSeq, q = $('swap-search').value.trim(), results = $('swap-results');
+  swapInActiveIdx = -1;
   clearTimeout(swapSearchTimer);
+  if (swapSearchController) { swapSearchController.abort(); swapSearchController = null; }
   results.replaceChildren();
   invalidateSwapPreview();
   if (!q) return;
+  const parsed = normalizeSearchQuery(q);
+  if (!parsed.norm || !parsed.compact) {
+    results.textContent = '未找到此牌，请核对牌名';
+    return;
+  }
   swapSearchTimer = setTimeout(async () => {
-    if (seq !== swapSearchSeq) return;
+    if (seq !== swapSearchSeq || sessionSeq !== swapSessionSeq) return;
+    const controller = new AbortController();
+    swapSearchController = controller;
     try {
-      const res = await api('search', {q});
-      if (seq !== swapSearchSeq) return;
+      const response = await request('/api/search', { q }, null, controller.signal);
+      const res = await connection.readJson(response);
+      if (!response.ok) throw Error(res.error || 'HTTP ' + response.status);
+      if (seq !== swapSearchSeq || sessionSeq !== swapSessionSeq || controller.signal.aborted) return;
+      swapInActiveIdx = -1;
       for (const card of res.results) {
-        const button = el('button', swapLabel(card));
-        button.type = 'button';
-        button.onclick = () => addIncoming(card);
-        results.append(button);
+        registerKnownFullName(card.en_name);
+        results.append(renderSwapSearchButton(card));
       }
       if (!res.results.length) results.textContent = '未找到此牌，请核对牌名';
-    } catch (error) { if (seq === swapSearchSeq) results.textContent = error.message; }
+    } catch (error) {
+      if (seq === swapSearchSeq && sessionSeq === swapSessionSeq && !controller.signal.aborted) {
+        results.textContent = error.message;
+      }
+    } finally {
+      if (swapSearchController === controller) swapSearchController = null;
+    }
   }, 200);
 };
+wireSwapSearchKeyboard($('swap-search'), $('swap-results'),
+  () => swapInActiveIdx, v => { swapInActiveIdx = v; }, clearSwapSearch);
+
 for (const [id, add] of [['swap-out',addOutgoing],['swap-in',addIncoming]]) {
   $(id).onchange = () => {
     const card = mainSlots().find(c => c.en_name === $(id).value);
@@ -1352,6 +2510,7 @@ function swapQuantity(field) {
   return qty;
 }
 function swapPayload() {
+  if (hasAmbiguousSwapRow()) throw Error('存在歧义短名，请先删除并选择完整双面牌名');
   const outgoing = [...swapOutgoing.values()].map(row => {
     if (row.missing) throw Error('请删除已不在主牌中的换出项');
     const qty = swapQuantity(row.qty);
@@ -1394,7 +2553,7 @@ function swapError(error) {
   if (code === 'CATEGORY_REQUIRED') {
     let first;
     for (const name of details.cards) {
-      const row = swapIncoming.get(swapKey(name));
+      const row = findSwapRowByName(swapIncoming, name).row;
       if (!row) continue;
       row.categoryRow.hidden = false;
       first ||= row.category;
@@ -1402,12 +2561,11 @@ function swapError(error) {
     first?.focus();
     message = '请补选新牌类别后重新预演 · ' + details.cards.join('、');
   } else if (code === 'AMBIGUOUS_PRINTING' && details?.en_name) {
-    const key = swapKey(details.en_name);
     if (details.side === 'source') {
-      swapIncoming.get(key)?.printing.focus();
+      findSwapRowByName(swapIncoming, details.en_name).row?.printing.focus();
       message = details.en_name + ' 的来源包含多个印次，请指定换入版本';
     } else {
-      const row = swapOutgoing.get(key);
+      const row = findSwapRowByName(swapOutgoing, details.en_name).row;
       if (row && details.candidates?.length) {
         updateAllocations(row, details.candidates);
         row.parts[0].input.focus();
@@ -1423,43 +2581,87 @@ function swapError(error) {
   }
   $('swap-feedback').textContent = message;
 }
+function isActivePreviewCtx(ctx) {
+  return ctx.sessionSeq === swapSessionSeq && ctx.previewSeq === swapPreviewSeq
+    && swapModal.open && data?.deck?.deck_id === ctx.deckId;
+}
 $('swap-preview').onclick = async () => {
   if (!swapModal.open || $('swap-preview').disabled) return;
-  const seq = ++swapPreviewSeq;
+  const ctx = {
+    sessionSeq: swapSessionSeq,
+    previewSeq: ++swapPreviewSeq,
+    deckId: data.deck.deck_id,
+    baselineCards: cloneDeckCards(data.cards),
+  };
   clearSwapPreview();
   try {
     const payload = swapPayload();
     $('swap-feedback').textContent = '正在预演…';
     const res = await api('decks/apply', {}, { ...payload, dry_run:true });
-    if (seq !== swapPreviewSeq || !swapModal.open) return;
-    frozenSwapPreview = { payload:res.normalized_payload, expected_revision:payload.expected_revision };
-    showPreview({ ...frozenSwapPreview, summary:res.summary, warnings:res.warnings || [] });
+    if (!isActivePreviewCtx(ctx)) return;
+    frozenSwapPreview = {
+      sessionSeq: ctx.sessionSeq,
+      previewSeq: ctx.previewSeq,
+      payload: res.normalized_payload,
+      expected_revision: payload.expected_revision,
+      summary: res.summary,
+      warnings: res.warnings || [],
+      baselineCards: ctx.baselineCards,
+    };
+    showPreview(frozenSwapPreview);
     $('swap-feedback').textContent = '';
     syncSwapControls();
-  } catch (error) { if (seq === swapPreviewSeq && swapModal.open) swapError(error); }
+  } catch (error) { if (isActivePreviewCtx(ctx)) swapError(error); }
 };
 $('swap-confirm').onclick = async () => {
   if (!swapModal.open || !frozenSwapPreview || $('swap-confirm').disabled || deckSaving) return;
-  const { payload, expected_revision } = frozenSwapPreview;
-  const seq = swapPreviewSeq;
-  let failure;
+  const confirmCtx = {
+    sessionSeq: swapSessionSeq,
+    previewSeq: swapPreviewSeq,
+    deckId: data.deck.deck_id,
+    payload: frozenSwapPreview.payload,
+    expected_revision: frozenSwapPreview.expected_revision,
+    origin: swapOrigin ? { ...swapOrigin } : null,
+  };
+  const saveToken = ++activeSaveToken;
+  let failure, succeeded = false;
   setDeckSaving(true);
   $('swap-feedback').textContent = '正在写入…';
   try {
-    await api('decks/apply', {}, { ...payload, expected_revision, dry_run:false, skip_enrich:true });
-    if (seq !== swapPreviewSeq) return;
-    swapModal.close();
-    await refreshOpenSlot(true);
+    await api('decks/apply', {}, { ...confirmCtx.payload, expected_revision: confirmCtx.expected_revision, dry_run:false, skip_enrich:true });
+    succeeded = true;
+    const stillSameSession = confirmCtx.sessionSeq === swapSessionSeq && swapModal.open && data?.deck?.deck_id === confirmCtx.deckId;
+    if (stillSameSession) {
+      swapModal.close();
+      await refreshOpenSlot(true, {
+        appliedSwap: { outgoing: confirmCtx.payload.outgoing, incoming: confirmCtx.payload.incoming },
+        origin: confirmCtx.origin,
+      });
+    } else {
+      // Unconditionally record pending refresh bound to the committed deckId, even if switched away.
+      pendingDeckRefreshes.add(confirmCtx.deckId);
+      if (data?.deck?.deck_id === confirmCtx.deckId) pendingBinderRefresh = true;
+    }
   } catch (error) {
-    if (seq === swapPreviewSeq) failure = error;
+    if (confirmCtx.sessionSeq === swapSessionSeq && confirmCtx.previewSeq === swapPreviewSeq && swapModal.open) {
+      failure = error;
+    }
   } finally {
-    setDeckSaving(false);
-    if (failure) swapError(failure);
-    flushSlotEvents();
+    if (activeSaveToken === saveToken) {
+      setDeckSaving(false);
+      if (pendingFocusRestore) {
+        const restore = pendingFocusRestore;
+        pendingFocusRestore = null;
+        if (restore.isConnected && !restore.hidden && !restore.disabled) restore.focus?.();
+      }
+    }
+    if (failure && confirmCtx.sessionSeq === swapSessionSeq && swapModal.open) swapError(failure);
+    if (succeeded || !failure) flushSlotEvents();
   }
 };
 $('swap-refresh').onclick = async () => {
   if (swapRefreshing || deckSaving || !swapModal.open) return;
+  const sessionSeq = swapSessionSeq;
   swapRefreshing = true;
   invalidateSwapPreview();
   const seq = ++deckSeq;
@@ -1468,7 +2670,7 @@ $('swap-refresh').onclick = async () => {
   $('swap-feedback').textContent = '正在刷新…';
   try {
     const result = await api('deck', { id:data.deck.deck_id });
-    if (seq !== deckSeq || !swapModal.open) return;
+    if (seq !== deckSeq || sessionSeq !== swapSessionSeq || !swapModal.open) return;
     if (!result.deck) throw Error('项目尚未建册');
     applyDeck(result, seq, false);
     if (!canEditDeck()) {
@@ -1478,41 +2680,90 @@ $('swap-refresh').onclick = async () => {
     }
     const slots = mainSlots();
     for (const row of swapOutgoing.values()) setOutgoingSlot(row, slots.find(c => c.en_name === row.card.en_name));
+    swapImages.pruneUnused();
     for (const row of swapIncoming.values()) loadSwapStock(row);
     swapPickers();
     $('swap-feedback').textContent = '已刷新最新数据，请核对换牌清单后重新预演';
   } catch (error) {
-    if (seq === deckSeq) swapError(error);
+    if (seq === deckSeq && sessionSeq === swapSessionSeq) swapError(error);
   } finally {
-    if (seq === deckSeq) {
+    if (seq === deckSeq && sessionSeq === swapSessionSeq) {
       swapRefreshing = false;
       syncSwapControls();
     }
   }
 };
-$('open-swap').onclick = () => {
-  if (!canEditDeck() || isDeckEditBusy()) return;
+// Keep the card detail in the top layer beneath its own swap. Only the deck
+// toolbar can enter split view, where the grid serves as the outgoing picker.
+function showSwapDrawer() {
+  if (!swapOrigin && wideSwap.matches) swapModal.show();
+  else swapModal.showModal();
+  syncSwapPicking();
+}
+wideSwap.addEventListener('change', () => {
+  if (!swapModal.open || swapOrigin) return;
+  const focus = document.activeElement;
+  // Native close events are queued. The onclose handler ignores the reopened dialog.
+  swapModal.close();
+  showSwapDrawer();
+  if (swapModal.contains(focus)) focus.focus({ preventScroll:true });
+});
+function openSwapModal(initialOutgoing = null, triggerEl = $('open-swap')) {
+  if (!canEditDeck() || isDeckEditBusy() || swapTrigger || (!initialOutgoing && (modal.open || exportModal.open))) return;
+  if (initialOutgoing && initialOutgoing.role !== 'main') return;
+  ++swapSessionSeq;
+  swapKnownFulls.clear();
+  for (const c of data.cards || []) registerKnownFullName(c.en_name);
+  swapTrigger = triggerEl || null;
+  swapOrigin = initialOutgoing ? {
+    deckId: data.deck.deck_id,
+    originEnName: initialOutgoing.en_name,
+    originRole: initialOutgoing.role,
+    originModalSeq: modalSeq,
+    openedFromCard: true,
+  } : null;
   $('swap-deck').textContent = data.deck.title;
   $('swap-reason').value = '';
   $('swap-feedback').textContent = editBlock ? '请先刷新并核对最新数据' : '';
+  clearSwapOutSearch();
+  clearSwapSearch();
   swapPickers();
   invalidateSwapPreview();
-  swapModal.showModal();
+  showSwapDrawer();
+  $('swap-body').scrollTop = 0;
+  if (initialOutgoing) {
+    addOutgoing(initialOutgoing);
+    $('swap-search').focus?.();
+  } else $('swap-out-search').focus?.();
   syncEditVisibility();
+}
+$('open-swap').onclick = () => openSwapModal(null, $('open-swap'));
+$('swap-slot').onclick = () => {
+  if (!canEditDeck() || !selectedSlot || selectedSlot.role !== 'main' || isDeckEditBusy()) return;
+  openSwapModal(selectedSlot, $('swap-slot'));
 };
 $('swap-reload').onclick = $('slot-reload').onclick;
 $('swap-dismiss').onclick = () => { if (!deckSaving && !swapRefreshing) swapModal.close(); };
 swapModal.oncancel = event => { if (deckSaving || swapRefreshing) event.preventDefault(); };
 swapModal.onclose = () => {
   if (swapModal.open) return;
+  ++swapSessionSeq;
+  const trigger = swapTrigger;
+  swapTrigger = null;
+  swapOrigin = null;
   swapRefreshing = false;
+  clearSwapOutSearch();
   clearSwapSearch();
   swapOutgoing.clear();
   swapIncoming.clear();
+  swapKnownFulls.clear();
   $('swap-outgoing').replaceChildren();
   $('swap-incoming').replaceChildren();
+  swapImages.clear();
   invalidateSwapPreview();
   syncEditVisibility();
+  if (deckSaving) pendingFocusRestore = trigger;
+  else if (trigger && trigger.isConnected && !trigger.hidden && !trigger.disabled) trigger.focus?.();
   flushSlotEvents();
 };
 
@@ -1522,7 +2773,7 @@ function flushSlotEvents() {
     const id = pendingFocusDeckId;
     pendingFocusDeckId = '';
     void loadDecks(id);
-  } else if (pendingBinderRefresh) {
+  } else if (pendingBinderRefresh || (data?.deck?.deck_id && pendingDeckRefreshes.has(data.deck.deck_id))) {
     if (modal.open) void refreshOpenSlot(false);
     else flushPendingBinderRefresh();
   }
@@ -1530,6 +2781,7 @@ function flushSlotEvents() {
 
 function applyDeck(result, seq, changed) {
   data = result;
+  if (result?.deck?.deck_id) pendingDeckRefreshes.delete(result.deck.deck_id);
   editBlock = '';
   $('slot-refresh').hidden = $('slot-reload').hidden = true;
   syncDeckAccess();
@@ -1538,19 +2790,29 @@ function applyDeck(result, seq, changed) {
   drawOverview(); drawTactics(changed); drawCards(); enrich(seq, result);
 }
 // Keep the underlying card dialog open and match the exact role, even if a filter now hides the slot.
-async function refreshOpenSlot(saved) {
+async function refreshOpenSlot(saved, swapMeta = null) {
   const seq = ++deckSeq, editing = editModal.open;
   pendingBinderRefresh = false;
   clearTimeout(timer);
   try {
     const result = await api('deck', { id:data.deck.deck_id });
     if (seq !== deckSeq || (editing && !editModal.open)) return;
-    if (!editing && (editModal.open || swapModal.open)) { pendingBinderRefresh = true; return; }
+    if (!editing && (editModal.open || swapModal.open)) {
+      pendingBinderRefresh = true;
+      if (data?.deck?.deck_id) pendingDeckRefreshes.add(data.deck.deck_id);
+      return;
+    }
     const previous = selectedSlot;
     if (!result.deck) throw Error('项目尚未建册');
     applyDeck(result, seq, false);
     if (modal.open) {
-      selectedSlot = data.cards.find(c => c.en_name === selected && c.role === previous?.role);
+      // A swap can remove a slot even when its replacement was already in the old navigation.
+      if (swapMeta) navigation = [];
+      const origin = swapMeta?.origin;
+      const sameOrigin = Boolean(origin?.openedFromCard && origin.deckId === result.deck.deck_id && origin.originModalSeq === modalSeq);
+      const targetName = sameOrigin ? origin.originEnName : selected;
+      const targetRole = sameOrigin ? origin.originRole : previous?.role;
+      selectedSlot = data.cards.find(c => c.en_name === targetName && c.role === targetRole);
       if (editing) {
         if (!selectedSlot || !canEditDeck()) {
           editModal.close();
@@ -1565,8 +2827,20 @@ async function refreshOpenSlot(saved) {
           invalidatePreview();
           $('slot-feedback').textContent = '已刷新最新数据，请核对槽位后重新预演';
         }
+        void openCard(selected, true);
+      } else if (sameOrigin && !selectedSlot) {
+        const out = swapMeta.appliedSwap?.outgoing || [];
+        const inc = swapMeta.appliedSwap?.incoming || [];
+        const singleOneForOne = out.length === 1 && out[0].qty === 1 && inc.length === 1 && inc[0].qty === 1;
+        const replacement = singleOneForOne ? resolveSlotInList(data.cards, 'main', inc[0].en_name) : null;
+        if (replacement) {
+          void openCard(replacement.en_name, false, replacement);
+        } else {
+          modal.close();
+        }
+      } else {
+        void openCard(selected, true);
       }
-      void openCard(selected, true);
     }
     if (saved) $('deck-status').textContent = '套牌已更新（如需更新战术指导请交由 Agent 同步）';
   } catch (error) {
@@ -1574,7 +2848,7 @@ async function refreshOpenSlot(saved) {
     if (editModal.open) slotError(error);
     else {
       $('deck-status').textContent = (saved ? '已写入，刷新失败 · ' : '') + error.message;
-      if (saved) $('edit-slot').hidden = true;
+      if (saved) $('edit-slot').hidden = $('swap-slot').hidden = true;
     }
   }
 }
@@ -1582,6 +2856,7 @@ async function refreshOpenSlot(saved) {
 async function selectDeck(id) {
   if (isDeckEditBusy()) { pendingFocusDeckId = id; return; }
   const seq = ++deckSeq;
+  ++swapSessionSeq;
   pendingBinderRefresh = false;
   clearTimeout(timer);
   if (modal.open) modal.close();
@@ -1590,7 +2865,7 @@ async function selectDeck(id) {
   if (changed) {
     releaseExportUrls();
     clearImages(); resetFilters(); data = null; syncExportButton(); syncDeckAccess();
-    drawCards(); $('overview').hidden = true;
+    clearOverview(); drawCards();
   }
   $('deck-select').value = id;
   history.replaceState(null, '', '/decks?' + new URLSearchParams({ deck:id, ...(project && { project }) }));
@@ -1599,7 +2874,11 @@ async function selectDeck(id) {
     const result = await api('deck', { id });
     if (seq !== deckSeq) return;
     if (!result.deck) throw Error('项目尚未建册');
-    if (isDeckEditBusy()) { pendingBinderRefresh = true; return; }
+    if (isDeckEditBusy()) {
+      pendingBinderRefresh = true;
+      pendingDeckRefreshes.add(id);
+      return;
+    }
     applyDeck(result, seq, changed);
   } catch (e) { if (seq === deckSeq) $('deck-status').textContent = e.message; }
 }
@@ -1622,6 +2901,11 @@ async function loadDecks(wanted = params('deck'), { strict = false } = {}) {
   try {
     const result = await api('decks');
     if (seq !== listSeq) return;
+    if (isDeckEditBusy()) {
+      if (wanted && wanted !== data?.deck?.deck_id) pendingFocusDeckId ||= wanted;
+      else pendingBinderRefresh = true;
+      return;
+    }
     decks = result.decks;
     const groups = [];
     for (const owner of [1,0]) {
@@ -1643,7 +2927,7 @@ async function loadDecks(wanted = params('deck'), { strict = false } = {}) {
     ++deckSeq; clearTimeout(timer); clearImages(); data = null; syncExportButton(); syncDeckAccess();
     if (exportModal.open) exportModal.close();
     releaseExportUrls();
-    drawCards(); $('overview').hidden = true;
+    clearOverview(); drawCards();
     $('deck-status').textContent = result.vault_initialized ? '项目中暂无套牌。' : '项目尚未建册。';
   } catch (e) { if (seq === listSeq) $('deck-status').textContent = e.message; }
 }
@@ -1709,6 +2993,7 @@ function clearRefreshes() {
   syncRefreshButton();
 }
 async function openCard(name, refresh = false, slot) {
+  if (swapModal.open) return;
   syncSingleLink(name);
   if (!refresh) selectedSlot = slot || data?.cards.find(c => c.en_name === name);
   syncDeckAccess();
@@ -1719,6 +3004,9 @@ async function openCard(name, refresh = false, slot) {
     if (!navigation.includes(name)) navigation = [name];
     modal.showModal();
     abortGrid();
+  } else if (!navigation.includes(name)) {
+    navigation = visible.map(c => c.en_name);
+    if (!navigation.includes(name)) navigation = [name];
   }
   const index = navigation.indexOf(name);
   $('position').textContent = '第 ' + (index + 1) + ' / ' + navigation.length + ' 张';
@@ -1756,7 +3044,8 @@ async function openCard(name, refresh = false, slot) {
 }
 function flushPendingBinderRefresh() {
   if (isDeckEditBusy() || modal.open || exportModal.open) return false;
-  if (pendingBinderRefresh && data?.deck?.deck_id && !hiddenPage && !singleton?.isDormant() && !connection.offline && !connection.conflict) {
+  const needRefresh = pendingBinderRefresh || Boolean(data?.deck?.deck_id && pendingDeckRefreshes.has(data.deck.deck_id));
+  if (needRefresh && data?.deck?.deck_id && !hiddenPage && !singleton?.isDormant() && !connection.offline && !connection.conflict) {
     pendingBinderRefresh = false;
     void selectDeck(data.deck.deck_id);
     return true;
@@ -1787,8 +3076,13 @@ $('stock').onclick = async () => {
   } catch (e) { if (seq === modalSeq) $('status').textContent = e.message; }
 };
 
-$('deck-select').onchange = () => { ++listSeq; void selectDeck($('deck-select').value); };
+$('deck-select').onchange = () => {
+  if (isDeckEditBusy()) { $('deck-select').value = data.deck.deck_id; return; }
+  ++listSeq;
+  void selectDeck($('deck-select').value);
+};
 $('reload').onclick = () => {
+  if (isDeckEditBusy()) return;
   manaSymbols?.resetFailed();
   return loadDecks();
 };
@@ -1820,13 +3114,18 @@ for (const b of document.querySelectorAll('[data-status]')) b.onclick = () => {
 };
 $('clear').onclick = () => { resetFilters(); drawCurve(); drawCards(); };
 document.addEventListener('keydown', e => {
-  if (singleton?.isDormant() || isDeckEditBusy()) return;
-  if (e.defaultPrevented || e.isComposing || e.ctrlKey || e.metaKey || e.altKey || $('lightbox').open || exportModal.open ||
+  if (singleton?.isDormant() || e.defaultPrevented || e.isComposing || e.keyCode === 229) return;
+  if (isSwapDocked() && e.key === 'Escape') {
+    e.preventDefault();
+    if (!deckSaving && !swapRefreshing) swapModal.close();
+    return;
+  }
+  if (isDeckEditBusy() || e.ctrlKey || e.metaKey || e.altKey || $('lightbox').open || exportModal.open ||
       e.target.closest('input,select,textarea')) return;
   if (modal.open) {
     const key = { ArrowLeft:'previous', ArrowRight:'next', f:'flip', F:'flip' }[e.key];
     if (key && !$(key).disabled && !$(key).hidden && (key !== 'flip' || card)) { e.preventDefault(); $(key).click(); }
-  } else if (e.key === '/') { e.preventDefault(); $('search').focus(); }
+  } else if (e.key === '/' && data?.deck) { e.preventDefault(); showFilters(true); }
 });
 function refreshSelectedDeck() {
   const deckId = data?.deck?.deck_id;
@@ -1859,9 +3158,11 @@ function start() {
 function onSuspend() {
   detail.hideKeywordTooltip?.();
   hiddenPage = true; pendingBinderRefresh = false; pendingFocusDeckId = '';
-  ++deckSeq; ++listSeq; ++modalSeq;
+  ++deckSeq; ++listSeq; ++modalSeq; ++swapSessionSeq; ++activeSaveToken;
+  deckSaving = false;
   invalidatePreview();
   if (editModal.open) editModal.close();
+  swapImages.clear();
   invalidateSwapPreview();
   if (swapModal.open) swapModal.close();
   clearRefreshes();

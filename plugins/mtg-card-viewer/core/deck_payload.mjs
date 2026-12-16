@@ -59,13 +59,12 @@ function matchesLookup(requested, card) {
 
 function swapCards(raw, incoming) {
   if (!Array.isArray(raw) || raw.length > 100) invalid('upsert_cards');
-  const seen = new Set();
+  const seen = [];
   return raw.map(entry => {
     if (!plain(entry)) invalid('upsert_cards');
     const card = { en_name: cardName(entry.en_name) };
-    const key = front(card.en_name);
-    if (seen.has(key) || !incoming.some(item => sameCard(item.en_name, card.en_name))) invalid('upsert_cards');
-    seen.add(key);
+    if (seen.some(prev => sameCard(prev, card.en_name)) || !incoming.some(item => sameCard(item.en_name, card.en_name))) invalid('upsert_cards');
+    seen.push(card.en_name);
     for (const [field, value] of Object.entries(entry)) {
       if (field === 'en_name') continue;
       if (cardText.includes(field)) {
@@ -229,11 +228,16 @@ async function verifyPrinting(item, name, scryfall, localOnly) {
 
 async function enrichSwap(payload, dictionary, cached, scryfall, localOnly) {
   const names = dictionary().names;
-  const supplied = new Map((payload.upsert_cards ?? []).map(card => [front(card.en_name), card]));
+  const suppliedList = payload.upsert_cards ?? [];
+  const findSupplied = enName => {
+    const exact = suppliedList.find(c => c.en_name.toLowerCase() === enName.toLowerCase());
+    if (exact) return exact;
+    const matches = suppliedList.filter(c => sameCard(c.en_name, enName));
+    return matches.length === 1 ? matches[0] : undefined;
+  };
   const cards = new Map();
   for (const item of payload.incoming) {
-    const key = front(item.en_name);
-    const frozen = supplied.get(key);
+    const frozen = findSupplied(item.en_name);
     const requested = frozen?.en_name.includes(' // ') ? frozen.en_name : item.en_name;
     const known = names.get(requested.toLowerCase());
     if (known && !matchesLookup(requested, known)) invalid('en_name', 'CARD_NOT_FOUND');
@@ -254,7 +258,7 @@ async function enrichSwap(payload, dictionary, cached, scryfall, localOnly) {
       const metadata = cardMetadata(card?.en_name || name, known, card);
       delete metadata.is_basic_land;
       if (item.category) metadata.primary_category = item.category;
-      cards.set(key, metadata);
+      cards.set(metadata.en_name.toLowerCase(), metadata);
     }
     await verifyPrinting(item, card?.en_name || name, scryfall, localOnly);
   }

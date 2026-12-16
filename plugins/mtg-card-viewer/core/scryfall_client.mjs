@@ -9,6 +9,38 @@ const front = name => name.split(' // ')[0].toLowerCase();
 const image = uris => uris?.normal || uris?.large || uris?.small || uris?.border_crop || null;
 const isRecord = value => Boolean(value && typeof value === 'object' && !Array.isArray(value));
 const nonEmptyString = value => typeof value === 'string' && value.trim().length > 0;
+const WUBRG = ['W', 'U', 'B', 'R', 'G'];
+const WUBRG_SET = new Set(WUBRG);
+
+export function sanitizeSearchName(value) {
+  if (typeof value !== 'string') return '';
+  const cleaned = value.replace(/[\x00-\x1f\x7f]/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!cleaned || [...cleaned].length > 200) return '';
+  return cleaned;
+}
+
+export function normalizeColorIdentity(raw) {
+  if (Array.isArray(raw)) {
+    if (!raw.length) return 'C';
+    const colors = new Set();
+    for (const item of raw) {
+      if (typeof item !== 'string') return '';
+      const up = item.trim().toUpperCase();
+      if (!WUBRG_SET.has(up)) return '';
+      colors.add(up);
+    }
+    return WUBRG.filter(c => colors.has(c)).join('');
+  }
+  if (typeof raw === 'string') {
+    const up = raw.trim().toUpperCase();
+    if (!up) return '';
+    if (up === 'C') return 'C';
+    if (!/^[WUBRG]+$/.test(up)) return '';
+    const colors = new Set(up);
+    return WUBRG.filter(c => colors.has(c)).join('');
+  }
+  return '';
+}
 const validOtherFaces = item => item.other_faces === undefined
   || (Array.isArray(item.other_faces) && item.other_faces.every(isRecord));
 
@@ -413,6 +445,7 @@ export class ScryfallClient {
         if (slow) this.lastSlowStart = this.lastStart;
         // Start fetch here. Its result and any synchronous error belong to the caller.
         response = (async () => this.fetchImpl(url, init))();
+        response.catch(() => {});
       });
       return this.turn;
     };
@@ -422,15 +455,15 @@ export class ScryfallClient {
         await waitForInterval(this.lastSlowStart, this.scryfallSlowIntervalMs);
         if (!skip()) await enterTurn();
       });
-      await this.slowTurn;
+      await raceWithSignal(this.slowTurn, options.signal);
     } else {
-      await enterTurn();
+      await raceWithSignal(enterTurn(), options.signal);
     }
     if (!response) {
       options.signal?.throwIfAborted();
       throw cooldownError;
     }
-    const result = await response;
+    const result = await raceWithSignal(response, options.signal);
     if (result.status === 429) {
       this.scryfallCooldownUntil = Math.max(this.scryfallCooldownUntil,
         Date.now() + scryfallRetryAfterMs(result.headers?.get?.('retry-after')));
@@ -867,9 +900,19 @@ export class ScryfallClient {
       this.mtgchPending--;
     });
     this.mtgchTurn = job;
-    return Promise.race([job, new Promise(resolve => {
+    const timeoutWait = new Promise(resolve => {
       timer = setTimeout(() => { expired = true; resolve({ outcome: 'unavailable' }); }, wait);
-    })]);
+    });
+    if (!signal) return Promise.race([job, timeoutWait]);
+    if (signal.aborted) { expired = true; clearTimeout(timer); return { outcome: 'unavailable' }; }
+    let onAbort;
+    const abortWait = new Promise(resolve => {
+      onAbort = () => { expired = true; clearTimeout(timer); resolve({ outcome: 'unavailable' }); };
+      signal.addEventListener('abort', onAbort, { once: true });
+    });
+    return Promise.race([job, timeoutWait, abortWait]).finally(() => {
+      signal.removeEventListener('abort', onAbort);
+    });
   }
 
   async chinese(oracle, lang) {
@@ -1091,8 +1134,47 @@ export class ScryfallClient {
     return bytes;
   }
 
-  async autocomplete(q) {
-    const data = await this.json('/cards/autocomplete?' + new URLSearchParams({ q }));
-    return (data?.data || []).map(en_name => ({ en_name, zh_name: '', color_identity: '', source: 'scryfall' }));
+  async autocomplete(q, { signal } = {}) {
+    const data = await this.json('/cards/autocomplete?' + new URLSearchParams({ q }), signal ? { signal } : undefined);
+    if (!Array.isArray(data?.data)) return [];
+    const results = [];
+    for (const raw of data.data) {
+      const en_name = sanitizeSearchName(raw);
+      if (!en_name) continue;
+      results.push({ en_name, zh_name: '', color_identity: '', source: 'scryfall' });
+      if (results.length >= 20) break;
+    }
+    return results;
+  }
+
+  async searchChinese(q, { signal } = {}) {
+    const result = await this.mtgchRequest('result', {
+      q, unique: 'oracle_id', prefer: 'chinese,newest', page_size: '12',
+    }, signal);
+    if (result.outcome === 'unavailable') {
+      throw Object.assign(new Error('中文搜索服务暂不可用'), { code: 'SEARCH_UNAVAILABLE' });
+    }
+    if (result.outcome !== 'hit' || !Array.isArray(result.data?.items)) return [];
+    const results = [];
+    for (const item of result.data.items) {
+      if (!isRecord(item)) continue;
+      const en_name = sanitizeSearchName(item.name);
+      if (!en_name) continue;
+      const rawZh = item.zhs_oracle?.name || item.zhs_card?.name
+        || item.zhs_oracle?.face_name || item.zhs_card?.face_name || '';
+      const zh_name = sanitizeSearchName(typeof rawZh === 'string' ? rawZh.replace(/\*+$/, '') : '');
+      const color_identity = normalizeColorIdentity(item.color_identity);
+      results.push({ en_name, zh_name, color_identity, source: 'mtgch' });
+      if (results.length >= 12) break;
+    }
+    return results;
+  }
+
+  async fuzzyNamed(q, { signal } = {}) {
+    const data = await this.json('/cards/named?' + new URLSearchParams({ fuzzy: q }), signal ? { signal } : undefined);
+    if (!isRecord(data)) return null;
+    const en_name = sanitizeSearchName(data.name);
+    if (!en_name) return null;
+    return { en_name, zh_name: '', color_identity: normalizeColorIdentity(data.color_identity), source: 'scryfall' };
   }
 }

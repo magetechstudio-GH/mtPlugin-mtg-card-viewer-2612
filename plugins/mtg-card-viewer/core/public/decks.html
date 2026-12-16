@@ -17,7 +17,7 @@
   <script src="/card_detail.js" defer></script>
   <script src="/decks.js" defer></script>
 </head>
-<body>
+<body class="deck-view">
   <section id="server-offline" class="notice server-offline" role="alert" hidden>本地查牌服务已断开，正在尝试自动重连。刷新浏览器无法唤醒已退出的服务，请在对话中调用一次查牌或牌册状态工具。原端口恢复后本页将自动重连；若端口已更换，请使用工具返回的新面板链接。</section>
   <section id="singleton-dormant" class="singleton-dormant" role="alert" hidden>
     <p id="singleton-dormant-text">套牌卡表页面已在新标签页打开，本页已停用。</p>
@@ -25,12 +25,6 @@
   </section>
 <header class="toolbar"><div class="toolbar-inner">
   <nav class="nav-tabs" aria-label="页面切换"><a id="nav-card" class="nav-tab" href="/">单卡</a><span class="nav-tab" aria-current="page">套牌</span><a id="nav-binders" class="nav-tab" href="/binders">牌册</a></nav>
-  <label class="deck-picker"><span class="sr-only">套牌</span><select id="deck-select" aria-label="选择套牌"></select></label>
-  <div class="segments" aria-label="视图"><button id="visual">卡图</button><button id="text">文本</button></div>
-  <select id="group" aria-label="分组方式"><option value="category">按类别</option><option value="mana">按法术力值</option><option value="state">按实体状态</option><option value="flat">平铺</option></select>
-  <input id="search" type="search" placeholder="查找牌名、系列、编号、语言或工艺（/）" aria-label="套牌内搜索">
-  <button id="open-swap" type="button" hidden disabled>换牌</button>
-  <button id="export-text" type="button" disabled>导出牌表</button>
   <button id="reload">刷新</button><button id="theme">主题</button>
   <button type="button" id="panel-fullscreen" hidden>大屏展开</button>
   <small id="fullscreen-status" role="status" hidden></small>
@@ -39,29 +33,111 @@
   <p id="readonly-mode-banner" class="slot-notice" role="status" hidden></p>
   <p id="conflict" role="alert" hidden>该链接属于另一项目，请在当前对话重新打开</p>
   <p id="deck-status" role="status"></p>
-  <section id="overview" hidden>
-    <div class="summary"><div class="identity">
-      <div class="bar"><span id="ownership-label" class="badge"></span><button id="deck-id" title="复制套牌 ID"></button></div>
-      <h1 id="deck-title"></h1><p id="byline"></p><div id="commanders" class="bar"></div>
-      <dl id="numbers"></dl>
-    </div><section class="curve"><h2>法术力曲线</h2><div id="curve"></div></section></div>
-    <details id="tactics-panel" class="tactics-panel">
-      <summary class="tactics-head">战术指导 <span id="tactics-counts" class="badge"></span></summary>
-      <div id="tactics-tabs" role="tablist" aria-label="战术指导板块"></div>
-      <div id="tactics-body" role="tabpanel" tabindex="0"></div>
-    </details>
-    <div class="filters bar" aria-label="快捷筛选"><button type="button" data-filter="all">全部</button><button type="button" data-filter="gc">仅 GC</button>
-      <div id="status-filters" class="status-filters bar" role="group" aria-label="存在状态筛选（可多选）"><button type="button" data-status="genuine">正版</button><button type="button" data-status="proxy">代牌</button><button type="button" data-status="in_transit">在途</button><button type="button" data-status="in_binder">在牌册中</button><button type="button" data-status="unowned">未持有</button></div>
-      <select id="category" aria-label="类别筛选"><option value="">所有类别</option></select>
-      <select id="color" aria-label="标识色"><option value="">所有标识色</option><option value="W">白 W</option><option value="U">蓝 U</option><option value="B">黑 B</option><option value="R">红 R</option><option value="G">绿 G</option><option value="C">无色 C</option></select>
-      <button type="button" id="clear">清除筛选</button><span id="shown"></span>
+  <div class="deck-bar">
+    <div class="deck-identity">
+      <div id="commanders"></div>
+      <div class="deck-name">
+        <div class="deck-picker">
+          <h1 id="deck-title">选择套牌</h1><span id="deck-colors"></span>
+          <select id="deck-select" aria-label="选择套牌"></select>
+        </div>
+        <p id="byline"></p>
+      </div>
     </div>
-  </section>
-  <div id="groups"></div>
+    <div id="overview" hidden>
+      <section class="curve"><h2 class="sr-only">法术力曲线</h2><div id="curve"></div></section>
+      <div class="deck-stats">
+        <div class="deck-totals"><strong id="deck-total"></strong><span id="deck-gc"></span></div>
+        <div id="state-track" aria-hidden="true"></div>
+        <div id="state-legend"></div>
+      </div>
+      <div class="deck-tools">
+        <button type="button" id="filter-toggle" aria-controls="deck-filters" aria-expanded="false" aria-label="筛选和搜索" title="筛选和搜索（/）">
+          <svg aria-hidden="true" viewBox="0 0 20 20"><path d="M2 4h16l-6 7v5l-4 1v-6Z"/></svg><span>筛选</span>
+        </button>
+        <label class="deck-group" title="分组方式">
+          <svg aria-hidden="true" viewBox="0 0 20 20"><path d="m2 6 8-4 8 4-8 4ZM2 10l8 4 8-4M2 14l8 4 8-4"/></svg>
+          <select id="group" aria-label="分组方式"><option value="category">按类别</option><option value="mana">按法术力值</option><option value="state">按实体状态</option><option value="flat">平铺</option></select>
+        </label>
+        <div class="segments" role="group" aria-label="视图">
+          <button id="visual" aria-label="卡图" title="卡图"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="M3 3h5v5H3zM12 3h5v5h-5zM3 12h5v5H3zM12 12h5v5h-5z"/></svg></button>
+          <button id="text" aria-label="文本" title="文本"><svg aria-hidden="true" viewBox="0 0 20 20"><path d="M3 5h1m3 0h10M3 10h1m3 0h10M3 15h1m3 0h10"/></svg></button>
+        </div>
+      </div>
+      <button id="open-swap" type="button" hidden disabled aria-label="预演换牌"><span aria-hidden="true">⇄</span> 预演换牌</button>
+      <button id="export-text" type="button" disabled aria-label="导出牌表" title="导出牌表">
+        <svg aria-hidden="true" viewBox="0 0 20 20"><path d="M10 12V2m-4 4 4-4 4 4M4 10H2v7h16v-7"/></svg><span>导出</span>
+      </button>
+    </div>
+  </div>
+  <div class="deck-workspace">
+    <div id="deck-scroll">
+      <section id="deck-filters" class="filters bar" aria-label="快捷筛选" hidden>
+        <input id="search" type="search" placeholder="搜索牌名、系列、编号、语言或工艺（/）" aria-label="套牌内搜索">
+        <button type="button" data-filter="all">全部</button><button type="button" data-filter="gc">仅 GC</button>
+        <div id="status-filters" class="status-filters bar" role="group" aria-label="存在状态筛选（可多选）"><button type="button" data-status="genuine">正版</button><button type="button" data-status="proxy">代牌</button><button type="button" data-status="in_transit">在途</button><button type="button" data-status="in_binder">在牌册中</button><button type="button" data-status="unowned">未持有</button></div>
+        <select id="category" aria-label="类别筛选"><option value="">所有类别</option></select>
+        <select id="color" aria-label="标识色"><option value="">所有标识色</option><option value="W">白 W</option><option value="U">蓝 U</option><option value="B">黑 B</option><option value="R">红 R</option><option value="G">绿 G</option><option value="C">无色 C</option></select>
+        <button type="button" id="clear">清除筛选</button><span id="shown" role="status"></span>
+        <div class="deck-facts bar">
+          <span id="ownership-label"></span><button id="deck-id" title="复制套牌 ID"></button><dl id="numbers"></dl>
+        </div>
+      </section>
+      <details id="tactics-panel" class="tactics-panel" hidden>
+        <summary class="tactics-head">战术指导 <span id="tactics-counts" class="badge"></span></summary>
+        <div id="tactics-tabs" role="tablist" aria-label="战术指导板块"></div>
+        <div id="tactics-body" role="tabpanel" tabindex="0"></div>
+      </details>
+      <div id="groups"></div>
+    </div>
+    <dialog id="swap-modal" aria-labelledby="swap-heading">
+      <header class="modal-nav">
+        <h2 id="swap-heading"><span aria-hidden="true">⇄</span> 预演换牌</h2>
+        <span id="swap-deck"></span>
+        <button id="swap-dismiss" type="button" aria-label="关闭换牌">×</button>
+      </header>
+      <div class="slot-body" id="swap-body">
+        <fieldset id="swap-fields">
+          <div class="swap-sides">
+            <section>
+              <h3><span aria-hidden="true">↗</span> 换出 <small id="swap-pick-hint" hidden>点击左侧主牌可选取或取消</small></h3>
+              <input id="swap-out-search" type="search" aria-label="模糊筛选换出主牌" placeholder="筛选主牌 · 中英文牌名" autocomplete="off">
+              <div id="swap-out-results" class="swap-search-results" aria-live="polite"></div>
+              <select id="swap-out" aria-label="添加换出槽位"></select>
+              <div id="swap-outgoing"></div>
+              <label id="swap-reason-row" hidden>移除原因（必填）<input id="swap-reason" maxlength="200"></label>
+            </section>
+            <section>
+              <h3><span aria-hidden="true">↙</span> 换入</h3>
+              <input id="swap-search" type="search" aria-label="搜索换入牌名" placeholder="搜索中英文牌名 · 支持简写、跳词" autocomplete="off">
+              <div id="swap-results" class="swap-search-results" aria-live="polite"></div>
+              <select id="swap-in" aria-label="添加已有主牌"></select>
+              <div id="swap-incoming"></div>
+            </section>
+          </div>
+        </fieldset>
+        <section id="swap-summary" class="slot-notice" aria-live="polite" hidden></section>
+      </div>
+      <footer class="slot-actions">
+        <div class="bar" role="status">
+          <strong id="swap-balance"></strong>
+          <p id="swap-gap" class="slot-warning"></p>
+        </div>
+        <p id="swap-feedback" class="slot-warning" role="alert"></p>
+        <div class="bar">
+          <button id="swap-refresh" type="button" hidden>刷新最新数据</button>
+          <button id="swap-reload" type="button" hidden>刷新页面</button>
+          <button id="swap-preview" type="button">预演变更</button>
+          <button id="swap-confirm" type="button" class="slot-primary" disabled>确认写入</button>
+        </div>
+      </footer>
+    </dialog>
+  </div>
 </main>
 <dialog id="card-modal" aria-labelledby="title">
   <nav class="modal-nav"><button id="previous" aria-label="上一张">←</button><span id="position"></span><button id="next" aria-label="下一张">→</button>
     <button id="edit-slot" type="button" hidden>调整槽位</button>
+    <button id="swap-slot" type="button" hidden>更换此牌</button>
     <button id="refresh">刷新单卡</button>
     <a id="open-single" class="modal-link" hidden>在单卡页打开 ↗</a>
     <button id="dismiss" aria-label="关闭单卡">关闭 ×</button></nav>
@@ -142,46 +218,6 @@
       <button id="slot-reload" type="button" hidden>刷新页面</button>
       <button id="slot-preview" type="button">预演变更</button>
       <button id="slot-confirm" type="button" class="slot-primary" disabled>确认写入</button>
-    </div>
-  </footer>
-</dialog>
-<dialog id="swap-modal" aria-labelledby="swap-heading">
-  <header class="modal-nav">
-    <h2 id="swap-heading">换牌</h2>
-    <span id="swap-deck" class="badge"></span>
-    <button id="swap-dismiss" type="button">关闭 ×</button>
-  </header>
-  <div class="slot-body">
-    <fieldset id="swap-fields">
-      <div class="swap-columns">
-        <section>
-          <h3>换出</h3>
-          <select id="swap-out" aria-label="添加换出槽位"></select>
-          <div id="swap-outgoing"></div>
-          <label id="swap-reason-row" hidden>移除原因（必填）<input id="swap-reason" maxlength="200"></label>
-        </section>
-        <section>
-          <h3>换入</h3>
-          <select id="swap-in" aria-label="添加已有主牌"></select>
-          <input id="swap-search" type="search" aria-label="搜索换入牌名" placeholder="搜索中文或英文牌名" autocomplete="off">
-          <div id="swap-results" aria-live="polite"></div>
-          <div id="swap-incoming"></div>
-        </section>
-      </div>
-    </fieldset>
-    <section id="swap-summary" class="slot-notice" aria-live="polite" hidden></section>
-  </div>
-  <footer class="slot-actions">
-    <div class="bar" role="status">
-      <strong id="swap-balance"></strong>
-      <p id="swap-gap" class="slot-warning"></p>
-    </div>
-    <p id="swap-feedback" class="slot-warning" role="alert"></p>
-    <div class="bar">
-      <button id="swap-refresh" type="button" hidden>刷新最新数据</button>
-      <button id="swap-reload" type="button" hidden>刷新页面</button>
-      <button id="swap-preview" type="button">预演变更</button>
-      <button id="swap-confirm" type="button" class="slot-primary" disabled>确认写入</button>
     </div>
   </footer>
 </dialog>

@@ -1,9 +1,9 @@
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { withTacticsFile, buildTacticsGuide, safeUrl } from './tactics_guide.mjs';
-import { detectImageMime, normalizeSymbol, printingFields, validateSvgBytes } from './scryfall_client.mjs';
+import { detectImageMime, normalizeColorIdentity, normalizeSymbol, printingFields, sanitizeSearchName, validateSvgBytes } from './scryfall_client.mjs';
 import { readCachedCard, validId } from './cache_store.mjs';
-import { CardMatcher, cleanZh, preferredZh } from './card_matcher.mjs';
+import { CardMatcher, cleanZh, normalizeSearchText, preferredZh } from './card_matcher.mjs';
 import { validateBatch, enrichBatch, scryfallUrl } from './binder_payload.mjs';
 import { validateDeckPayload, enrichDeckPayload } from './deck_payload.mjs';
 import { isInitialized, validBinderScope, validDeckId } from './vault_client.mjs';
@@ -313,6 +313,17 @@ export function createApi({ store, vault, scryfall, session, translator, project
       } catch { /* Conversation warming is best effort. */ }
     });
     if (etag === token) return { conversationId, etag: token, focus, unchanged: true };
+    // Use only the in-memory indexes here. The existing prefetch owns cache reads.
+    for (const row of cards) {
+      const key = row.en_name.toLowerCase();
+      const full = store?.fullNameByFront?.get(key)?.toLowerCase();
+      const meta = store?.metaByName?.get(key) || (full && store.metaByName.get(full));
+      const id = meta?.id;
+      const images = store?.imageUrlById?.get(id);
+      const lang = images?.en?.[0] || !images ? 'en' : images.zh?.[0] ? 'zh' : '';
+      row.image_url = validId(id) && lang ? '/api/image?' + new URLSearchParams({ id, face: '0', lang }) : null;
+      row.mana_cost = meta?.mana_cost || row.mana_cost || vault.lookups?.get(key)?.value?.mana_cost || '';
+    }
     if (sort !== 'order') cards.sort((a,b) => b.last_step - a.last_step || b.last_order - a.last_order);
     return { conversationId, etag: token, cards, focus };
   });
@@ -360,19 +371,233 @@ export function createApi({ store, vault, scryfall, session, translator, project
   }
   get('/api/rulings', rulings);
 
-  get('/api/search', async ({ q = '' }) => {
-    if (!q.trim()) return { results: [] };
-    await scryfall.ensureCatalogNames();
-    const results = dictionary().search(q);
-    if (results.length < 10) {
-      const seen = new Set(results.map(item => item.en_name.toLowerCase()));
-      for (const item of await scryfall.autocomplete(q).catch(() => [])) {
-        const key = item.en_name.toLowerCase();
-        if (!seen.has(key)) results.push(item);
-        seen.add(key);
+  const remoteSearchCache = new Map();
+  const remoteSearchInflight = new Map();
+  const REMOTE_SEARCH_TTL_MS = 60000;
+  const REMOTE_SEARCH_MAX_CACHE = 64;
+  const REMOTE_SEARCH_BUDGET_MS = 2500;
+  const TIER_RANK = { exact: 3, strong: 2, fuzzy: 1 };
+
+  function sourceRankOf(source) {
+    if (source === 'vault') return 3;
+    if (source === 'catalog') return 2;
+    return 1;
+  }
+
+  function remoteTierFor(enName, zhName, parsedQuery) {
+    for (const candidate of [enName, zhName]) {
+      if (!candidate) continue;
+      const p = normalizeSearchText(candidate);
+      if (!p.norm) continue;
+      if (p.norm === parsedQuery.norm || (parsedQuery.compact.length >= 2 && p.compact === parsedQuery.compact)) {
+        return { tier: 'exact', score: 990 };
       }
     }
-    return { results: results.slice(0, 20) };
+    return { tier: 'strong', score: 700 };
+  }
+
+  async function fetchRemoteSearch(rawQ, parsed, localStrongCount, callerSignal) {
+    const cacheKey = (parsed.isHan ? 'zh:' : 'en:') + rawQ.toLowerCase().replace(/\s+/g, ' ');
+    const now = Date.now();
+    const cachedHit = remoteSearchCache.get(cacheKey);
+    if (cachedHit && cachedHit.expiresAt > now) {
+      return cachedHit.items;
+    }
+    if (cachedHit) remoteSearchCache.delete(cacheKey);
+
+    let entry = remoteSearchInflight.get(cacheKey);
+    if (entry?.controller.signal.aborted) {
+      remoteSearchInflight.delete(cacheKey);
+      entry = undefined;
+    }
+    if (!entry) {
+      const controller = new AbortController();
+      const { signal } = controller;
+      const deadline = Date.now() + REMOTE_SEARCH_BUDGET_MS;
+      // The abort deadline can be the only live handle while a search is queued.
+      const budgetTimer = setTimeout(() => controller.abort(), REMOTE_SEARCH_BUDGET_MS);
+      const waiters = new Set();
+
+      const job = (async () => {
+        try {
+          let items = [];
+          let hadError = false;
+          if (parsed.isHan) {
+            if (typeof scryfall.searchChinese === 'function') {
+              try { items = await scryfall.searchChinese(rawQ, { signal }); }
+              catch { hadError = true; items = []; }
+            }
+          } else {
+            if (typeof scryfall.autocomplete === 'function') {
+              try {
+                const auto = await scryfall.autocomplete(rawQ, { signal });
+                if (Array.isArray(auto)) items.push(...auto);
+              } catch { hadError = true; }
+            }
+            const autoUnique = new Set(items.map(i => typeof i?.en_name === 'string' ? i.en_name.toLowerCase() : '').filter(Boolean));
+            const combinedEst = localStrongCount + autoUnique.size;
+            const remaining = deadline - Date.now();
+            if (!signal.aborted && remaining > 500 && combinedEst < 5 && autoUnique.size < 2 && parsed.compact.length >= 3
+                && typeof scryfall.fuzzyNamed === 'function') {
+              try {
+                const fuzzy = await scryfall.fuzzyNamed(rawQ, { signal });
+                if (fuzzy && !signal.aborted) items.push(fuzzy);
+              } catch { hadError = true; }
+            }
+          }
+          if (signal.aborted || !Array.isArray(items)) return [];
+          const sanitized = [];
+          for (const item of items) {
+            const en_name = sanitizeSearchName(item?.en_name);
+            if (!en_name) continue;
+            const zh_name = sanitizeSearchName(cleanZh(item?.zh_name || ''));
+            const color_identity = normalizeColorIdentity(item?.color_identity);
+            const source = item?.source === 'mtgch' ? 'mtgch' : 'scryfall';
+            sanitized.push({ en_name, zh_name, color_identity, source });
+          }
+          if (!signal.aborted && !hadError) {
+            if (remoteSearchCache.size >= REMOTE_SEARCH_MAX_CACHE) {
+              remoteSearchCache.delete(remoteSearchCache.keys().next().value);
+            }
+            remoteSearchCache.set(cacheKey, { expiresAt: Date.now() + REMOTE_SEARCH_TTL_MS, items: sanitized });
+          }
+          return sanitized;
+        } catch {
+          return [];
+        } finally {
+          clearTimeout(budgetTimer);
+          if (remoteSearchInflight.get(cacheKey) === entry) remoteSearchInflight.delete(cacheKey);
+        }
+      })();
+
+      entry = { job, controller, waiters };
+      remoteSearchInflight.set(cacheKey, entry);
+    }
+
+    if (callerSignal?.aborted) {
+      if (entry.waiters.size === 0) {
+        if (remoteSearchInflight.get(cacheKey) === entry) remoteSearchInflight.delete(cacheKey);
+        entry.controller.abort();
+      }
+      return [];
+    }
+    const token = Symbol();
+    entry.waiters.add(token);
+    if (!callerSignal) {
+      return entry.job.finally(() => { entry.waiters.delete(token); });
+    }
+    let onAbort;
+    const aborted = new Promise(resolve => {
+      onAbort = () => {
+        entry.waiters.delete(token);
+        if (entry.waiters.size === 0) {
+          if (remoteSearchInflight.get(cacheKey) === entry) remoteSearchInflight.delete(cacheKey);
+          entry.controller.abort();
+        }
+        resolve([]);
+      };
+      callerSignal.addEventListener('abort', onAbort, { once: true });
+    });
+    return Promise.race([entry.job, aborted]).finally(() => {
+      callerSignal.removeEventListener('abort', onAbort);
+      entry.waiters.delete(token);
+    });
+  }
+
+  get('/api/search', async ({ q = '' }, signal) => {
+    const rawQ = String(q ?? '').replace(/[\p{Cc}\p{Cf}]+/gu, ' ').trim().slice(0, 120);
+    const parsed = normalizeSearchText(rawQ);
+    if (!parsed.norm || !parsed.compact || !parsed.tokens.length) return { results: [] };
+    await scryfall.ensureCatalogNames();
+    const dict = dictionary();
+    const local = dict.searchDetailed(rawQ, 40);
+    const shortHan = parsed.isHan && [...parsed.compact].length === 1;
+    const shortLatin = !parsed.isHan && parsed.compact.length < 2;
+    const remoteItems = (shortHan || shortLatin || local.strongCount >= 10)
+      ? []
+      : await fetchRemoteSearch(rawQ, parsed, local.strongCount, signal);
+
+    // Phase 1: collect all known full DFC names from both local dictionary and this remote batch.
+    const combinedFronts = new Map();
+    const fullCasing = new Map();
+    const nameKey = name => name.normalize('NFC').trim().replace(/\s+/gu, ' ')
+      .replace(/(?<!\/) \/ (?!\/)/g, ' // ').replace(/ *\/\/ */g, ' // ').toLowerCase();
+    const registerFront = fullName => {
+      const lower = nameKey(fullName);
+      if (!lower.includes(' // ')) return;
+      const f = lower.split(' // ')[0];
+      if (!combinedFronts.has(f)) combinedFronts.set(f, new Set());
+      combinedFronts.get(f).add(lower);
+      if (!fullCasing.has(lower)) fullCasing.set(lower, fullName);
+    };
+    // Vault cards come first. Keep the original lookup key even for legacy "Front / Back" names.
+    for (const { en_name } of dict.cards.values()) {
+      if (en_name.includes('/')) registerFront(en_name);
+    }
+    for (const item of remoteItems) registerFront(item.en_name);
+
+    // Phase 2: resolve BOTH local and remote identities through combinedFronts without silent ambiguity collapse.
+    const resolveUniqueFull = enName => {
+      const lower = nameKey(enName);
+      const fronts = combinedFronts.get(lower);
+      const key = fronts?.size === 1 ? fronts.values().next().value : lower;
+      const canonicalEn = fullCasing.get(key) || enName;
+      return { canonicalEn, canonicalLower: canonicalEn.toLowerCase() };
+    };
+
+    const merged = new Map();
+    const upsert = (card, tier, score, nameLen) => {
+      const key = card.en_name.toLowerCase();
+      const tierRank = TIER_RANK[tier] || 1;
+      const sourceRank = sourceRankOf(card.source);
+      const prev = merged.get(key);
+      if (!prev) {
+        merged.set(key, { card, tierRank, sourceRank, score, nameLen });
+      } else {
+        const keepLocal = prev.sourceRank >= sourceRank;
+        const primary = keepLocal ? prev.card : card;
+        const secondary = keepLocal ? card : prev.card;
+        const combinedCard = {
+          ...primary,
+          zh_name: primary.zh_name || secondary.zh_name || '',
+          color_identity: primary.color_identity || secondary.color_identity || '',
+        };
+        merged.set(key, {
+          card: combinedCard,
+          tierRank: Math.max(prev.tierRank, tierRank),
+          sourceRank: Math.max(prev.sourceRank, sourceRank),
+          score: Math.max(prev.score, score),
+          nameLen: Math.min(prev.nameLen, nameLen),
+        });
+      }
+    };
+
+    for (const entry of local.entries) {
+      const { canonicalEn } = resolveUniqueFull(entry.card.en_name);
+      const localCard = canonicalEn === entry.card.en_name ? entry.card : { ...entry.card, en_name: canonicalEn };
+      upsert(localCard, entry.tier, entry.score, entry.nameLen);
+    }
+
+    for (const item of remoteItems) {
+      const { canonicalEn, canonicalLower } = resolveUniqueFull(item.en_name);
+      const localCard = dict.cards.get(canonicalLower) || dict.cards.get(item.en_name.toLowerCase()) || null;
+      const resolvedZh = localCard?.zh_name || item.zh_name || '';
+      const resolvedColor = localCard?.color_identity || item.color_identity || '';
+      const card = localCard
+        ? { ...localCard, en_name: canonicalEn, zh_name: resolvedZh, color_identity: resolvedColor }
+        : { en_name: canonicalEn, zh_name: resolvedZh, color_identity: resolvedColor, in_vault_hint: 'none', is_game_changer: false, source: item.source };
+      const { tier, score } = remoteTierFor(card.en_name, card.zh_name, parsed);
+      upsert(card, tier, score, card.en_name.length);
+    }
+
+    const sorted = [...merged.values()].sort((a, b) =>
+      b.tierRank - a.tierRank
+      || b.sourceRank - a.sourceRank
+      || b.score - a.score
+      || a.nameLen - b.nameLen
+      || a.card.en_name.localeCompare(b.card.en_name)
+    );
+    return { results: sorted.slice(0, 20).map(entry => entry.card) };
   });
 
   get('/api/symbol', async ({ code, refresh }, signal) => {

@@ -44,7 +44,7 @@ const detail = window.MTGCardDetail.create({
   wireBinderLink,
 });
 const pressed = (b, value) => b.setAttribute('aria-pressed', String(value));
-const images = new Map(), requests = new Map(), nearby = new Set(), failed = new Set();
+const pictures = new Set(), images = new Map(), requests = new Map(), nearby = new Set(), failed = new Set();
 const observer = new IntersectionObserver(entries => {
   for (const entry of entries) {
     if (entry.isIntersecting && entry.target.isConnected) nearby.add(entry.target);
@@ -56,7 +56,23 @@ const observer = new IntersectionObserver(entries => {
 function abortGrid() {
   for (const controller of requests.values()) controller.abort();
 }
+// Keep loaded art for surviving views, including a mounted pocket dialog.
+// The observer otherwise retains detached trays and their object URLs.
+function pruneImages() {
+  if (pockets.busy()) return;
+  const used = new Set();
+  for (const node of pictures) {
+    if (!node.isConnected) {
+      pictures.delete(node); nearby.delete(node); observer.unobserve(node);
+    } else for (const key of ['src','fallback','last']) used.add(node.dataset[key]);
+  }
+  for (const [src,controller] of requests) if (!used.has(src)) controller.abort();
+  for (const [src,url] of images) if (!used.has(src)) {
+    URL.revokeObjectURL(url); images.delete(src);
+  }
+}
 function clearImages() {
+  pictures.clear();
   abortGrid();
   observer.disconnect();
   nearby.clear();
@@ -67,9 +83,10 @@ function clearImages() {
 function putImage(node, src) {
   if (!node.querySelector('img.card-art')) {
     const img = el('img', '', node.className === 'list-card' ? 'card-art preview' : 'card-art');
-    img.alt = '';
+    img.alt = ''; img.draggable = false;
     img.src = src;
     node.append(img);
+    pockets.flightFor(node)?.append(img.cloneNode());
   }
 }
 async function fetchImage(src, controller) {
@@ -113,7 +130,7 @@ function wireBinderLink(link, entry) {
   link.href = '/binders?' + new URLSearchParams({binder:entry.binder_id || 'pool', ...(project && {project})});
   link.onclick = event => {
     if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-    event.preventDefault(); modal.close(); focusScope(entry.binder_id || 'pool', entry.page);
+    event.preventDefault(); modal.close(); pockets.suspend(); focusScope(entry.binder_id || 'pool', entry.page);
   };
 }
 
@@ -131,20 +148,21 @@ function clearRefreshes() {
   refreshTokens.clear();
   syncRefreshButton();
 }
-async function openCard(name, refresh = false, slot) {
+async function openCard(name, refresh = false, slot, sequence) {
   syncSingleLink(name);
   if (!refresh) selectedSlot = slot || visible.find(c => c.en_name === name);
   const seq = ++modalSeq;
   if (!modal.open) {
     refreshTokens.clear();
     modalBase = captureServerBase();
-    navigation = visible.slice();
+    navigation = sequence || visible.slice();
     if (!navigation.includes(selectedSlot)) navigation = [selectedSlot];
     modal.showModal();
     abortGrid();
   }
   const index = navigation.indexOf(selectedSlot);
   $('position').textContent = '第 ' + (index + 1) + ' / ' + navigation.length + ' 张';
+  $('preview-print').textContent = selectedSlot?.set_code && selectedSlot.collector_number ? printOf(selectedSlot) : '';
   $('previous').disabled = index <= 0; $('next').disabled = index >= navigation.length - 1;
   if (refresh) detail.retryFailedPrintingArt();
   detail.resetForCard({ keepView: refresh && name === selected });
@@ -199,7 +217,19 @@ $('stock').onclick = async () => {
 };
 
 const initialBinder = params('binder');
-let scope = initialBinder || 'pool', view = 'list', pageNumber = 1;
+const smallBook = window.matchMedia('(max-width: 800px)');
+const viewChoice = new Map();
+let fixedSpread = false;
+let scope = initialBinder || 'pool', view = 'grid', pageNumber = 1;
+const autoSpread = () => {
+  if (!fixedSpread) $('spread-mode').value = smallBook.matches ? 'single' : 'spread';
+};
+autoSpread();
+smallBook.addEventListener('change', () => {
+  if (fixedSpread) return;
+  autoSpread();
+  if (view === 'binder') render();
+});
 let server = { binders:[], entries:[], state_revision:null };
 let model = server, readOnly = true, dormant = false, saving = false, snapshotRequest = 0;
 let quick = 'all', pageGroups = [], external = false, verified = '', pollTimer, metaTimer;
@@ -266,7 +296,7 @@ const isDeckEntry = row => row?.entry_kind === 'deck' || Boolean(row?.read_only)
 const entryScope = row => isDeckEntry(row) ? 'decks' : (row?.binder_id || 'pool');
 const deckLabel = row => [String(row.deck_id ?? ''), row.deck_title || row.deck_short_name].filter(Boolean).join(' · ') || '未知套牌';
 const scopeName = id => binderBy(id)?.name || (id === 'all' ? '全部馆藏' : id === 'decks' ? '套牌池' : '未入册牌仓');
-const where = e => isDeckEntry(e) ? deckLabel(e) : e.binder_id ? scopeName(e.binder_id) + ' P' + e.page + '-#' + e.pocket : '未入册牌仓';
+const where = e => isDeckEntry(e) ? deckLabel(e) : e.binder_id ? scopeName(e.binder_id) + ' ' + pocketLabel(e) : '未入册牌仓';
 const slotOf = ({binder_id,page,pocket}) => ({binder_id,page,pocket});
 const pool = {binder_id:null,page:null,pocket:null};
 const inSlot = (a,b) => !isDeckEntry(a) && !isDeckEntry(b) && a.binder_id === b.binder_id && a.page === b.page && a.pocket === b.pocket;
@@ -275,7 +305,7 @@ const occupants = (rows,loc) => rows.filter(e => !isDeckEntry(e) && inSlot(e,loc
 const entryFields = ['en_name','qty','set_code','collector_number','lang','finish','note','binder_id','page','pocket','slot_order'];
 const binderFields = ['name','page_rows','page_cols','pages','notes','sort_order'];
 const pick = (row,fields) => row ? Object.fromEntries(fields.map(k => [k,row[k] ?? null])) : null;
-function snapshotFor(op, state) {
+function snapshotFor(op, state, pocket) {
   // Capture only values this operation will replace. Cache enrichment does not change these values.
   const entry = state.entries.find(e => e.entry_id === op.entry_id);
   const binder = state.binders.find(b => b.binder_id === op.binder_id);
@@ -297,13 +327,31 @@ function snapshotFor(op, state) {
         .map(e => [e.entry_id,e.page,e.pocket,e.slot_order,...(op.op === 'delete_binder' ? [e.qty] : [])]);
     }
   }
+  if (pocket) {
+    const ids = new Set([...pocket.members.map(([id]) => id),pocket.incomingId]);
+    snap.cards = state.entries.filter(e => ids.has(e.entry_id)).sort(order).map(e => pick(e,['entry_id',...entryFields]));
+  }
   if (op.op === 'reorder_slot') snap.ids = occupants(state.entries,op).map(e => e.entry_id);
   return snap;
 }
 function virtualState(items = draft.items) {
   const binders = server.binders.map(b => ({...b})), entries = server.entries.map(e => ({...e}));
   const spill = new Map(), deleted = new Set();
-  for (const {op,metadata} of items) {
+  const projectedPool = row => {
+    const b = binders.find(b => b.binder_id === row.binder_id);
+    return b && (deleted.has(b.binder_id) || (spill.get(b.binder_id) === 'pool' &&
+      (row.page > b.pages || row.pocket > b.page_rows*b.page_cols)));
+  };
+  let blockedGroup;
+  for (const item of items) {
+    const {op,metadata,pocket,group} = item;
+    if (pocket) {
+      if (!same(pocket,pocketInput({binders,entries},pocket.loc,pocket.incomingId,projectedPool))) {
+        item.blocked = true;
+        blockedGroup = group;
+      } else delete item.blocked;
+    }
+    if (group && group === blockedGroup) continue;
     const binder = binders.find(b => b.binder_id === op.binder_id);
     const entry = entries.find(e => !isDeckEntry(e) && e.entry_id === op.entry_id);
     switch (op.op) {
@@ -327,11 +375,26 @@ function virtualState(items = draft.items) {
       case 'add_entry': {
         const example = entries.find(e => e.en_name === op.en_name);
         entries.push({...pick(example,['zh_name','cmc','type_line','primary_category','mana_cost','color_identity','image_url_en','image_url_zh','is_game_changer','separate_images']),
-          ...metadata,...op,entry_id:op.tmp_id,slot_order:(occupants(entries,op).at(-1)?.slot_order ?? -1)+1,dirty:true});
+          ...metadata,...op,entry_id:op.tmp_id,printingChanged:true,slot_order:(occupants(entries,op).at(-1)?.slot_order ?? -1)+1,dirty:true});
+        break;
+      }
+      case 'split_entry': {
+        if (!entry || op.qty >= entry.qty) break;
+        const slot = occupants(entries,entry);
+        entry.qty -= op.qty; entry.dirty = true;
+        const part = {...entry,entry_id:op.tmp_id,qty:op.qty};
+        entries.push(part);
+        slot.splice(slot.indexOf(entry)+1,0,part);
+        slot.forEach((row,i) => { row.slot_order = i; });
         break;
       }
       case 'delete_entry': if (entry) entries.splice(entries.indexOf(entry),1); break;
-      case 'update_entry': if (entry) Object.assign(entry,op,{dirty:true}); break;
+      case 'update_entry':
+        if (entry) {
+          Object.assign(entry,op,{dirty:true});
+          if ('set_code' in op || 'collector_number' in op || 'lang' in op) entry.printingChanged = true;
+        }
+        break;
       case 'move_entry': if (entry) Object.assign(entry,slotOf(op),{slot_order:(occupants(entries,op).at(-1)?.slot_order ?? -1)+1,dirty:true}); break;
       case 'reorder_slot': {
         const positions = new Map(op.entry_ids.map((id,i) => [id,i]));
@@ -342,10 +405,8 @@ function virtualState(items = draft.items) {
   }
   for (const row of entries) {
     if (isDeckEntry(row)) continue;
-    const b = binders.find(b => b.binder_id === row.binder_id);
-    if (b && (deleted.has(b.binder_id) || (spill.get(b.binder_id) === 'pool' &&
-        (row.page > b.pages || row.pocket > b.page_rows*b.page_cols)))) Object.assign(row,pool,{dirty:true});
-    if (row.dirty) {
+    if (projectedPool(row)) Object.assign(row,pool,{dirty:true});
+    if (row.printingChanged) {
       const q = new URLSearchParams({set:row.set_code,cn:row.collector_number,lang:row.lang || '',face:'0',name:row.en_name});
       row.printing_image_url = row.set_code ? '/api/image?' + q : null;
       q.set('face','1');
@@ -357,7 +418,7 @@ function virtualState(items = draft.items) {
 function captureServerBase() {
   return { revision: server.state_revision, state: { binders: server.binders.map(b => ({ ...b })), entries: server.entries.map(e => ({ ...e })) } };
 }
-function stage(operations, metadata, baseCtx = null) {
+function stage(operations, metadata, baseCtx = null, pocket = null) {
   if (!canEdit() || !operations.length) return;
   const fresh = !hasDirtyDraft();
   const refState = baseCtx?.state || server;
@@ -365,8 +426,11 @@ function stage(operations, metadata, baseCtx = null) {
     draft.revision = baseCtx?.revision ?? server.state_revision;
   }
   if (baseCtx?.revision && baseCtx.revision !== server.state_revision) external = true;
+  const group = operations.length > 1 || pocket ? crypto.randomUUID() : null;
   for (const op of operations) {
-    const item = {op,base:snapshotFor(op,refState)};
+    const item = {op,base:snapshotFor(op,refState,pocket)};
+    if (group) item.group = group;
+    if (pocket) { item.pocket = pocket; pocket = null; }
     if (op.entry_id && !op.entry_id.startsWith('tmp_')) {
       item.originalEntry = pick(refState.entries.find(e => e.entry_id === op.entry_id),entryFields);
     }
@@ -378,16 +442,48 @@ function stage(operations, metadata, baseCtx = null) {
   }
   persist(); render();
 }
+function actionItems(item) {
+  return item.group ? draft.items.filter(i => i.group === item.group) : [item];
+}
+function undoDraft() {
+  if (!canEdit() || !hasDirtyDraft()) return;
+  const last = new Set(actionItems(draft.items.at(-1)));
+  draft.items = draft.items.filter(item => !last.has(item));
+  if (!hasDirtyDraft()) clearDraft();
+  else { persist(); render(); }
+}
+$('draft-undo').onclick = undoDraft;
 function clearDraft() {
   cancelMetaRefresh();
   draft = {revision:null,items:[],uncertain:false}; external = false; persist(); render();
 }
 const tempId = kind => 'tmp_' + kind + '_' + crypto.randomUUID().replaceAll('-','');
+// Only tray actions have a pocket snapshot. An entry form can also group
+// an edit and a move for undo, but those remain separate in the checklist.
+function saveActions() {
+  const actions = [], groups = new Map();
+  for (const item of draft.items) {
+    const group = groups.get(item.group);
+    if (group) { group.ops.push(item.op); continue; }
+    const action = {item,ops:[item.op]};
+    actions.push(action);
+    if (item.pocket && item.group) groups.set(item.group,action);
+  }
+  for (const action of actions) {
+    if (!action.item.pocket) continue;
+    action.out = action.ops.find(op => op.op === 'move_entry' && op.binder_id === null);
+    action.kind = action.item.pocket.incomingId ? (action.out ? '替换' : '加入格位')
+      : (action.out ? '移回牌仓' : '格内调序');
+  }
+  return actions;
+}
 function counts() {
-  const kinds = {create_binder:0,update_binder:0,delete_binder:0,add_entry:1,update_entry:2,move_entry:3,reorder_slot:3,delete_entry:4};
-  const n = [0,0,0,0,0];
-  for (const {op} of draft.items) n[kinds[op.op]]++;
-  return '有 ' + draft.items.length + ' 项未保存修改：容器 ' + n[0] + ' · 新增 ' + n[1] + ' · 修改 ' + n[2] + ' · 移动 ' + n[3] + ' · 删除 ' + n[4];
+  const kinds = {create_binder:'容器',update_binder:'容器',delete_binder:'容器',add_entry:'新增',update_entry:'修改',move_entry:'移动',split_entry:'移动',reorder_slot:'移动',delete_entry:'删除'};
+  const n = {容器:0,新增:0,修改:0,移动:0,删除:0}, actions = saveActions();
+  for (const {item,kind = kinds[item.op.op]} of actions) n[kind] = (n[kind] || 0)+1;
+  const hasPocket = actions.some(a => a.item.pocket);
+  return '有 ' + actions.length + ' 项未保存修改：' + Object.entries(n)
+    .filter(([,count]) => count || !hasPocket).map(([kind,count]) => kind+' '+count).join(' · ');
 }
 const categories = {地牌:'Land',生物:'Creature',神器:'Artifact',结界:'Enchantment',瞬间:'Instant',法术:'Sorcery',鹏洛客:'Planeswalker',战役:'Battle'};
 const identity = row => [...'WUBRG'].filter(c => row.color_identity?.includes(c));
@@ -448,28 +544,29 @@ function groupKey(row) {
       return scopeName(row.binder_id) + (row.page ? ' · 第 ' + row.page + ' 页' : '');
   }
 }
-function previewEntry(row) {
+function previewEntry(row,sequence) {
   if (!row) return;
   $('edit-current').hidden = isDeckEntry(row);
   $('edit-current').disabled = isDeckEntry(row) || !canEdit();
-  return openCard(row.en_name,false,row);
+  return openCard(row.en_name,false,row,sequence);
 }
-function picture(row) {
-  const node = button('',() => previewEntry(row),'picture');
-  node.setAttribute('aria-label','预览 ' + labelOf(row));
+function picture(row,action = () => previewEntry(row)) {
+  const node = action ? button('',action,'picture') : el('span','','picture');
+  if (action) node.setAttribute('aria-label','预览 ' + labelOf(row));
   node.append(el('span',row.zh_name || row.en_name,'placeholder'));
   const urls = [...new Set([row.printing_image_url,row.image_url_en,row.image_url_zh].filter(Boolean))];
   if (urls.length) {
     node.dataset.src = urls[0]; node.dataset.fallback = urls[1] || ''; node.dataset.last = urls[2] || '';
+    pictures.add(node);
+    const loaded = urls.find(src => images.has(src) && (src === urls[0] || failed.has(urls[0])));
+    if (loaded) putImage(node,images.get(loaded));
     observer.observe(node);
   }
   return node;
 }
 const statusBadge = row => badge(states[row.physical_status] || row.physical_status, row.physical_status);
 const commanderBadges = row => row.role === 'commander' ? [badge('指挥官','commander')] : [];
-function cardRow(row) {
-  const tr = el('tr','',row.dirty ? 'is-dirty' : '');
-  const cell = (...nodes) => { const td = el('td'); td.append(...nodes); tr.append(td); };
+function quantityControls(row) {
   const stepper = el('div','','bar stepper');
   const deck = isDeckEntry(row);
   if (deck) stepper.append(el('strong',row.qty));
@@ -479,7 +576,14 @@ function cardRow(row) {
     stepper.append(minus,el('strong',row.qty),editButton('+',() => step(1)));
     if (row.qty_at_least) stepper.append(badge('≥'));
   }
-  cell(stepper);
+  return stepper;
+}
+function cardRow(row) {
+  const tr = el('tr','',row.dirty ? 'is-dirty' : '');
+  tr.dataset.entry = row.entry_id;
+  const cell = (...nodes) => { const td = el('td'); td.append(...nodes); tr.append(td); };
+  const deck = isDeckEntry(row);
+  cell(quantityControls(row));
   cell(button(labelOf(row),() => previewEntry(row),'card-name'),...commanderBadges(row),
     el('p',row.type_line || row.primary_category || '','meta'));
   const cost = el('span', '', 'mana-cost');
@@ -499,10 +603,20 @@ function cardRow(row) {
 }
 function tile(row) {
   const node = el('article','','tile' + (row.dirty ? ' is-dirty' : ''));
-  node.append(picture(row),button(labelOf(row),() => previewEntry(row),'card-name'),el('p',printOf(row),'meta'));
+  node.dataset.entry = row.entry_id;
+  const line = el('div','','tile-line'), name = button(labelOf(row),() => previewEntry(row),'card-name');
+  name.title = labelOf(row);
+  line.append(name,quantityControls(row));
+  node.append(picture(row),line);
   if (isDeckEntry(row)) {
-    node.append(deckLink(row.deck_id,deckLabel(row)),badge('×' + row.qty),statusBadge(row),...commanderBadges(row));
-  } else node.append(el('span',where(row),'meta'),badge('×' + row.qty),editButton('编辑',() => openEntry(row)));
+    const details = el('div','','tile-line');
+    details.append(deckLink(row.deck_id,deckLabel(row)),statusBadge(row),...commanderBadges(row));
+    node.append(details,el('small',printOf(row),'meta'));
+  } else {
+    const details = el('div','','tile-line tile-details');
+    details.append(el('span',printOf(row)+(row.binder_id ? ' · '+where(row) : ''),'meta'),editButton('编辑',() => openEntry(row)));
+    node.append(details);
+  }
   return node;
 }
 function groupedView() {
@@ -521,7 +635,8 @@ function groupedView() {
   visible = sorted.flat();
   for (const rows of sorted) {
     const section = el('section','','group'), heading = el('h2',groupKey(rows[0]));
-    heading.append(el('small',sum(rows) + ' 张')); section.append(heading);
+    heading.append(el('small',sum(rows) + ' 张'));
+    if (groupKey(rows[0]) !== scopeName(scope)) section.append(heading);
     if (view === 'grid') {
       const grid = el('div','','grid'); grid.append(...rows.map(tile)); section.append(grid);
     } else {
@@ -535,20 +650,23 @@ function groupedView() {
 }
 
 
-function pocketView(loc, rows) {
-  const hit = rows.some(matches), active = hasFilters();
-  const node = el('article','','pocket' + (rows.length ? '' : ' empty') + (active ? hit ? ' is-hit' : ' dim' : ''));
-  node.append(el('small','#' + loc.pocket));
-  if (!rows.length) { node.append(editButton('+ 放入此格',() => openEntry(null,loc))); return node; }
-  node.append(picture(rows[0]),badge('×' + sum(rows)));
-  if (rows.length > 1) node.append(badge('含 ' + rows.length + ' 条'));
-  const list = el('ol');
-  for (const row of rows) {
-    const item = el('li');
-    item.append(button(labelOf(row) + ' · ' + printOf(row) + ' ×' + row.qty,() => previewEntry(row),'card-name'));
-    list.append(item);
+const pockets = createBinderPockets();
+function directory(b,rows,current) {
+  const rail = el('aside','','book-directory'), tree = el('div','','page-tree');
+  rail.append(el('h2','牌册目录'),el('strong',b.name,'album-name'));
+  const totals = new Map();
+  for (const row of rows) totals.set(row.page,(totals.get(row.page) || 0)+row.qty);
+  for (const group of pageGroups) for (const n of group) {
+    const currentPage = current.includes(n);
+    const item = button('第 '+n+' 页',() => { pageNumber = n; render(); },'leaf-row');
+    item.append(el('span',(totals.get(n) || 0)+' 张'));
+    if (currentPage) item.setAttribute('aria-current','page');
+    tree.append(item);
   }
-  node.append(list,editButton('整理格位',() => openSlot(loc))); return node;
+  const peek = el('div','','peek');
+  peek.id = 'pocket-peek';
+  rail.append(tree,button('未入册牌仓　'+sum(occupants(model.entries,pool))+' 张',() => focusScope('pool'),'warehouse-link'),peek);
+  return rail;
 }
 function binderView(rows) {
   const b = binderBy(scope);
@@ -570,12 +688,22 @@ function binderView(rows) {
   let index = pageGroups.findIndex(group => group.includes(pageNumber));
   if (index < 0) index = 0;
   const current = pageGroups[index] || [];
-  pageNumber = current[0] || 1;
+  if (!current.includes(pageNumber)) pageNumber = current[0] || 1;
   $('page-select').replaceChildren(...pageGroups.map(g => option(g[0],'第 ' + g.join('–') + ' 页')));
-  $('page-select').value = String(pageNumber);
+  $('page-select').value = String(current[0] || 1);
   $('prev-page').disabled = index <= 0; $('next-page').disabled = index >= pageGroups.length-1;
   if (!current.length) { $('groups').append(el('p','没有含筛选命中的页面。')); return; }
-  const spread = el('div','','spread');
+  const layout = el('div','','book-layout'), stage = el('div','','folio-stage'), spread = el('div','','spread');
+  const rail = directory(b,rows,current);
+  spread.style.setProperty('--dv-rows',b.page_rows);
+  spread.style.setProperty('--dv-cols',b.page_cols);
+  spread.style.setProperty('--dv-sheets',current.length);
+  if (current.length === 2) {
+    const spine = el('div','','spine');
+    spine.setAttribute('aria-hidden','true');
+    for (let i=0;i<3;i++) spine.append(el('i'));
+    spread.append(spine);
+  }
   const slots = new Map();
   for (const row of rows.filter(e => current.includes(e.page)).sort(order)) {
     const key = row.page + '/' + row.pocket;
@@ -583,13 +711,15 @@ function binderView(rows) {
     slots.get(key).push(row);
   }
   for (const page of current) {
-    const section = el('section','','binder-page'), pockets = el('div','','pockets');
-    pockets.style.gridTemplateColumns = 'repeat(' + b.page_cols + ', minmax(0, 1fr))';
+    const section = el('section','','binder-page'), cells = el('div','','pockets');
+    section.dataset.page = page;
     for (let pocket=1;pocket<=b.page_rows*b.page_cols;pocket++)
-      pockets.append(pocketView({binder_id:scope,page,pocket},slots.get(page+'/'+pocket) || []));
-    section.append(el('h2','第 ' + page + ' 页'),pockets); spread.append(section);
+      cells.append(pockets.cell({binder_id:scope,page,pocket},slots.get(page+'/'+pocket) || [],rail.querySelector('.peek')));
+    section.append(cells,el('h2','P'+String(page).padStart(2,'0'))); spread.append(section);
   }
-  $('groups').append(spread);
+  stage.append(spread); layout.append(rail,stage); $('groups').append(layout);
+  rail.querySelector('.page-tree').scrollTop = Math.max(0,(pageNumber-3)*34);
+  pockets.syncHome();
 }
 function focusScope(id, page = 1) {
   scope = id; pageNumber = page || 1;
@@ -602,11 +732,18 @@ const displayCount = rows => sum(rows) + ' 张（共 ' + new Set(rows.map(e => e
 function render() {
   model = virtualState();
   if (!['pool','decks','all'].includes(scope) && !binderBy(scope)) scope = 'pool';
-  if (scope === 'decks' && view === 'binder') view = 'list';
+  view = viewChoice.get(scope) || (binderBy(scope) ? 'binder' : scope === 'decks' ? 'list' : 'grid');
+  $('groups').className = view === 'binder' && binderBy(scope) ? 'book' : '';
   const totals = new Map();
   for (const e of model.entries) {
     const id = entryScope(e);
     totals.set(id,(totals.get(id) || 0)+e.qty);
+  }
+  for (const [id,label] of [['pool','未入册'],['decks','套牌池 · 只读'],['all','全部馆藏']]) {
+    const tab = $('scope-'+id);
+    tab.textContent = label;
+    tab.append(el('small',id === 'all' ? sum(model.entries) : totals.get(id) || 0));
+    pressed(tab,id === scope);
   }
   $('binder-select').replaceChildren(...model.binders.map(b => option(b.binder_id,
     b.name + ' (' + b.page_rows + '×' + b.page_cols + '·' + b.pages + '页 · ' + (totals.get(b.binder_id) || 0) + '张)')),
@@ -615,12 +752,13 @@ function render() {
   $('new-binder').disabled = !canEdit();
   $('add-card').disabled = !canEdit() || scope === 'decks';
   $('decks-pool-notice').hidden = $('deck-status-row').hidden = scope !== 'decks';
+  $('edit-binder').hidden = !binderBy(scope);
   $('edit-binder').disabled = !canEdit() || !binderBy(scope);
   $('migration-banner').hidden = !server.migration_required;
   $('external-update-banner').hidden = !(external && hasDirtyDraft());
   $('draft-bar').hidden = !hasDirtyDraft(); $('draft-count').textContent = counts();
   syncSaveControls();
-  $('group').disabled = view === 'binder';
+  $('group-label').hidden = $('group').disabled = view === 'binder';
   $('view-binder').disabled = scope === 'decks';
   for (const key of ['list','grid','binder']) pressed($('view-'+key),key === view);
   for (const b of $('colors').children) pressed(b,colors.has(b.value));
@@ -631,8 +769,30 @@ function render() {
   const rows = model.entries.filter(e => scope === 'all' || entryScope(e) === scope).sort(order);
   visible = rows.filter(matches);
   $('shown').textContent = '显示 ' + displayCount(visible) + ' / 总计 ' + displayCount(rows);
-  $('pager').hidden = true; clearImages(); $('groups').replaceChildren();
+  const b = binderBy(scope);
+  $('scope-count').textContent = (b ? b.page_rows+' 行 × '+b.page_cols+' 列 · ' : '') +
+    (hasFilters() ? '命中 ' : '') + visible.length+' 条，'+sum(visible)+' 张';
+  pressed($('filter-toggle'),!!hasFilters());
+  $('pager').hidden = true;
+  const previous = $('groups').querySelector('.folio-stage');
+  const top = previous?.scrollTop, left = previous?.scrollLeft;
+  const active = document.activeElement;
+  const focus = active?.closest('.pocket');
+  const entry = active?.closest('#groups [data-entry]');
+  const control = entry && Array.from(entry.querySelectorAll('button,a')).indexOf(active);
+  pockets.reset();
+  $('groups').replaceChildren();
   if (view === 'binder') binderView(rows); else groupedView();
+  const next = $('groups').querySelector('.folio-stage');
+  if (previous && next) {
+    next.scrollTop = top; next.scrollLeft = left;
+    if (focus) pockets.focus(focus.dataset.slot);
+  }
+  if (entry && control >= 0) {
+    const row = Array.from($('groups').querySelectorAll('[data-entry]')).find(n => n.dataset.entry === entry.dataset.entry);
+    row?.querySelectorAll('button,a')[control]?.focus({preventScroll:true});
+  }
+  pruneImages();
 }
 function chips(id,values,click) {
   for (const [value,label] of values) {
@@ -671,9 +831,19 @@ $('clear').onclick = () => {
   $('color-mode').value = 'include'; render();
 };
 $('group').onchange = $('category').onchange = $('search').oninput = render;
-for (const key of ['list','grid','binder']) $('view-'+key).onclick = () => { view = key; render(); };
+for (const key of ['list','grid','binder']) $('view-'+key).onclick = () => { viewChoice.set(scope,key); render(); };
+for (const id of ['pool','decks','all']) $('scope-'+id).onclick = () => {
+  if (viewChoice.get(id) === 'binder') viewChoice.delete(id);
+  focusScope(id);
+};
+$('filter-toggle').onclick = () => {
+  const panel = $('filter-panel');
+  panel.hidden = !panel.hidden;
+  $('filter-toggle').setAttribute('aria-expanded',String(!panel.hidden));
+};
 $('binder-select').onchange = () => focusScope($('binder-select').value);
-$('spread-mode').onchange = $('hit-pages').onchange = render;
+$('spread-mode').onchange = () => { fixedSpread = true; render(); };
+$('hit-pages').onchange = render;
 $('page-select').onchange = () => { pageNumber = Number($('page-select').value); render(); };
 for (const [id,delta] of [['prev-page',-1],['next-page',1]]) $(id).onclick = () => {
   const i = pageGroups.findIndex(g => g.includes(pageNumber));
@@ -698,18 +868,39 @@ function openBinder(b) {
   $('delete-binder').hidden = $('layout-controls').hidden = !b;
   capacityWarning(); show('binder-modal');
 }
+function validFormat() {
+  const r = num('rows'), c = num('cols');
+  return [r,c].every(n => Number.isInteger(n) && n >= 1 && n <= 8) &&
+    (r*c <= 12 || (editingBinder?.page_rows === r && editingBinder.page_cols === c));
+}
 function capacityWarning() {
+  $('binder-submit').disabled = !validFormat();
+  if (!validFormat()) {
+    $('capacity-warning').textContent = '行、列各为 1 到 8，每页最多 12 格。当前 '+num('rows')*num('cols')+' 格。';
+    return;
+  }
   const rows = model.entries.filter(e => editingBinder && e.binder_id === editingBinder.binder_id).sort(order);
-  const size = num('rows')*num('cols'), pages = num('pages');
+  const cols = num('cols'), size = num('rows')*cols, pages = num('pages');
   const keys = new Set();
   const outside = rows.filter(e => {
     keys.add(e.page + '/' + e.pocket);
     return $('layout').value === 'reflow' ? keys.size > size*pages : e.page > pages || e.pocket > size;
   });
-  $('capacity-warning').textContent = outside.length ? outside.length + ' 条超出新容量（' + sum(outside) + ' 张）。请选择重排、扩大容量或移回牌仓。' : '';
+  let warning = outside.length ? outside.length + ' 条超出新容量（' + sum(outside) + ' 张）。请选择重排、扩大容量或移回牌仓。' : '';
+  if (editingBinder && $('layout').value === 'preserve' && editingBinder.page_cols !== cols) {
+    // Only the shared part of the first row keeps the same coordinates.
+    const unchanged = Math.min(editingBinder.page_cols,cols);
+    const example = rows.find(e => e.page <= pages && e.pocket <= size && e.pocket > unchanged);
+    if (example) {
+      const [page,from] = pocketLabel(example).split(' · ');
+      const n = example.pocket-1, to = String.fromCharCode(65+Math.floor(n/cols))+(1+n%cols);
+      warning += `按每页从左到右、从上到下的顺序保留格号。${page} 第 ${example.pocket} 格将从 ${from} 变为 ${to}。`;
+    }
+  }
+  $('capacity-warning').textContent = warning;
   return outside.length;
 }
-for (const [r,c] of [[2,2],[3,3],[4,3],[4,4]]) $('presets').append(button(r+'×'+c,() => {
+for (const [r,c] of [[3,3],[4,3],[3,4],[2,2]]) $('presets').append(button(r*c+' 格 · '+r+'×'+c,() => {
   $('rows').value = r; $('cols').value = c; capacityWarning();
 }));
 for (const id of ['rows','cols','pages','layout','overflow']) $(id).oninput = capacityWarning;
@@ -717,6 +908,7 @@ $('new-binder').onclick = () => openBinder(); $('edit-binder').onclick = () => o
 $('binder-form').onsubmit = e => {
   e.preventDefault(); if (!canEdit()) return;
   const values = {name:$('binder-name').value.trim(),page_rows:num('rows'),page_cols:num('cols'),pages:num('pages'),notes:$('binder-notes').value};
+  if (!validFormat()) { capacityWarning(); return; }
   if (!values.name || (capacityWarning() && $('overflow').value === 'reject')) return;
   const b = editingBinder;
   if (b) {
@@ -856,32 +1048,12 @@ $('entry-form').onsubmit = e => {
   const metadata = Object.fromEntries(Object.entries(chosenCard).filter(([key,value]) =>
     ['zh_name','color_identity','cmc','type_line','mana_cost','primary_category','is_game_changer','image_url_en','image_url_zh','separate_images'].includes(key) && value != null));
   stage(ops,metadata,editingEntryBase);
-  $('entry-modal').close(); if ($('slot-modal').open) openSlot(slotLocation);
+  $('entry-modal').close();
+  if ($('slot-modal').open) pockets.refresh();
 };
 $('add-card').onclick = () => openEntry();
 $('edit-current').onclick = () => { const row = selectedSlot, base = modalBase; modal.close(); openEntry(row,null,base); };
-let slotLocation, slotBase, modalBase;
-function openSlot(loc) {
-  if (!canEdit()) return;
-  slotLocation = loc; slotBase = captureServerBase(); const rows = occupants(model.entries,loc);
-  $('slot-heading').textContent = where(loc) + ' · 整理格位';
-  $('slot-entries').replaceChildren();
-  rows.forEach((row,i) => {
-    const item = el('li',labelOf(row) + ' · ' + printOf(row) + ' ×' + row.qty);
-    const actions = el('div','','bar');
-    for (const [label,delta] of [['↑',-1],['↓',1]]) {
-      const other = i+delta, arrow = editButton(label,() => {
-        const ids = rows.map(e => e.entry_id); [ids[i],ids[other]] = [ids[other],ids[i]];
-        stage([{op:'reorder_slot',...loc,entry_ids:ids}],null,slotBase); openSlot(loc);
-      });
-      arrow.disabled ||= !rows[other]; actions.append(arrow);
-    }
-    actions.append(editButton('编辑',() => openEntry(row,null,slotBase)),editButton('移走',() => openEntry(row,pool,slotBase)));
-    item.append(actions); $('slot-entries').append(item);
-  });
-  $('slot-add').onclick = () => openEntry(null,loc,slotBase); show('slot-modal');
-}
-
+let modalBase;
 
 const metaDelays = [1500,3000,5000,6000,6000,6000,6000,6000];
 const metadataFields = ['zh_name','mana_cost','cmc','color_identity','type_line','image_url_en','image_url_zh',
@@ -968,8 +1140,78 @@ async function reload() {
     }
   } catch (e) { if (seq === snapshotRequest) $('binder-status').textContent = e.message; }
 }
-function describeItem({op}) {
-  const labels = {create_binder:'新建牌册',update_binder:'更新牌册',delete_binder:'删除牌册',add_entry:'新增',update_entry:'修改',move_entry:'移动',delete_entry:'删除',reorder_slot:'整理格位'};
+function describePocket({item:{pocket},ops,out},name) {
+  const {members,incomingId} = pocket;
+  if (incomingId && !out) return '从未入册牌仓加入「'+name(incomingId)+'」1 张';
+  if (out && !incomingId) {
+    // A split identifies the stack but not which identical copy was picked.
+    const index = members.findIndex(([id]) => id === out.entry_id);
+    const card = '「'+name(out.entry_id)+'」';
+    const target = index < 0 ? card+'中的 1 张' :
+      '第 '+members.slice(0,index).reduce((n,[,qty]) => n+qty,1)+' 位'+card;
+    return '将'+target+'移回未入册牌仓';
+  }
+
+  // Recover physical positions at this step, before later edits to the same slot.
+  const before = members.map(([id]) => id), qty = new Map(members);
+  for (const op of ops) {
+    if (op.op !== 'split_entry' || !qty.has(op.entry_id)) continue;
+    qty.set(op.entry_id,qty.get(op.entry_id)-op.qty);
+    qty.set(op.tmp_id,op.qty);
+    before.splice(before.indexOf(op.entry_id)+1,0,op.tmp_id);
+  }
+  const after = ops.find(op => op.op === 'reorder_slot')?.entry_ids;
+  const size = ids => ids.reduce((n,id) => n+qty.get(id),0);
+  if (incomingId) {
+    const incoming = ops.find(op => op.op === 'move_entry' && op.binder_id);
+    const rank = after ? size(after.slice(0,after.indexOf(incoming.entry_id)))+1 : size(before);
+    return '用牌仓中的「'+name(incomingId)+'」替换第 '+rank+' 位「'+name(out.entry_id)+'」，原牌移回未入册牌仓';
+  }
+  const first = before.findIndex((id,i) => id !== after[i]);
+  const last = before.findLastIndex((id,i) => id !== after[i]);
+  const start = size(before.slice(0,first))+1, end = size(before.slice(0,last+1));
+  // Swapping neighbours encodes no drag direction.
+  if (end === start+1) return '对调第 '+start+' 位「'+name(before[first])+'」与第 '+end+' 位「'+name(before[last])+'」';
+  const earlier = after[first] === before[last] && qty.get(before[last]) === 1;
+  const id = earlier ? before[last] : before[first];
+  const from = members.some(([key]) => key === id) ? '从第 '+(earlier ? end : start)+' 位' : '中的 1 张';
+  return '将「'+name(id)+'」'+from+'移到第 '+(earlier ? start : end)+' 位';
+}
+function saveRows(actions) {
+  const names = new Map(), last = new Map();
+  const name = id => names.get(id) || '牌名未知';
+  const key = loc => loc.binder_id+'/'+loc.page+'/'+loc.pocket;
+  for (const {item} of actions) if (item.pocket) last.set(key(item.pocket.loc),item);
+  if (last.size) {
+    for (const row of [...server.entries,...model.entries]) names.set(row.entry_id,row.zh_name || row.en_name);
+    for (const {op,metadata,base} of draft.items) {
+      for (const card of base.cards || []) if (!names.has(card.entry_id)) names.set(card.entry_id,card.en_name);
+      if (names.has(op.tmp_id)) continue;
+      if (op.op === 'add_entry') names.set(op.tmp_id,metadata?.zh_name || op.en_name);
+      if (op.op === 'split_entry') names.set(op.tmp_id,name(op.entry_id));
+    }
+  }
+  let previous;
+  return actions.map(action => {
+    const {item} = action, loc = item.pocket?.loc;
+    const header = loc && (!previous || !inSlot(previous,loc));
+    previous = loc;
+    if (!loc) return el('li',describeItem(item));
+    const row = el('li');
+    if (header) {
+      const binder = binderBy(loc.binder_id) || server.binders.find(b => b.binder_id === loc.binder_id) || item.originalBinder;
+      row.append(el('strong',(binder?.name || '原牌册')+' '+pocketLabel(loc)+' · '));
+    }
+    row.append(el('span',describePocket(action,name)));
+    if (last.get(key(loc)) === item && !item.blocked && binderBy(loc.binder_id)) {
+      const cards = occupants(model.entries,loc);
+      row.append(el('div',cards.length ? '整理后 · 封面「'+name(cards[0].entry_id)+'」 · 共 '+sum(cards)+' 张' : '整理后为空格','pocket-result'));
+    }
+    return row;
+  });
+}
+function describeItem({op,pocket}) {
+  const labels = {create_binder:'新建牌册',update_binder:'更新牌册',delete_binder:'删除牌册',add_entry:'新增',update_entry:'修改',move_entry:'移动',split_entry:'拆分',delete_entry:'删除',reorder_slot:'整理格位'};
   const entry = model.entries.find(e => e.entry_id === op.entry_id) || server.entries.find(e => e.entry_id === op.entry_id);
   const target = op.en_name || entry?.en_name || op.name || binderBy(op.binder_id)?.name || server.binders.find(b => b.binder_id === op.binder_id)?.name || op.entry_id || '';
   const values = [];
@@ -981,30 +1223,65 @@ function describeItem({op}) {
     values.push(b.page_rows + '×' + b.page_cols + ' · ' + b.pages + ' 页');
   }
   if ('pocket' in op) values.push(where(op));
+  if (pocket) {
+    const cards = occupants(model.entries,pocket.loc);
+    values.push(where(pocket.loc)+' · 草稿'+(cards.length ? '封面 '+labelOf(cards[0])+' · '+sum(cards)+' 张' : '空格'));
+  }
   return [labels[op.op],target,...values].filter(Boolean).join(' · ');
 }
 const batch = () => ({expected_revision:draft.revision,operations:draft.items.map(item => item.op)});
 function syncSaveControls() {
   $('draft-preview').disabled = readOnly || saving;
   $('draft-discard').disabled = saving;
+  $('draft-undo').disabled = !canEdit();
   $('confirm-save').disabled = saving || readOnly || !verified || verified !== JSON.stringify(batch());
-  $('retry-preview').disabled = saving || readOnly || !hasDirtyDraft() || draft.items.some(i => i.conflict);
+  $('retry-preview').disabled = saving || readOnly || !hasDirtyDraft() || draft.items.some(i => i.conflict || i.blocked);
   $('save-modal').querySelector('[data-close]').disabled = saving;
 }
 function remapReferences(first, oldId, newId) {
-  for (const {op} of draft.items.slice(first)) {
+  for (const {op,pocket} of draft.items.slice(first)) {
+    if (pocket) {
+      if (pocket.loc.binder_id === oldId) pocket.loc.binder_id = newId;
+      if (pocket.incomingId === oldId) pocket.incomingId = newId;
+      for (const pair of pocket.members) if (pair[0] === oldId) pair[0] = newId;
+    }
     if (op.binder_id === oldId) op.binder_id = newId;
     if (op.entry_id === oldId) op.entry_id = newId;
     if (op.entry_ids) op.entry_ids = op.entry_ids.map(id => id === oldId ? newId : id);
   }
 }
+function discardAction(items) {
+  const removed = new Set(), split = new Set(), drop = new Set(items);
+  for (const item of draft.items) {
+    const {op,pocket} = item;
+    if (removed.has(op.entry_id) || removed.has(op.binder_id) || op.entry_ids?.some(id => removed.has(id)) ||
+        (pocket && (removed.has(pocket.incomingId) || pocket.members.some(([id]) => removed.has(id)))) ||
+        (split.has(op.entry_id) && op.op === 'update_entry' && 'qty' in op)) {
+      for (const other of actionItems(item)) drop.add(other);
+    }
+    if (drop.has(item)) {
+      for (const {op} of actionItems(item)) {
+        if (op.tmp_id) removed.add(op.tmp_id);
+        if (op.op === 'split_entry') split.add(op.entry_id);
+      }
+    }
+  }
+  draft.items = draft.items.filter(item => !drop.has(item));
+}
 function resolveItem(item,keep) {
   if (saving) return;
-  let index = draft.items.indexOf(item);
-  const {op} = item;
-  const latest = snapshotFor(op,server);
-  if (keep && ((op.op === 'delete_entry' && !latest.entry) || (op.op === 'delete_binder' && !latest.binder))) keep = false;
+  const items = actionItems(item);
+  if (keep && items.some(i => i.blocked)) return;
   if (keep) {
+    for (const part of items) {
+      const latest = snapshotFor(part.op,server,part.pocket);
+      if ((part.op.op === 'delete_entry' && !latest.entry) || (part.op.op === 'delete_binder' && !latest.binder)) keep = false;
+    }
+  }
+  if (!keep) discardAction(items);
+  else for (const item of items) {
+    let index = draft.items.indexOf(item);
+    const {op} = item, latest = snapshotFor(op,server,item.pocket);
     if ('nameOwner' in latest && (!op.name || latest.nameOwner)) {
       $('save-status').textContent = '请输入一个可用的牌册名称。'; return;
     }
@@ -1026,46 +1303,45 @@ function resolveItem(item,keep) {
       const ids = occupants(prior.entries,op).map(e => e.entry_id);
       op.entry_ids = [...op.entry_ids.filter(id => ids.includes(id)),...ids.filter(id => !op.entry_ids.includes(id))];
     }
-    item.base = snapshotFor(item.op,server); delete item.conflict; delete item.uncertain;
-  } else {
-    draft.items.splice(index,1);
-    const removed = new Set([item.op.tmp_id].filter(Boolean));
-    if (removed.size) draft.items = draft.items.filter(({op}) => {
-      if (!removed.has(op.entry_id) && !removed.has(op.binder_id)) {
-        if (op.entry_ids) op.entry_ids = op.entry_ids.filter(id => !removed.has(id));
-        return true;
-      }
-      if (op.tmp_id) removed.add(op.tmp_id);
-      return false;
-    });
+    item.base = snapshotFor(item.op,server,item.pocket);
+    delete item.conflict; delete item.uncertain;
   }
-  persist(); render();
+  render(); persist();
   if (!hasDirtyDraft()) { clearDraft(); $('save-modal').close(); return; }
   showSaveItems();
-  if (!draft.items.some(i => i.conflict)) void applyDraft(true);
+  if (!draft.items.some(i => i.conflict || i.blocked)) void applyDraft(true);
 }
 function showSaveItems() {
-  $('save-details').replaceChildren(...draft.items.map(item => el('li',describeItem(item))));
+  $('save-details').replaceChildren(...saveRows(saveActions()));
   $('save-conflicts').replaceChildren();
-  for (const item of draft.items.filter(i => i.conflict)) {
-    const latest = snapshotFor(item.op,server);
-    const row = el('div'); row.append(el('p','冲突：外部已修改 · ' + describeItem(item)));
-    if (item.uncertain) row.append(el('p','上次写入超时，服务端可能已完成保存；请核对当前牌册，避免重复写入。'));
-    for (const [key,current] of Object.entries(latest)) {
-      const previous = item.base[key];
-      if (same(previous,current)) continue;
-      if (key === 'entry' || key === 'binder') {
-        if (!current) row.append(el('p', key === 'entry' ? '该条目已删除。保留修改会恢复条目，原牌册不存在时放入未入册牌仓。' : '该牌册已删除。保留修改会按原规格恢复牌册。'));
-        else for (const [field,value] of Object.entries(current)) {
-          if (previous?.[field] !== value) row.append(el('p',field + '：' + (previous?.[field] ?? '—') + ' → ' + (value ?? '—')));
-        }
-      } else if (key === 'nameOwner' && current) {
-        const label = el('label','名称已被使用，请改名以保留草稿。'), input = el('input');
-        input.maxLength = 64; input.value = item.op.name; label.append(input); row.append(label);
-        input.oninput = () => { item.op.name = input.value.trim(); persist(); };
-      } else row.append(el('p',key === 'ids' ? '格内成员或顺序已变化。' : '牌册内的条目或格位已变化。'));
+  const seen = new Set();
+  for (const item of draft.items.filter(i => i.conflict || i.blocked)) {
+    if (seen.has(item)) continue;
+    const parts = actionItems(item);
+    parts.forEach(i => seen.add(i));
+    const row = el('div');
+    row.append(el('p','冲突：外部已修改 · '+parts.map(describeItem).join(' ／ ')));
+    if (parts.some(i => i.uncertain)) row.append(el('p','上次写入超时，服务端可能已完成保存；请核对当前牌册，避免重复写入。'));
+    for (const item of parts) {
+      const latest = snapshotFor(item.op,server,item.pocket);
+      for (const [key,current] of Object.entries(latest)) {
+        const previous = item.base[key];
+        if (same(previous,current)) continue;
+        if (key === 'entry' || key === 'binder') {
+          if (!current) row.append(el('p', key === 'entry' ? '该条目已删除。保留修改会恢复条目，原牌册不存在时放入未入册牌仓。' : '该牌册已删除。保留修改会按原规格恢复牌册。'));
+          else for (const [field,value] of Object.entries(current)) {
+            if (previous?.[field] !== value) row.append(el('p',field + '：' + (previous?.[field] ?? '—') + ' → ' + (value ?? '—')));
+          }
+        } else if (key === 'nameOwner' && current) {
+          const label = el('label','名称已被使用，请改名以保留草稿。'), input = el('input');
+          input.maxLength = 64; input.value = item.op.name; label.append(input); row.append(label);
+          input.oninput = () => { item.op.name = input.value.trim(); persist(); };
+        } else row.append(el('p',key === 'ids' ? '格内成员或顺序已变化。' : '牌册内的条目或格位已变化。'));
+      }
     }
-    row.append(button('保留我的修改',() => resolveItem(item,true)),button('采用最新值',() => resolveItem(item,false)));
+    if (parts.some(i => i.blocked)) row.append(el('p','来源数量、顺序或格位已改变，请整组采用最新值后重新整理。'));
+    else row.append(button('保留我的修改',() => resolveItem(item,true)));
+    row.append(button('采用最新值',() => resolveItem(item,false)));
     $('save-conflicts').append(row);
   }
   syncSaveControls();
@@ -1076,7 +1352,7 @@ async function applyDraft(dryRun) {
   if (!dryRun && signature !== verified) return;
   $('save-token-reload').hidden = true;
   show('save-modal'); showSaveItems();
-  if (draft.items.some(i => i.conflict)) { $('save-status').textContent = '请逐项核对冲突后重新预览。'; return; }
+  if (draft.items.some(i => i.conflict || i.blocked)) { $('save-status').textContent = '请逐项核对冲突后重新预览。'; return; }
   saving = true; verified = ''; syncSaveControls(); ++snapshotRequest;
   const wasUncertain = Boolean(draft.uncertain);
   if (!dryRun) { draft.uncertain = true; persist(false); }
@@ -1086,9 +1362,14 @@ async function applyDraft(dryRun) {
     const result = await api('binders/apply',{}, {...payload,dry_run:dryRun,_viewer_token:meta('viewer-token')});
     if (dryRun) {
       verified = signature;
-      $('save-status').textContent = '预演通过 · ' + (result.changes ?? payload.operations.length) + ' 项变更' +
+      const hasPocket = draft.items.some(i => i.pocket);
+      $('save-status').textContent = '预演通过 · ' + $('save-details').children.length + ' 项操作' +
+        (!hasPocket && result.changes != null ? ' · 服务端变更 '+result.changes+' 项' : '') +
         (result.total_qty_changed ? ' · 牌张库存数量有变化' : '') + '。';
-      for (const warning of result.warnings || []) $('save-details').append(el('li',String(warning)));
+      for (const warning of result.warnings || []) {
+        if (hasPocket) $('save-status').textContent += ' 提示：'+warning;
+        else $('save-details').append(el('li',String(warning)));
+      }
     } else {
       const target = result.binder_id_map?.[scope] || scope;
       // Clear immediately after the write receipt, even if the following read fails.
@@ -1119,13 +1400,13 @@ async function applyDraft(dryRun) {
         const uncertain = Boolean(draft.uncertain);
         draft.uncertain = false;
         for (const item of draft.items) {
-          const next = snapshotFor(item.op,state);
+          const next = snapshotFor(item.op,state,item.pocket);
           if (uncertain) { item.conflict = true; item.uncertain = true; item.base = next; }
           else if (!same(item.base,next)) item.conflict = true;
           else item.base = next;
         }
-        draft.revision = state.state_revision; external = false;
-        persist(); showSaveItems(); repeatPreview = !uncertain && !readOnly && !draft.items.some(i => i.conflict);
+        draft.revision = state.state_revision; external = false; render();
+        persist(); showSaveItems(); repeatPreview = !uncertain && !readOnly && !draft.items.some(i => i.conflict || i.blocked);
         $('save-status').textContent = uncertain
           ? '上次写入超时且服务端状态已变化，已暂停自动重放；请逐项核对是否已入库。'
           : (repeatPreview ? '已保留草稿，正在重新预演。' : '已保留草稿，请核对外部变更。');
@@ -1144,7 +1425,7 @@ $('draft-discard').onclick = async () => {
   clearDraft(); await reload();
 };
 $('reload').onclick = () => {
-  manaSymbols?.resetFailed();
+  manaSymbols?.resetFailed(); failed.clear();
   renderColorChips();
   return reload();
 };
@@ -1246,7 +1527,7 @@ function receiveEvent(event, data) {
 function onSuspend() {
   detail.hideKeywordTooltip?.();
   hiddenPage = true; pendingFullReload = pendingExternalConflict = pendingDeckPoolRefresh = false; ++snapshotRequest; cancelMetaRefresh(); clearInterval(pollTimer); connection.stopStream(); clearImages();
-  clearRefreshes();
+  clearRefreshes(); pockets.suspend();
   for (const id of ['lightbox','card-modal','slot-modal','binder-modal','entry-modal']) if ($(id).open) $(id).close();
 }
 function start() {

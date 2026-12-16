@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.0] - 2026-12-16
+
+- Browse cards, decks and binders in the same indigo and gold theme. The in-harness viewer adapts to narrow windows and expands in place. Light mode remains available.
+- Start a swap from a card in your deck. Search both sides by English or Chinese name, including partial names and near matches. Compare the cards, deck statistics and inventory changes before you confirm. This builds on [#70](https://github.com/magetechstudio-GH/mtPlugin-mtg-card-viewer-2612/pull/70).
+- Magnify a pocket's cover or expand the full stack. Drag any card by its face to reorder it. The first card becomes the cover and lands on top when the stack folds back into its pocket.
+- Replace or remove individual copies, including copies stored together. Removed cards return to unfiled stock. Undo draft changes or review them before saving.
+- Choose 9 pockets, either orientation of 12 pockets, or a custom layout with up to 12 pockets per page. Existing larger layouts remain usable.
+- Reuse existing records for double-faced cards when swapping by front-face name. Fix search timeouts, navigation after a swap and Game Changer counts in previews.
+
 ## [1.7.8] - 2026-12-15
 
 - Use the deck and binder palette across the card, deck and binder views. Apply the selected theme before the first paint and keep text and background colors readable when the host injects light defaults during navigation or expansion.
