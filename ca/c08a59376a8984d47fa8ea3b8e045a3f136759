@@ -1,0 +1,223 @@
+plugins/mtg-card-viewer/core/public/styles.css
+  s_651833cef29c27::t_a71c47c48011a7 5,163,188,210-211,225-227,316,333
+  s_651833cef29c27::t_ce47ef2a91e4ea 207-209,212-224,228-283,291-301,303,306-315,317-322,324,327-332,334-351,353-357,359-374
+  s_651833cef29c27::t_fde07644f444ab 3-4,6,10-13,45-100,103-104,108-118,122-161,164-176,178-187,189-194,198,204-205
+  s_651833cef29c27::t_2e9760170256be 101-102,105-107,162,177,323,325-326,352,358
+plugins/mtg-card-viewer/skills/mtg-card-viewer/SKILL.md
+  s_cafe55e015b369::t_bd40ef023f891c 22,24,26-28
+tests/js/viewer.test.mjs
+  s_651833cef29c27::t_153fc0ed55f44d 351,724,727-764
+  s_651833cef29c27::t_0f9d8c9602952b 9-10,55-63,65-73,114-115,121,146-150,189-190,244,246,251-255
+  s_651833cef29c27::t_67a6a4b11efe84 353-398
+  s_651833cef29c27::t_483b1b32377d13 4-6,21-27,272-350
+  s_1488661c9f9954::t_e6b6d1bcf295d2 352
+README.md
+  s_1488661c9f9954::t_6310840006407f 11,13-17,21-22,25
+  s_1488661c9f9954::t_4cb6265d23150b 37
+plugins/mtg-card-viewer/core/public/binders.html
+  s_0d133d6b10e4b1::t_854b022d21ab31 109,116
+  s_0d133d6b10e4b1::t_34936ba8ad6b32 40
+  s_0d133d6b10e4b1::t_3eb378be972a38 16-17,26,36-39,41-43,45,47-49,51-52,62,64,68,76,90-108,110-111
+plugins/mtg-card-viewer/core/public/binder_motion.js
+  s_0d133d6b10e4b1::t_551674575fad37 1-2,4-6,8-30,32-43,45-99,102-104,128-131,133-137,139-251
+  s_946bd26cd546cc::t_3556d4c0cdaaa6 3,31,44,105-125,132,138
+  s_0d133d6b10e4b1::t_68620b3fca8bdc 100
+  s_0d133d6b10e4b1::t_854b022d21ab31 7,101,126-127
+scripts/validate.mjs
+  s_23a4ab41fcb82f::t_435516b42a1b8f 49
+docs/VIEWER_DESIGN.md
+  s_1488661c9f9954::t_6310840006407f 1-2,4-37,39-45,47,49-62,64,66-71,73-105
+  s_cafe55e015b369::t_bd40ef023f891c 38,63,72
+  s_cafe55e015b369::t_c070b9bd269acb 46,48,65
+  s_1488661c9f9954::t_4cb6265d23150b 3
+plugins/mtg-card-viewer/server/http_server.mjs
+  s_0d133d6b10e4b1::t_a1f342bbe4f783 13
+plugins/mtg-card-viewer/core/public/decks.html
+  s_6a6b24f8754a78::t_d1c07fdf923336 74-83,85-119,121-134
+  s_6a6b24f8754a78::t_a950cdfa78a91e 20,36-45,47-66,68-73,84,120,135
+  s_215112ca74140d::t_8e889fa946086d 67
+plugins/mtg-card-viewer/core/public/binders.css
+  s_0d133d6b10e4b1::t_27abc719497100 147-194,196-205,217-273
+  s_12a3f0df25af47::t_54ced46f4864c4 24-25
+  s_0d133d6b10e4b1::t_5f4a2caa746849 5,28-62,64-111,113-139,141-145
+  s_1155e43b31ef11::t_a7dc7841b73402 206-216
+  s_0d133d6b10e4b1::t_68620b3fca8bdc 2,63,140,195
+tests/js/http_server.test.mjs
+  s_23a4ab41fcb82f::t_435516b42a1b8f 590-603
+docs/ARCHITECTURE.md
+  s_1488661c9f9954::t_6310840006407f 85-86,96-102,115,294,298
+  s_cafe55e015b369::t_bd40ef023f891c 95
+plugins/mtg-card-viewer/README.md
+  s_1488661c9f9954::t_6310840006407f 23,25-29
+plugins/mtg-card-viewer/core/public/binders.js
+  s_12a3f0df25af47::t_962b3a79fcc337 380,479,1132-1134,1143-1177,1179-1189,1194-1201,1304,1354-1356,1358-1361
+  s_0d133d6b10e4b1::t_854b022d21ab31 62,133,165,378-379,392-397,409,873-874,1313,1315-1329
+  s_0d133d6b10e4b1::t_1590f069c4fcc8 653-664,666-669,691,693,696-706,714-715,717-718,720-722,735-736,742-747,755,761,772-777,784,786-787,789-790,795,834-843,845-846,871-872,875,877-881,892,900,1040-1041,1045,1225,1417,1519
+  s_946bd26cd546cc::t_3556d4c0cdaaa6 89
+  s_12a3f0df25af47::t_a8dd08bfbdedff 1135-1142,1178,1190-1193
+  s_0d133d6b10e4b1::t_a00fa3bf19ae0b 333,465,471,477,1227,1231-1236,1242-1259,1262-1263,1265-1273,1295-1296,1298,1301,1306-1312,1314,1331-1333,1344,1392,1397-1398
+  s_0d133d6b10e4b1::t_66f5c3a3774620 47,59-61,63-73,75,86,151,158,220-232,299,308,330-332,345-348,353-354,381-388,421,429,431-433,445-449,452-455,547,551,553-555,560-562,569,579-582,584-586,607-610,613-619,638-639,1203
+  s_0d133d6b10e4b1::t_34936ba8ad6b32 340-344,349-352,408,450-451,583,606,779-782,791-794,1202,1215-1218
+  s_0d133d6b10e4b1::t_0490074627f818 612,778,783,788
+  s_1488661c9f9954::t_a0e8254a64a8f7 461-464,466-470,472-476,478,481-486
+plugins/mtg-card-viewer/core/public/app.js
+  s_651833cef29c27::t_4c33682f10d599 131-132,137,175
+  s_651833cef29c27::t_45f678261395e3 77-90,92-130,134-136,141-142,145,147,150-154,157,159-167,169,174,177,179-188,305,309-310,325,386-390,392,433
+  s_651833cef29c27::t_0504847237cfec 24,91,176,189,300,340,441
+  s_651833cef29c27::t_e185d282bad445 27,190
+  s_651833cef29c27::t_73ca81a8981558 133,236
+plugins/mtg-card-viewer/core/public/decks.js
+  s_6a6b24f8754a78::t_bb8144ebbc195b 211-215
+  s_c15f6360be5110::t_12196e7ac547f8 192-195
+  s_6a6b24f8754a78::t_c4a220204e28ed 567-586,712,826-827,1052,1159,1445,1447,1450,1456,1468,1506,1944-1949,1951-1957,1959-1972,1974,2051-2053,2097,2105-2107,2119,2287,2360,2411-2412,2439,2696-2710,2712,2732-2733,2737,2868,2904-2908,2930,2996,3079-3083,3085,3117-3123,3128
+  s_6a6b24f8754a78::t_c34cbae4bbf53b 222,224,233-234,241-242,250,253,255,627,709,1950,1958,2046-2047,2683
+  s_6a6b24f8754a78::t_92a93175ef9640 106,167-176,180-185,197,225-226,260,265,275-276,278-280,290-292,302-309,314-327,329,341,345-349,357,360-366,368-374,610-611,621-625,647-648
+  s_c15f6360be5110::t_5ebe834e1774e3 177,179,199-203,221,235-240,243,256,271-274,281,283,631-632
+  s_6a6b24f8754a78::t_86ad4f33e0c946 187
+  s_6a6b24f8754a78::t_ace3b848dcdfa2 277
+plugins/mtg-card-viewer/core/public/decks.css
+  s_6a6b24f8754a78::t_f201b84a9efdf3 25,103,107,169-190,192-193,195-197,199-207,209-251,253-256,259-285,305-306,308-321,323-330,340-346
+  s_c15f6360be5110::t_a2df8b25d56123 286-304
+  s_6a6b24f8754a78::t_1855cafcfc6d27 348
+  s_6a6b24f8754a78::t_e3f294ef86db9e 191,194,198,208,347,463-472
+  s_6a6b24f8754a78::t_438e49ca8c591b 104,252,257-258,307,322,331-339,358,361-364
+  s_6a6b24f8754a78::t_08854f842fac22 349-357,359-360,365-462,473-558
+plugins/mtg-card-viewer/core/public/binder_pockets.js
+  s_0d133d6b10e4b1::t_0490074627f818 179
+  s_0d133d6b10e4b1::t_854b022d21ab31 83,181-182,231,265-266,283,299,324,344
+  s_946bd26cd546cc::t_3556d4c0cdaaa6 291,349-350
+  s_0d133d6b10e4b1::t_f90c78aa154d75 1-56,58,60-74
+  s_0d133d6b10e4b1::t_34936ba8ad6b32 57,59,93-94,116,149,189-190,193
+  s_0d133d6b10e4b1::t_b88679e02687ce 75-82,84-92,95-115,117-148,150-178,180,183-188,191-192,194-230,232-264,267-282,284-290,292-298,300-323,325-343,345-348,351
+tests/js/viewer_fullscreen.test.mjs
+  s_651833cef29c27::t_3761a00f927a46 19-21,26,43,46-63,71,79,89
+plugins/mtg-card-viewer/core/public/viewer_fullscreen.js
+  s_651833cef29c27::t_8893f3a1366a03 12-15,27-28,44
+  s_651833cef29c27::t_ad83be0b20dff1 70
+plugins/mtg-card-viewer/core/public/index.html
+  s_651833cef29c27::t_561e79ab4c12cf 33,38,41,57,75,88
+  s_651833cef29c27::t_af5365a9748eb8 19-20,22-23,28,30-32,34-35,37,39-40,42-52,54-56,58-63,65-68,70-74,76-87,89-107,109-110
+tests/js/decks_viewer.test.mjs
+  s_c15f6360be5110::t_c40af4935c477a 1905-1913,1915-1922,1924-1927,1929-1932,1934-1966,1989-1990
+  s_6a6b24f8754a78::t_00e532cac6b109 95-99,113-115,120,133-135,2070,2073-2074,2078-2079,2456,2477-2479
+  s_c15f6360be5110::t_4d902dc635aa97 1914,1923
+  s_215112ca74140d::t_8e889fa946086d 2071
+  s_c15f6360be5110::t_a897b69cfe4f85 1928,1933
+  s_6a6b24f8754a78::t_7b7ab6471bdd32 1861-1904,1967-1988,1991-2069
+tests/js/binders_viewer.test.mjs
+  s_946bd26cd546cc::t_a129fb78035247 167,1551-1558,1560-1617,1620-1623
+  s_0d133d6b10e4b1::t_899edb7b1a61bf 238,267,377,408,440,527,546,565,610,689,807,879,923,953,1077,1122,1162,1184,1254,1303,1394,1423,1436,1452
+  s_12a3f0df25af47::t_fac52d878a7171 1773-1797,1800-1820,1838-1839
+  s_0d133d6b10e4b1::t_854b022d21ab31 1664,1666
+  s_946bd26cd546cc::t_a2bc8d7b42ed87 1559,1618-1619
+  s_0d133d6b10e4b1::t_8d5e69395f01b9 655,666-669,1539-1550,1624-1663,1665,1667-1772,1840-1909
+  s_0d133d6b10e4b1::t_34936ba8ad6b32 49-51,1910-1979
+  s_12a3f0df25af47::t_63efef6a3ace3d 1798-1799,1821-1837
+  s_0d133d6b10e4b1::t_68620b3fca8bdc 1980-2004
+  s_cd18ed6543616b::t_ade9e691139bdc 36-48,52,54-58,65,73-76,86,99,148-149,163-166,416,418-419,425,469,492,497-498,558,635,676,769
+  s_cafe55e015b369::t_69d2f28c1900c6 168
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "cac08a59376a8984d47fa8ea3b8e045a3f136759",
+  "prompts": {},
+  "sessions": {
+    "s_0d133d6b10e4b1": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27cb6-5622-7273-834c-861182c8efda",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    },
+    "s_1155e43b31ef11": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27cce-0b2f-7872-a335-57bf8512eb0b",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    },
+    "s_12a3f0df25af47": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27cd0-eee3-7c70-847a-939eae4aa1b1",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    },
+    "s_1488661c9f9954": {
+      "agent_id": {
+        "tool": "claude",
+        "id": "01a278f4-961e-72f3-ba25-10f6af51fe51",
+        "model": "unknown"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    },
+    "s_215112ca74140d": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27cd2-79ac-7f43-93a6-3deaf0093f3c",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    },
+    "s_23a4ab41fcb82f": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27cbd-dfe4-7c03-8639-585145c4adab",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    },
+    "s_651833cef29c27": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27cb7-cbd9-77e2-88e4-5ab4a2c0016a",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    },
+    "s_6a6b24f8754a78": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27cbb-ad72-7442-96da-ab7e72cab977",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    },
+    "s_946bd26cd546cc": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27ccf-30ff-7592-9ea1-9a6503ff8e85",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    },
+    "s_c15f6360be5110": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27cca-50fe-7431-8837-5f8707d4372b",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    },
+    "s_cafe55e015b369": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a278f4-961e-72f3-ba25-10f6af51fe51",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    },
+    "s_cd18ed6543616b": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27cb8-c4df-7aa1-baa8-fd91fb37f91d",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}
