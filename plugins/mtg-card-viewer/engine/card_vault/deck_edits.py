@@ -415,13 +415,15 @@ def _name(value):
     return binders.string(name, "en_name", 200, required=True)
 
 
-def _front(name):
-    return name.partition(" // ")[0].casefold()
+def _name_keys(name):
+    full = _normalized_name(name).casefold()
+    return full, full.partition(" // ")[0]
 
 
-def _alias_keys(name):
-    normalized = _normalized_name(name)
-    return {normalized.casefold(), _front(normalized)}
+def _same_card(a, b):
+    full_a, front_a = _name_keys(a)
+    full_b, front_b = _name_keys(b)
+    return full_a == full_b or full_a == front_b or full_b == front_a
 
 
 def _metadata(raw):
@@ -488,10 +490,6 @@ def _resolve_swap(conn, payload):
     raw_cards = payload.get("upsert_cards", [])
     if not isinstance(raw_cards, list):
         raise VaultError("INVALID_INPUT", "upsert_cards 需要数组")
-    def _same_card(a, b):
-        na, nb = _normalized_name(a).casefold(), _normalized_name(b).casefold()
-        return na == nb or ((" // " not in na or " // " not in nb) and _front(a) == _front(b))
-
     metadata = {}
     for raw in raw_cards:
         card = _metadata(raw)
@@ -501,10 +499,10 @@ def _resolve_swap(conn, payload):
 
     # Keep original database keys. A full name and its short front share an identity,
     # whereas two distinct full DFC names sharing a front face remain distinct cards.
-    index = defaultdict(set)
+    by_front = defaultdict(set)
     for name, in conn.execute("SELECT en_name FROM cards"):
-        for key in _alias_keys(name):
-            index[key].add(name)
+        _, front = _name_keys(name)
+        by_front[front].add(name)
 
     def ambiguous(name, matches):
         raise VaultError("AMBIGUOUS_CARD_ALIAS", "牌库中存在同名双面牌多个别名，请交由 Agent 或 CLI 核对处理",
@@ -512,16 +510,18 @@ def _resolve_swap(conn, payload):
 
     batch_fulls = defaultdict(set)
     for raw_name in [*(r["en_name"] for r in payload["outgoing"]), *(r["en_name"] for r in payload["incoming"]), *metadata.keys()]:
-        if " // " in raw_name:
-            batch_fulls[_front(raw_name)].add(raw_name)
-    for f, fulls in batch_fulls.items():
+        full, front = _name_keys(raw_name)
+        if full != front:
+            batch_fulls[front].add(raw_name)
+    for front, fulls in batch_fulls.items():
         if len({n.casefold() for n in fulls}) > 1:
-            legacy_shorts = [m for m in index.get(f, ()) if " // " not in m]
+            legacy_shorts = [m for m in by_front.get(front, ()) if _normalized_name(m).casefold() == front]
             if legacy_shorts:
                 ambiguous(legacy_shorts[0], [*legacy_shorts, *fulls])
 
     def stored(name):
-        matches = {match for key in _alias_keys(name) for match in index.get(key, ()) if _same_card(name, match)}
+        _, front = _name_keys(name)
+        matches = {match for match in by_front.get(front, ()) if _same_card(name, match)}
         if len(matches) > 1:
             ambiguous(name, matches)
         return next(iter(matches), None)

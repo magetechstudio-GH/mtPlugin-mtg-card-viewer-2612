@@ -771,6 +771,39 @@ class DeckEditTest(unittest.TestCase):
         self.swap([outgoing()], [incoming(source="in_transit", printing=FIRST)], error="TRANSIT_MULTI_ORDER")
         self.assertEqual(tree(self.root), before)
 
+    def test_swap_legacy_dfc_keeps_stock_and_slot_on_original_key(self):
+        legacy = "Twin / One"
+        with closing(db.connect(self.path)) as conn:
+            binders.upsert_card(conn, dict(en_name=legacy, primary_category="生物"))
+            binders.entries_add(conn, legacy, 1)
+        meta = [dict(en_name="Twin", primary_category="神器")]
+        preview = self.swap([outgoing()], [incoming("Twin", source="new")], upsert_cards=meta, dry=True)
+        frozen = preview["normalized_payload"]
+        self.assertEqual(frozen["incoming"][0]["en_name"], legacy)
+        self.assertEqual(frozen["upsert_cards"], [])
+        self.apply(frozen)
+        self.assertEqual(self.slot(legacy)["note_section_label"], "生物")
+        result = self.swap([outgoing("TWIN")], [incoming("Twin // One")])
+        self.assertEqual([(m["action"], m["en_name"]) for m in result["summary"]["binder_movements"]],
+                         [("return", legacy), ("take", legacy)])
+        with closing(db.connect(self.path)) as conn:
+            self.assertEqual([n for n, in conn.execute("SELECT en_name FROM cards WHERE en_name LIKE 'Twin%'")],
+                             [legacy])
+            self.assertEqual(printings.capacity(conn, "binder", legacy), 1)
+
+    def test_swap_legacy_dfc_is_a_full_name_when_front_is_shared(self):
+        with closing(db.connect(self.path)) as conn:
+            binders.upsert_card(conn, dict(en_name="Twin / One", primary_category="生物"))
+        result = self.swap([outgoing("Forest", 2)], [incoming("Twin // One", source="new"),
+                           incoming("Twin // Two", source="new", category="神器")])
+        names = ["Twin / One", "Twin // Two"]
+        self.assertEqual([r["en_name"] for r in result["summary"]["incoming"]], names)
+        before = tree(self.root)
+        for out, into in [(outgoing("Twin"), incoming()), (outgoing(), incoming("Twin", source="new"))]:
+            error = self.swap([out], [into], error="AMBIGUOUS_CARD_ALIAS")
+            self.assertEqual(error["candidates"], names)
+        self.assertEqual(tree(self.root), before)
+
     def test_swap_distinct_full_dfcs_sharing_front_face(self):
         into = [
             incoming("Twin // One", 1, "new", category="生物"),

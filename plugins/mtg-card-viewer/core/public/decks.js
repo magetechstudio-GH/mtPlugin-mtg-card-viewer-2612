@@ -1059,10 +1059,11 @@ const SWAP_LATIN_COMPACT_RE = /^[a-z0-9]+$/;
 const WUBRG_ORDER = ['W', 'U', 'B', 'R', 'G'];
 const WUBRG_SET = new Set(WUBRG_ORDER);
 
-function normSwapFull(name) {
+function normalizeSwapName(name) {
   return String(name || '').normalize('NFC').trim().replace(/\s+/gu, ' ')
-    .replace(/(?<!\/) \/ (?!\/)/g, ' // ').replace(/ *\/\/ */g, ' // ').toLowerCase();
+    .replace(/(?<!\/) \/ (?!\/)/g, ' // ').replace(/ *\/\/ */g, ' // ');
 }
+const normSwapFull = name => normalizeSwapName(name).toLowerCase();
 const swapFrontOf = name => normSwapFull(name).split(' // ')[0].trim();
 const swapKey = name => normSwapFull(name);
 const swapLabel = card => [card.zh_name, card.en_name].filter(Boolean).join(' · ');
@@ -1638,13 +1639,14 @@ function renderSwapPreviewVisual(container, previewData) {
   const stockByKey = new Map();
   for (const row of swapIncoming.values()) {
     if (row.ambiguous) continue;
-    if (row.cardDetail) {
-      detailByKey.set(normSwapFull(row.card.en_name), row.cardDetail);
-      detailByKey.set(normSwapFull(row.cardDetail.en_name), row.cardDetail);
-    }
-    if (Array.isArray(row.stockBinderEntries)) {
-      stockByKey.set(normSwapFull(row.card.en_name), row.stockBinderEntries);
-      if (row.cardDetail?.en_name) stockByKey.set(normSwapFull(row.cardDetail.en_name), row.stockBinderEntries);
+    const detail = { ...row.cardDetail,
+      is_game_changer: row.cardDetail?.is_game_changer ?? row.stockCard?.is_game_changer ?? row.card.is_game_changer };
+    const keys = new Set([row.key]);
+    if (detail.en_name) keys.add(normSwapFull(detail.en_name));
+    if (row.stockCard) keys.add(normSwapFull(row.stockCard.en_name));
+    for (const key of keys) {
+      detailByKey.set(key, detail);
+      if (Array.isArray(row.stockBinderEntries)) stockByKey.set(key, row.stockBinderEntries);
     }
   }
   const upsertByKey = new Map();
@@ -1996,6 +1998,8 @@ function updateIncoming(row) {
     ? '卡本库存不足，当前可用 ' + row.available + ' 张。同名牌先换出再换入，以预演为准。' : '';
 }
 function showSwapStock(row, stock) {
+  // A failed lookup also carries is_game_changer=false. Only use an identified hit.
+  row.stockCard = stock.found && stock.en_name ? stock : null;
   row.stockBinderEntries = Array.isArray(stock.binder_entries) ? stock.binder_entries.map(e => ({ ...e })) : [];
   const locations = binderLocationGroups(stock.binder_entries);
   row.available = sumQty(locations);
@@ -2085,7 +2089,9 @@ function loadIncomingCardDetail(row) {
 function loadSwapStock(row) {
   const sessionSeq = swapSessionSeq;
   const seq = ++row.stockSeq, query = { name:row.card.en_name };
+  const fullName = normalizeSwapName(query.name);
   const current = () => sessionSeq === swapSessionSeq && seq === row.stockSeq && swapIncoming.get(row.key) === row;
+  row.stockCard = null;
   row.stock.textContent = '正在读取库存…';
   row.available = undefined;
   updateIncoming(row);
@@ -2097,15 +2103,15 @@ function loadSwapStock(row) {
     let fromShort = false;
     if (result?.en_name && !matchesStockIdentity(query.name, result.en_name)) {
       result = emptyStock;
-    } else if (result?.found && query.name.includes(' // ') && result.en_name && !result.en_name.includes(' // ')) {
+    } else if (result?.found && fullName.includes(' // ') && result.en_name && !normSwapFull(result.en_name).includes(' // ')) {
       fromShort = true;
     }
-    if (result?.found === false && query.name.includes(' // ') && !isFrontAmbiguous(swapFrontOf(query.name))) {
-      const frontRes = await api('stock', { name:query.name.split(' // ')[0].trim() });
+    if (result?.found === false && fullName.includes(' // ') && !isFrontAmbiguous(swapFrontOf(fullName))) {
+      const frontRes = await api('stock', { name:fullName.split(' // ')[0] });
       if (!current()) return;
       if (!frontRes?.en_name || matchesStockIdentity(query.name, frontRes.en_name)) {
         result = frontRes;
-        if (frontRes?.found && (!frontRes.en_name || !frontRes.en_name.includes(' // '))) fromShort = true;
+        if (frontRes?.found && !normSwapFull(frontRes.en_name).includes(' // ')) fromShort = true;
       } else {
         result = emptyStock;
       }
@@ -2631,6 +2637,8 @@ async function refreshOpenSlot(saved, swapMeta = null) {
     if (!result.deck) throw Error('项目尚未建册');
     applyDeck(result, seq, false);
     if (modal.open) {
+      // A swap can remove a slot even when its replacement was already in the old navigation.
+      if (swapMeta) navigation = [];
       const origin = swapMeta?.origin;
       const sameOrigin = Boolean(origin?.openedFromCard && origin.deckId === result.deck.deck_id && origin.originModalSeq === modalSeq);
       const targetName = sameOrigin ? origin.originEnName : selected;

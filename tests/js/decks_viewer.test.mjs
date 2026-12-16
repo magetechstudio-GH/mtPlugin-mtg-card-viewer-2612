@@ -2291,6 +2291,40 @@ test('单卡弹窗「更换此牌」权限边界、预填换出、聚焦搜索�
   assert.equal(get('edit-slot').hidden, true);
 });
 
+test('整槽换入已有牌后重建可见导航，已关闭的详情不重开', async () => {
+  for (const dismiss of [false, true]) {
+    const commander = slot('Captain', '主将', 4, { role: 'commander' });
+    const hidden = slot('Forest', '地牌', 0);
+    const island = slot('Island', '地牌', 0);
+    let cards = [commander, slot('Sol Ring', '神器', 1), hidden, island];
+    const deckDetail = () => ({ ...exportDetail(cards), deck_edit_revision: revision });
+    const { context, get } = await startPanel(deckDetail(), {
+      deckDetail,
+      apply(body) {
+        if (!body.dry_run) {
+          cards = [commander, hidden, { ...island, qty: 2 }];
+          if (dismiss) get('dismiss').click();
+        }
+        return preview(body);
+      },
+    });
+    get('search').value = 'i';
+    get('search').oninput();
+    void context.openCard('Sol Ring');
+    get('swap-slot').click();
+    changeSwap(get('swap-in'), 'Island');
+    await get('swap-preview').click();
+    await get('swap-confirm').click();
+    assert.equal(get('card-modal').open, !dismiss);
+    if (dismiss) continue;
+    assert.equal(runInNewContext('selectedSlot.qty', context), 2);
+    assert.equal(get('position').textContent, '第 2 / 2 张');
+    assert.equal(get('next').disabled, true);
+    get('previous').click();
+    assert.equal(runInNewContext('selected', context), 'Captain');
+  }
+});
+
 test('换出模糊筛选、键盘方向键/Enter/Escape/输入法边界与旧结果失效', async () => {
   const detail = editable();
   detail.cards = [
@@ -2517,6 +2551,39 @@ test('删行立即中止在途换牌卡图且不缓存迟到 Blob，跨套牌失
   releaseImage?.();
   await wait();
   assert.equal(runInNewContext('swapImages.blobUrls.size', panel.context), 0);
+});
+
+test('换牌预演在详情迟到或缺少 GC 字段时按完整牌名采用库存和已选结果', async () => {
+  const cards = [slot('Chrome Mox', '神器', 0, { is_game_changer: 1 })];
+  const detail = { ...exportDetail(cards), deck_edit_revision: revision };
+  const summary = {
+    outgoing: [{ en_name: 'Chrome Mox', qty: 1, physical_status: 'genuine', out_dest: 'binder' }],
+    incoming: [{ en_name: 'Twin / Two', qty: 1, physical_status: 'genuine', source: 'new' }],
+  };
+  for (const [stock, pickedGc, expectGc] of [
+    [{ found: true, en_name: 'Twin / Two', is_game_changer: true }, false, true],
+    [{ found: false, is_game_changer: false }, true, true],
+    [{ found: true, en_name: 'Twin // One', is_game_changer: true }, false, false],
+  ]) {
+    const { get, pick, search, pending } = await swapPanel(detail, body => preview(body, summary), {
+      stock,
+      searchCards: () => [{ en_name: 'Twin // One', is_game_changer: true },
+        { en_name: 'Twin // Two', is_game_changer: pickedGc }],
+    });
+    pick('out', 'Chrome Mox');
+    await search('Twin');
+    get('swap-results').children[1].click();
+    await wait();
+    await get('swap-preview').click();
+    const check = () => {
+      assert.match(get('swap-summary').textContent, /牌表变化预览/);
+      assert.equal(get('swap-summary').textContent.includes('GC 1 → 0'), !expectGc);
+    };
+    check();
+    pending.at(-1)(reply({ card: { en_name: 'Twin // Two', cmc: 2 } }));
+    await wait();
+    check();
+  }
 });
 
 test('整槽同名换出退回牌仓再换入未持有：保留地牌基线元数据并应用 binder_movements 显示在牌册中', async () => {

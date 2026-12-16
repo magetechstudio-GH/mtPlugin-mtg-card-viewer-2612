@@ -2986,6 +2986,18 @@ test('/api/search 跨来源排序：20 条本地弱模糊不截断远端精确�
   assert.equal(localOne.is_game_changer, true);
 });
 
+test('/api/search 旧库单斜杠全名保留原键和 GC，多个背面不吸收短名', async t => {
+  const { client, store } = setup(t, assert.fail);
+  const vault = { version: 1, dictionary: [{ en_name: 'Twin / One', is_game_changer: true }] };
+  client.ensureCatalogNames = async () => [];
+  client.autocomplete = async q => [{ en_name: 'Twin' }, { en_name: q === 'Twin' ? 'Twin // One' : 'Twin // Two' }];
+  const call = routes({ store, scryfall: client, vault, session: {} });
+  const unique = await call('search', { q: 'Twin' });
+  assert.deepEqual(unique.results.map(c => [c.en_name, c.is_game_changer]), [['Twin / One', true]]);
+  const shared = await call('search', { q: 'Twin //' });
+  assert.deepEqual(shared.results.map(c => c.en_name).sort(), ['Twin', 'Twin / One', 'Twin // Two']);
+});
+
 test('/api/search 远端超时经 AbortSignal 取消且不写入缓存', async t => {
   const { client, store } = setup(t, assert.fail);
   const vault = { version: 1, dictionary: [{ en_name: 'Sol Ring', zh_name: '阳光戒' }] };
@@ -3010,6 +3022,8 @@ test('/api/search 远端超时经 AbortSignal 取消且不写入缓存', async t
   const recovered = await call('search', { q: 'Sol Ta' });
   assert.equal(callCount, 2);
   assert.equal(recovered.results[0].en_name, 'Sol Talisman');
+  assert.deepEqual(await call('search', { q: 'Sol Ta' }), recovered);
+  assert.equal(callCount, 2);
 });
 
 test('/api/search 本地短名与远端唯一全名合并去重，上游 TimeoutError 不缓存空结果，排队请求响应 AbortSignal', async t => {

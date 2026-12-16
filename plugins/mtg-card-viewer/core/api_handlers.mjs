@@ -313,6 +313,17 @@ export function createApi({ store, vault, scryfall, session, translator, project
       } catch { /* Conversation warming is best effort. */ }
     });
     if (etag === token) return { conversationId, etag: token, focus, unchanged: true };
+    // Use only the in-memory indexes here. The existing prefetch owns cache reads.
+    for (const row of cards) {
+      const key = row.en_name.toLowerCase();
+      const full = store?.fullNameByFront?.get(key)?.toLowerCase();
+      const meta = store?.metaByName?.get(key) || (full && store.metaByName.get(full));
+      const id = meta?.id;
+      const images = store?.imageUrlById?.get(id);
+      const lang = images?.en?.[0] || !images ? 'en' : images.zh?.[0] ? 'zh' : '';
+      row.image_url = validId(id) && lang ? '/api/image?' + new URLSearchParams({ id, face: '0', lang }) : null;
+      row.mana_cost = meta?.mana_cost || row.mana_cost || vault.lookups?.get(key)?.value?.mana_cost || '';
+    }
     if (sort !== 'order') cards.sort((a,b) => b.last_step - a.last_step || b.last_order - a.last_order);
     return { conversationId, etag: token, cards, focus };
   });
@@ -403,8 +414,8 @@ export function createApi({ store, vault, scryfall, session, translator, project
       const controller = new AbortController();
       const { signal } = controller;
       const deadline = Date.now() + REMOTE_SEARCH_BUDGET_MS;
+      // The abort deadline can be the only live handle while a search is queued.
       const budgetTimer = setTimeout(() => controller.abort(), REMOTE_SEARCH_BUDGET_MS);
-      budgetTimer.unref?.();
       const waiters = new Set();
 
       const job = (async () => {
@@ -509,33 +520,29 @@ export function createApi({ store, vault, scryfall, session, translator, project
     // Phase 1: collect all known full DFC names from both local dictionary and this remote batch.
     const combinedFronts = new Map();
     const fullCasing = new Map();
+    const nameKey = name => name.normalize('NFC').trim().replace(/\s+/gu, ' ')
+      .replace(/(?<!\/) \/ (?!\/)/g, ' // ').replace(/ *\/\/ */g, ' // ').toLowerCase();
     const registerFront = fullName => {
-      const lower = fullName.toLowerCase();
+      const lower = nameKey(fullName);
       if (!lower.includes(' // ')) return;
       const f = lower.split(' // ')[0];
       if (!combinedFronts.has(f)) combinedFronts.set(f, new Set());
       combinedFronts.get(f).add(lower);
       if (!fullCasing.has(lower)) fullCasing.set(lower, fullName);
     };
-    for (const [f, fullSet] of dict.frontToFullNames || []) {
-      combinedFronts.set(f, new Set(fullSet));
-      for (const lower of fullSet) {
-        const c = dict.cards.get(lower);
-        if (c && !fullCasing.has(lower)) fullCasing.set(lower, c.en_name);
-      }
+    // Vault cards come first. Keep the original lookup key even for legacy "Front / Back" names.
+    for (const { en_name } of dict.cards.values()) {
+      if (en_name.includes('/')) registerFront(en_name);
     }
     for (const item of remoteItems) registerFront(item.en_name);
 
     // Phase 2: resolve BOTH local and remote identities through combinedFronts without silent ambiguity collapse.
     const resolveUniqueFull = enName => {
-      const lower = enName.toLowerCase();
-      if (lower.includes(' // ')) return { canonicalEn: enName, canonicalLower: lower };
+      const lower = nameKey(enName);
       const fronts = combinedFronts.get(lower);
-      if (fronts?.size === 1) {
-        const uniqueFull = [...fronts][0];
-        return { canonicalEn: dict.cards.get(uniqueFull)?.en_name || fullCasing.get(uniqueFull) || enName, canonicalLower: uniqueFull };
-      }
-      return { canonicalEn: enName, canonicalLower: lower };
+      const key = fronts?.size === 1 ? fronts.values().next().value : lower;
+      const canonicalEn = fullCasing.get(key) || enName;
+      return { canonicalEn, canonicalLower: canonicalEn.toLowerCase() };
     };
 
     const merged = new Map();
