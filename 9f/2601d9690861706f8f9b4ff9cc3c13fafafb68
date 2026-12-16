@@ -1,0 +1,25 @@
+plugins/mtg-card-viewer/core/public/card_detail.js
+  s_22993bd44917c1::t_989828287533cd 42
+plugins/mtg-card-viewer/core/public/decks.css
+  s_22993bd44917c1::t_8e5c597ec58275 103
+tests/js/card_detail.test.mjs
+  s_22993bd44917c1::t_a0e5ba83d78e36 194
+tests/js/decks_viewer.test.mjs
+  s_22993bd44917c1::t_dbf9c94d18e57a 23-24,27-29
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "9f2601d9690861706f8f9b4ff9cc3c13fafafb68",
+  "prompts": {},
+  "sessions": {
+    "s_22993bd44917c1": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a27dcc-c807-7772-8638-492dd8e477dd",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}
