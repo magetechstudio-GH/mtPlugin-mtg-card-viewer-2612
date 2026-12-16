@@ -880,13 +880,24 @@ function capacityWarning() {
     return;
   }
   const rows = model.entries.filter(e => editingBinder && e.binder_id === editingBinder.binder_id).sort(order);
-  const size = num('rows')*num('cols'), pages = num('pages');
+  const cols = num('cols'), size = num('rows')*cols, pages = num('pages');
   const keys = new Set();
   const outside = rows.filter(e => {
     keys.add(e.page + '/' + e.pocket);
     return $('layout').value === 'reflow' ? keys.size > size*pages : e.page > pages || e.pocket > size;
   });
-  $('capacity-warning').textContent = outside.length ? outside.length + ' 条超出新容量（' + sum(outside) + ' 张）。请选择重排、扩大容量或移回牌仓。' : '';
+  let warning = outside.length ? outside.length + ' 条超出新容量（' + sum(outside) + ' 张）。请选择重排、扩大容量或移回牌仓。' : '';
+  if (editingBinder && $('layout').value === 'preserve' && editingBinder.page_cols !== cols) {
+    // Only the shared part of the first row keeps the same coordinates.
+    const unchanged = Math.min(editingBinder.page_cols,cols);
+    const example = rows.find(e => e.page <= pages && e.pocket <= size && e.pocket > unchanged);
+    if (example) {
+      const [page,from] = pocketLabel(example).split(' · ');
+      const n = example.pocket-1, to = String.fromCharCode(65+Math.floor(n/cols))+(1+n%cols);
+      warning += `按每页从左到右、从上到下的顺序保留格号。${page} 第 ${example.pocket} 格将从 ${from} 变为 ${to}。`;
+    }
+  }
+  $('capacity-warning').textContent = warning;
   return outside.length;
 }
 for (const [r,c] of [[3,3],[4,3],[3,4],[2,2]]) $('presets').append(button(r*c+' 格 · '+r+'×'+c,() => {

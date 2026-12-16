@@ -1647,6 +1647,43 @@ test('实体直链宽双窄单，末格按行编号，主动选择的浏览方�
   }
 });
 
+test('保留页码和格号：3×3 改为 3×4 时预告第 4 格从 B1 变为 A4，重排不显示该提示',async () => {
+  const state = snapshot();
+  Object.assign(state.binders[0],{page_rows:3,page_cols:3});
+  state.entries[2].page = 1; state.entries[2].pocket = 4;
+  const ui = await panel({state}), {get,change} = ui;
+  assert.match(html,/<option value="preserve">保留页码和格号<\/option>/);
+  get('edit-binder').click();
+  ui.find('12 格 · 4×3',get('presets')).click();
+  assert.equal(get('capacity-warning').textContent,'');
+  ui.find('12 格 · 3×4',get('presets')).click();
+  const hint = get('capacity-warning').textContent;
+  assert.match(hint,/从左到右、从上到下.*P01 第 4 格将从 B1 变为 A4/);
+  change('layout','reflow','oninput');
+  assert.equal(get('capacity-warning').textContent,'');
+  change('layout','preserve','oninput');
+  assert.equal(get('capacity-warning').textContent,hint);
+  ui.submit('binder-form');
+  assert.equal(ui.items()[0].op.layout_mode,'preserve');
+  assert.equal(pocketsOf(ui)[3].dataset.cover,'be_ac');
+  assert.equal(pocketsOf(ui)[3].querySelector('.coordinate').textContent,'A4');
+});
+
+test('缩容提示保留超界数量，仅用范围内坐标变化的非空格举例',async () => {
+  const state = snapshot();
+  Object.assign(state.binders[0],{page_rows:3,page_cols:3});
+  state.entries[1].pocket = 9;
+  Object.assign(state.entries[2],{page:2,pocket:6});
+  const {get,change,submit} = await panel({state});
+  get('edit-binder').click();
+  change('cols',2,'oninput');
+  assert.match(get('capacity-warning').textContent,/1 条超出新容量（1 张）。.*P02 第 6 格将从 B3 变为 C2/);
+  submit('binder-form');
+  assert.ok(get('binder-modal').open);
+  change('pages',1,'oninput');
+  assert.equal(get('capacity-warning').textContent,'2 条超出新容量（4 张）。请选择重排、扩大容量或移回牌仓。');
+});
+
 test('每页 12 格上限同时约束创建和更新，允许两种方向与自定义',async () => {
   for (const id of ['new-binder','edit-binder']) {
     const p = await panel();

@@ -71,7 +71,7 @@
   <div class="bar" id="presets" aria-label="格位预设"></div>
   <div class="fields"><label>每页行数<input id="rows" type="number" required min="1" max="8"></label><label>每页列数<input id="cols" type="number" required min="1" max="8"></label><label>总页数<input id="pages" type="number" required min="1" max="200"></label></div>
   <label>备注<input id="binder-notes" maxlength="500"></label>
-  <div id="layout-controls"><label>布局<select id="layout"><option value="preserve">保留原页格</option><option value="reflow">按序整格重排</option></select></label>
+  <div id="layout-controls"><label>布局<select id="layout"><option value="preserve">保留页码和格号</option><option value="reflow">按序整格重排</option></select></label>
     <label>超出容量<select id="overflow"><option value="reject">禁止缩容</option><option value="pool">超界牌移回未入册牌仓</option></select></label></div>
   <p id="capacity-warning" role="status"></p><div class="bar"><button type="submit" id="binder-submit">加入草稿</button><button type="button" data-close="binder-modal">取消</button><button type="button" id="delete-binder">删除牌册</button></div>
 </form></dialog>
