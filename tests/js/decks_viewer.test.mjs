@@ -4,7 +4,7 @@ import { readFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSyn
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { runInNewContext } from 'node:vm';
-import { domNode, textNode } from './viewer_dom.mjs';
+import { eventTarget, domNode, textNode } from './viewer_dom.mjs';
 import { createApi, deckStats, parseManaValue } from '../../plugins/mtg-card-viewer/core/api_handlers.mjs';
 import { buildTacticsGuide } from '../../plugins/mtg-card-viewer/core/tactics_guide.mjs';
 import { startHttp } from '../../plugins/mtg-card-viewer/server/http_server.mjs';
@@ -17,6 +17,13 @@ const id = '00000000-1234-5678-abcd-000000000001';
 const deck = { deck_id:'01', author:'本人', title:'测试套牌', is_owner_deck:1, repo_txt_file:'01_demo.txt' };
 const slot = (name, section, cmc, extra = {}) => ({ en_name:name, zh_name:'', qty:1, role:'main', mana_cost:'{1}',
   note_section_label:section, cmc, physical_status:'genuine', color_identity:'G', ...extra });
+
+test('大图弹窗提供关闭按钮并用独立容器包裹卡图', () => {
+  assert.match(html, /<dialog id="lightbox" aria-label="卡图大图">\s*<button id="close" aria-label="关闭大图">关闭<\/button>\s*<div class="lightbox-stage">\s*<img id="large" class="card-art" alt="放大卡图">\s*<\/div>\s*<\/dialog>/);
+  const dialog = asset('decks.css').match(/#lightbox\s*\{([^}]+)\}/)?.[1];
+  assert.match(dialog, /--lb-max-w:\s*min\(90vw,\s*calc\(96vw - 24px\)\)/);
+  assert.match(dialog, /--lb-max-h:\s*min\(84vh,\s*calc\(96vh - 64px\)\)/);
+});
 
 test('法术力回退与投影统计，地面和非地 MDFC 分开计数', () => {
   for (const [cost,expected] of [['{X}{Y}{Z}',0],['{10}{S}{C}',12],['{W/P}{W/U}{2/W}',4],
@@ -103,7 +110,7 @@ test('两种主题真实文字色对比度、CSP 和浮窗边界', () => {
 });
 
 function element(tag) {
-  return Object.assign(domNode(tag), { attrs:{}, style:{}, value:'',
+  return Object.assign(eventTarget(domNode(tag)), { attrs:{}, style:{}, value:'',
     setAttribute(k,v) { this.attrs[k] = v; }, removeAttribute(k) { delete this.attrs[k]; delete this[k]; },
     click() { return this.onclick?.(); }, focus() { this.focused = true; },
     querySelectorAll(selector) {

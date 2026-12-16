@@ -68,7 +68,8 @@ function fixture({ keywords = false, ...options } = {}) {
   });
   detail.resetForCard({ keepView: false });
   detail.syncCardId(state.card.id);
-  return { detail, get, modes, state, document, navigator, extract, printingLabel, safeExternalLink };
+  return { detail, get, modes, state, document, navigator, extract, printingLabel, safeExternalLink,
+    lightboxRotation: window.MTGCardDetail.lightboxRotation };
 }
 
 test('详情显示版本标签、六组资产标题和默认牌友文案', () => {
@@ -170,6 +171,77 @@ test('版本图失败回退英文，刷新重试并按选中槽位切换双面�
   get('flip').onclick();
   await settle();
   assert.deepEqual(requests.slice(2), [['/api/image', 'printing-front'], ['/api/image', 'printing-back']]);
+});
+
+const battle = { layout: 'transform', faces: [
+  { ...front, type_line: 'Battle — Siege' }, { ...back, type_line: 'Legendary Creature — Dinosaur' },
+] };
+
+test('大图方向按布局、当前牌面和原图尺寸判定', () => {
+  const { lightboxRotation: rotation } = fixture();
+  const split = { layout: 'split', faces: [{ name: 'Wear' }, { name: 'Tear', oracle_text: 'Fuse' }] };
+  assert.equal(rotation(split), 90);
+  assert.equal(rotation({ layout: 'split', faces: [{ type_line: 'Enchantment — Room' }, {}] }), 90);
+  for (const type_line of ['Plane', 'Phenomenon']) {
+    assert.equal(rotation({ layout: 'planar', faces: [{ type_line }] }), 90);
+  }
+  assert.equal(rotation(battle, 0), 90);
+  assert.equal(rotation(battle, 1), 0);
+  assert.equal(rotation({ faces: [{ printed_type_line: '战役 ～ 围攻' }] }), 90);
+  assert.equal(rotation({ layout: 'split', faces: [{}, { oracle_text: 'Draw a card.\nAftermath (Cast from your graveyard.)' }] }), 0);
+  for (const layout of ['flip', 'modal_dfc', 'adventure', 'normal']) assert.equal(rotation({ layout }), 0, layout);
+  assert.equal(rotation(null), 0);
+  for (const card of [split, battle]) {
+    assert.equal(rotation(card, 0, { naturalWidth: 680, naturalHeight: 488 }), 0);
+    assert.equal(rotation(card, 0, { naturalWidth: 488, naturalHeight: 680 }), 90);
+    assert.equal(rotation(card, 0, { naturalWidth: 0, naturalHeight: 0 }), 90);
+  }
+});
+
+test('战役放大同步替代文本，延迟关闭事件保留重开方向，翻面后恢复直立', async () => {
+  const { detail, get, state } = fixture();
+  Object.assign(state.card, battle);
+  detail.render();
+  await settle();
+  const box = get('lightbox'), large = get('large');
+  get('zoom').onclick();
+  assert.equal(box.dataset.rotate, '90');
+  assert.equal(large.alt, get('art').alt);
+  box.onclick({ target: large });
+  assert.equal(box.open, true);
+  box.onclick({ target: box });
+  assert.equal(box.open, false);
+  get('zoom').onclick();
+  box.emit('close');
+  assert.equal(box.dataset.rotate, '90');
+  get('close').onclick();
+  get('flip').onclick();
+  await settle();
+  get('zoom').onclick();
+  assert.equal(box.open, true);
+  assert.equal(box.dataset.rotate, undefined);
+});
+
+test('只有仍在显示的同一张大图可以在解码后撤回旋转', async () => {
+  const { detail, get, state } = fixture();
+  state.card.layout = 'planar';
+  detail.render();
+  await settle();
+  const box = get('lightbox'), large = get('large');
+  get('zoom').onclick();
+  Object.assign(large, { naturalWidth: 680, naturalHeight: 488, src: 'blob:stale' });
+  large.emit('load');
+  assert.equal(box.dataset.rotate, '90');
+  large.src = get('art').src;
+  get('close').onclick();
+  large.emit('load');
+  assert.equal(box.dataset.rotate, '90');
+  box.emit('close');
+  assert.equal(box.dataset.rotate, undefined);
+  get('zoom').onclick();
+  assert.equal(box.dataset.rotate, '90');
+  large.emit('load');
+  assert.equal(box.dataset.rotate, undefined);
 });
 
 test('版本图未加载时放大不打开，完成后可打开并关闭', async () => {
