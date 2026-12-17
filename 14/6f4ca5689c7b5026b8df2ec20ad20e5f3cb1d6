@@ -1,0 +1,24 @@
+tests/js/mcp_server.test.mjs
+  s_52c2a486965223::t_b5bdc6242dbfe0 1047-1075,1220-1263,1266
+  s_52c2a486965223::t_1cdcb843b73cd2 1264-1265
+docs/ARCHITECTURE.md
+  s_52c2a486965223::t_940d5592b638f4 41,117
+plugins/mtg-card-viewer/server/mcp_server.mjs
+  s_52c2a486965223::t_6c71bcdfdd3a6c 327-328
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "146f4ca5689c7b5026b8df2ec20ad20e5f3cb1d6",
+  "prompts": {},
+  "sessions": {
+    "s_52c2a486965223": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a28220-8ff3-7a11-abeb-d69c7226c079",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}
