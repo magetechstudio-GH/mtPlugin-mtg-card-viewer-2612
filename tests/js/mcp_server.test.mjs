@@ -1044,6 +1044,35 @@ test('同会话重启可直接调用，首次锁定前允许显式更换项目',
   }
 });
 
+test('同会话首次工具等待 roots 时收到变更，空响应不能锁定缓存项目', async t => {
+  const f = fixture(t);
+  const { tmp, repo, project, env } = f;
+  env.CODEBUDDY_SESSION_ID = 'resume';
+  const old = await seedWorkspace(t, f);
+  let count = 0;
+  const client = openClient(t, { cwd: tmp, env, roots() {
+    if (++count === 1) return [];
+    if (count === 2) {
+      client.send(rootsChanged);
+      return [];
+    }
+    return [{ uri: pathToFileURL(tmp).href }];
+  } });
+  await client.init();
+  const row = await listener(env, client);
+  assert.equal(row.source, 'session');
+  assert.equal(row.project_id, project);
+  const status = await client.call('mtg_vault_status');
+  assert.equal(status.workspace_dir, tmp);
+  assert.equal(status.project_id, createHash('sha256').update(tmp).digest('hex').slice(0, 12));
+  assert.equal(count, 3);
+  if (old.base_url !== status.base_url) await assert.rejects(health(old.base_url, project));
+  else assert.equal((await health(old.base_url, project)).status, 409);
+  assert.deepEqual(resolveCachedWorkspace(env.WORKBUDDY_MTG_CACHE_DIR, 'resume', realpathSync),
+    { sessionDir: tmp, lastDir: tmp });
+  assert.equal((await statusRpc(client, { repo_dir: repo })).error.code, -32602);
+});
+
 test('待命只恢复面板，工具确认后复用端口和令牌', async t => {
   const f = fixture(t);
   const { tmp, repo, env, project } = f;
@@ -1185,6 +1214,53 @@ test('探测已经开始时观察回退地址，取消探测并继续使用原�
   try { assert.equal((await health(base, project)).status, 200); }
   finally { writeFileSync(release, ''); }
   await waitForFile(discarded);
+  assert.equal((await client.call('mtg_vault_status')).base_url, base);
+  assert.equal(lifecycle(env).filter(row => row.event === 'http_listening').length, 1);
+});
+
+test('探测监听成功后观察回退地址，关闭探测并保留原连接', { timeout: 10000 }, async t => {
+  const { tmp, env, project, repo } = fixture(t);
+  const blocker = await startHttp({ projectId: project, api: {}, allowPortFallback: false });
+  t.after(() => { if (blocker.server.listening) blocker.server.close(); });
+  const held = join(tmp, 'held'), discarded = join(tmp, 'discarded');
+  const client = openClient(t, { cwd: tmp, env: { ...env, CODEBUDDY_PROJECT_DIR: repo }, preload: `
+    import { Server } from 'node:http';
+    import { writeFileSync } from 'node:fs';
+    const listen = Server.prototype.listen;
+    let deliver;
+    Server.prototype.listen = function(port, ...args) {
+      if (!port) {
+        const handler = this.listeners('request')[0];
+        this.off('request', handler);
+        this.once('request', (req, res) => {
+          this.on('request', handler);
+          deliver = () => handler.call(this, req, res);
+          writeFileSync(${JSON.stringify(held)}, '');
+        });
+      } else if (deliver) {
+        this.once('listening', () => {
+          this.once('close', () => writeFileSync(${JSON.stringify(discarded)}, String(port)));
+          // Let bind finish its abort check and startHttp resolve before reclaim resumes.
+          queueMicrotask(() => queueMicrotask(deliver));
+        });
+      }
+      return listen.call(this, port, ...args);
+    };` });
+  await client.init();
+  const row = await listener(env, client);
+  assert.equal(row.port_fallback, true);
+  const base = 'http://127.0.0.1:' + row.port;
+  const pending = health(base, project);
+  await waitForFile(held);
+  blocker.server.close();
+  assert.equal((await pending).status, 200);
+  await waitForFile(discarded);
+  assert.equal(Number(readFileSync(discarded, 'utf8')), preferredPort(project));
+  const replacement = createServer();
+  t.after(() => replacement.close());
+  replacement.listen(preferredPort(project), '127.0.0.1');
+  await once(replacement, 'listening');
+  assert.equal((await health(base, project)).status, 200);
   assert.equal((await client.call('mtg_vault_status')).base_url, base);
   assert.equal(lifecycle(env).filter(row => row.event === 'http_listening').length, 1);
 });

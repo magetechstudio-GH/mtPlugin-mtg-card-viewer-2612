@@ -324,8 +324,8 @@ async function bindSession(explicit, request, warm) {
     if (closed) return null;
     session = null;
   }
-  // A roots notification can supersede the selected workspace while old writes drain.
-  if (pendingRootsWarm && (warm || source === 'roots')) {
+  // A roots notification can supersede the selected workspace during lookup or while old writes drain.
+  if (pendingRootsWarm && (warm || source === 'roots' || (source === 'session' && !explicit))) {
     pendingRootsWarm = false;
     return bindSession(explicit, request, warm);
   }
