@@ -709,11 +709,13 @@ test('端口退避中关闭 stdin，取消监听且不误报预热或 HTTP 故�
 });
 
 for (const [trigger, mode] of [
-  ['stdin', '慢写入'], ['SIGTERM', '慢写入'], ['stdin', '504'], ['SIGTERM', '504'], ['stdin', '客户端提前断开'], ['stdin', '待命切换'],
+  ['stdin', '慢写入'], ['SIGTERM', '慢写入'], ['stdin', '504'], ['SIGTERM', '504'], ['stdin', '客户端提前断开'], ['stdin', '待命切换'], ['stdin', '连续切换'],
 ]) test(trigger + ' 立即释放端口并等待牌册写入落盘 · ' + mode, { timeout: 12000 }, async t => {
   const { tmp, repo, env } = fixture(t);
   const code = trigger === 'stdin' ? 0 : 143;
   const timeout = mode === '504';
+  const switching = mode === '待命切换' || mode === '连续切换';
+  let roots = [];
   const started = join(tmp, 'started'), release = join(tmp, 'release'), finished = join(tmp, 'finished');
   // 正常请求停在入队之前。超时用例则让真实 Python 子进程在引擎执行前等待。
   const vaultModule = new URL('../../plugins/mtg-card-viewer/core/vault_client.mjs', import.meta.url);
@@ -748,7 +750,7 @@ if 'binder' in sys.argv and 'apply' in sys.argv:
             break
         time.sleep(0.01)
 `);
-  let client = openClient(t, { cwd: tmp, expectedExit: code, preload: mode === '待命切换' ? '' : preload,
+  let client = openClient(t, { cwd: tmp, expectedExit: code, preload: switching ? '' : preload,
     env: { ...env, WORKBUDDY_WORKSPACE_DIR: repo,
     PYTHONPATH: tmp, MTG_VAULT_WRITE_TIMEOUT_MS: timeout ? '60' : '60000' } });
   await client.init();
@@ -757,9 +759,9 @@ if 'binder' in sys.argv and 'apply' in sys.argv:
   const engine = (...args) => JSON.parse(execFileSync(cmd, [...prefix, ...args, '--json'], { encoding: 'utf8' }));
   assert.equal(engine('init', '--agent', 'test', '--reason', '关停测试').ok, true);
   const { state_revision } = await client.call('mtg_list_binders');
-  if (mode === '待命切换') {
+  if (switching) {
     await stopClient(client);
-    client = openClient(t, { cwd: tmp, env, preload });
+    client = openClient(t, { cwd: tmp, env, preload, roots: mode === '连续切换' ? () => roots : undefined });
     await client.init();
     await logged(env, 'http_listening', row => row.pid === client.proc.pid && row.source === 'cache');
   }
@@ -780,6 +782,23 @@ if 'binder' in sys.argv and 'apply' in sys.argv:
   } else if (mode === '客户端提前断开') {
     controller.abort();
     await assert.rejects(response, { name: 'AbortError' });
+  }
+  if (mode === '连续切换') {
+    const latest = join(tmp, 'latest');
+    mkdirSync(latest);
+    roots = [{ uri: pathToFileURL(tmp).href }];
+    client.send(rootsChanged);
+    await waitForFile(stopped);
+    roots = [{ uri: pathToFileURL(latest).href }];
+    client.send(rootsChanged);
+    await client.rpc('ping');
+    writeFileSync(release, '');
+    assert.equal((await response).status, 200);
+    assert.equal((await client.call('mtg_vault_status')).workspace_dir, latest);
+    assert.equal((await statusRpc(client, { repo_dir: tmp })).error.code, -32602);
+    await stopClient(client);
+    assert.deepEqual(engine('binder', 'list').data.binders.map(row => row.name), ['关停测试册']);
+    return;
   }
   if (mode === '待命切换') {
     client.send({ id: 'switch', method: 'tools/call', params: { name: 'mtg_vault_status', arguments: { repo_dir: tmp } } });

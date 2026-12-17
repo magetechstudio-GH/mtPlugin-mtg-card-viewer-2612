@@ -324,6 +324,11 @@ async function bindSession(explicit, request, warm) {
     if (closed) return null;
     session = null;
   }
+  // A roots notification can supersede the selected workspace while old writes drain.
+  if (pendingRootsWarm && (warm || source === 'roots')) {
+    pendingRootsWarm = false;
+    return bindSession(explicit, request, warm);
+  }
   const sessionId = currentSessionId();
   const confirmed = source !== 'cache' && source !== 'session';
   if (!session) {
