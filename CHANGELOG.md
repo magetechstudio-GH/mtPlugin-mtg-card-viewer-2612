@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.1] - 2026-12-17
+
+- Rotate horizontal MTG card faces clockwise by 90 degrees when enlarged in the lightbox across card, deck and binder views, covering split, fuse, room, planar and battle front faces while keeping upright backs, Aftermath split cards, regular cards and already-landscape images unrotated ([#72](https://github.com/magetechstudio-GH/mtPlugin-mtg-card-viewer-2612/pull/72)).
+- Keep the enlarged image centered and contained without clipping or scroll overflow across wide, narrow and short viewports, with zero inline styles and full CSP compatibility.
+
 ## [1.8.0] - 2026-12-16
 
 - Browse cards, decks and binders in the same indigo and gold theme. The in-harness viewer adapts to narrow windows and expands in place. Light mode remains available.
