@@ -1,0 +1,24 @@
+docs/ARCHITECTURE.md
+  s_daa240c669cec9::t_6384c2a5c6e8eb 41
+tests/js/mcp_server.test.mjs
+  s_daa240c669cec9::t_3251368a3695e8 712,717-718,753,762,764,786-801
+  s_daa240c669cec9::t_052d1c624aedb5 802
+plugins/mtg-card-viewer/server/mcp_server.mjs
+  s_daa240c669cec9::t_6384c2a5c6e8eb 327-331
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "e4e60d723072eeb05dc6ad8c1a12b0f2ab22baa8",
+  "prompts": {},
+  "sessions": {
+    "s_daa240c669cec9": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2820e-1413-70f1-97bf-50e5ddb232f5",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}
