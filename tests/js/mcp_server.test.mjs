@@ -1,10 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createServer } from 'node:net';
 import { once } from 'node:events';
-import { existsSync,statSync,mkdirSync,mkdtempSync,writeFileSync,readFileSync,realpathSync,rmSync,symlinkSync } from 'node:fs';
+import { readdirSync, existsSync,statSync,mkdirSync,mkdtempSync,writeFileSync,readFileSync,realpathSync,rmSync,symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -12,6 +12,7 @@ import { openClient } from './stdio_client.mjs';
 import { CacheStore } from '../../plugins/mtg-card-viewer/core/cache_store.mjs';
 
 import { setTimeout as delay } from 'node:timers/promises';
+import { recordWorkspaceBinding, resolveCachedWorkspace } from '../../plugins/mtg-card-viewer/server/session_mentions.mjs';
 import { preferredPort, startHttp } from '../../plugins/mtg-card-viewer/server/http_server.mjs';
 
 const id = '00000000-1234-5678-abcd-000000000001';
@@ -387,9 +388,9 @@ function lifecycle(env) {
   const file = join(env.WORKBUDDY_MTG_CACHE_DIR, 'mcp-lifecycle.log');
   return existsSync(file) ? readFileSync(file, 'utf8').trim().split('\n').map(line => JSON.parse(line)) : [];
 }
-async function logged(env, event) {
+async function logged(env, event, match = () => true) {
   for (let i = 0; i < 200; i++) {
-    const row = lifecycle(env).find(row => row.event === event);
+    const row = lifecycle(env).find(row => row.event === event && match(row));
     if (row) return row;
     await delay(15);
   }
@@ -708,7 +709,7 @@ test('端口退避中关闭 stdin，取消监听且不误报预热或 HTTP 故�
 });
 
 for (const [trigger, mode] of [
-  ['stdin', '慢写入'], ['SIGTERM', '慢写入'], ['stdin', '504'], ['SIGTERM', '504'], ['stdin', '客户端提前断开'],
+  ['stdin', '慢写入'], ['SIGTERM', '慢写入'], ['stdin', '504'], ['SIGTERM', '504'], ['stdin', '客户端提前断开'], ['stdin', '待命切换'],
 ]) test(trigger + ' 立即释放端口并等待牌册写入落盘 · ' + mode, { timeout: 12000 }, async t => {
   const { tmp, repo, env } = fixture(t);
   const code = trigger === 'stdin' ? 0 : 143;
@@ -720,7 +721,7 @@ for (const [trigger, mode] of [
   // SSE 先于监听句柄关闭，不能把收到 EOF 当成可重新绑定的同步点。
   const observeClose = `
     import { Server } from 'node:http';
-    import { existsSync, writeFileSync } from 'node:fs';
+    import { readdirSync, existsSync, writeFileSync } from 'node:fs';
     const close = Server.prototype.close;
     Server.prototype.close = function(...args) {
       const result = close.apply(this, args);
@@ -747,7 +748,8 @@ if 'binder' in sys.argv and 'apply' in sys.argv:
             break
         time.sleep(0.01)
 `);
-  const client = openClient(t, { cwd: tmp, expectedExit: code, preload, env: { ...env, WORKBUDDY_WORKSPACE_DIR: repo,
+  let client = openClient(t, { cwd: tmp, expectedExit: code, preload: mode === '待命切换' ? '' : preload,
+    env: { ...env, WORKBUDDY_WORKSPACE_DIR: repo,
     PYTHONPATH: tmp, MTG_VAULT_WRITE_TIMEOUT_MS: timeout ? '60' : '60000' } });
   await client.init();
   const status = await client.call('mtg_vault_status');
@@ -755,6 +757,12 @@ if 'binder' in sys.argv and 'apply' in sys.argv:
   const engine = (...args) => JSON.parse(execFileSync(cmd, [...prefix, ...args, '--json'], { encoding: 'utf8' }));
   assert.equal(engine('init', '--agent', 'test', '--reason', '关停测试').ok, true);
   const { state_revision } = await client.call('mtg_list_binders');
+  if (mode === '待命切换') {
+    await stopClient(client);
+    client = openClient(t, { cwd: tmp, env, preload });
+    await client.init();
+    await logged(env, 'http_listening', row => row.pid === client.proc.pid && row.source === 'cache');
+  }
   const headers = { 'X-Viewer-Token': await tokenFrom(status.binders_url) };
   const events = await fetch(status.base_url + '/api/events', { headers });
   const controller = new AbortController();
@@ -773,6 +781,10 @@ if 'binder' in sys.argv and 'apply' in sys.argv:
     controller.abort();
     await assert.rejects(response, { name: 'AbortError' });
   }
+  if (mode === '待命切换') {
+    client.send({ id: 'switch', method: 'tools/call', params: { name: 'mtg_vault_status', arguments: { repo_dir: tmp } } });
+    await waitForFile(stopped);
+  }
   const start = performance.now();
   if (trigger === 'stdin') client.proc.stdin.end();
   else client.proc.kill(trigger);
@@ -786,7 +798,7 @@ if 'binder' in sys.argv and 'apply' in sys.argv:
   await delay(trigger === 'stdin' ? 600 : 1100);
   assert.equal(client.proc.exitCode, null);
   writeFileSync(release, '');
-  if (mode === '慢写入') {
+  if (mode === '慢写入' || mode === '待命切换') {
     const receipt = await response;
     assert.equal(receipt.status, 200);
     assert.ok((await receipt.json()).binder_id_map.tmp_bd_test);
@@ -794,7 +806,7 @@ if 'binder' in sys.argv and 'apply' in sys.argv:
   assert.deepEqual(await client.exit, [code, null]);
   if (timeout) assert.ok(existsSync(finished));
   assert.deepEqual(engine('binder', 'list').data.binders.map(row => row.name), ['关停测试册']);
-  assert.equal(lifecycle(env).filter(row => row.event === 'stdin_close').length, trigger === 'stdin' ? 1 : 0);
+  assert.equal(lifecycle(env).filter(row => row.pid === client.proc.pid && row.event === 'stdin_close').length, trigger === 'stdin' ? 1 : 0);
 });
 
 const engineCli = fileURLToPath(new URL('../../plugins/mtg-card-viewer/engine/mtg_cards.py', import.meta.url));
@@ -912,4 +924,248 @@ for (const [label, edit, values] of [
   }
   checkDeckAudit(engine);
   assert.deepEqual(engine('audit', '--check-projections').errors, []);
+});
+
+async function stopClient(client) {
+  client.proc.stdin.end();
+  assert.deepEqual(await client.exit, [0, null]);
+}
+
+async function seedWorkspace(t, { tmp, repo, env }) {
+  const client = openClient(t, { cwd: tmp, env });
+  await client.init();
+  const status = await client.call('mtg_vault_status', { repo_dir: repo });
+  await stopClient(client);
+  return status;
+}
+
+const statusRpc = (client, args = {}) => client.rpc('tools/call', { name: 'mtg_vault_status', arguments: args });
+const listener = (env, client) => logged(env, 'http_listening', row => row.pid === client.proc.pid);
+const health = (base, project) => fetch(base + '/api/health?project=' + project,
+  { headers: { 'Sec-Fetch-Site': 'same-origin' } });
+
+test('两个进程持锁重读绑定，保留两条会话并按真实路径恢复项目', async t => {
+  const f = fixture(t);
+  const { tmp, repo, env, project } = f;
+  const alias = join(tmp, 'alias'), cache = env.WORKBUDDY_MTG_CACHE_DIR;
+  symlinkSync(repo, alias, 'dir');
+  const module = new URL('../../plugins/mtg-card-viewer/server/session_mentions.mjs', import.meta.url);
+  const workers = ['first', 'second'].map(id => {
+    const child = spawn(process.execPath, ['--input-type=module', '-e', `
+      import fs from 'node:fs';
+      import { syncBuiltinESMExports } from 'node:module';
+      import { recordWorkspaceBinding } from '${module.href}';
+      const write = fs.writeFileSync;
+      fs.writeFileSync = function(path, ...args) {
+        if (path.includes('.workspace-bindings-')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 150);
+        return write(path, ...args);
+      };
+      syncBuiltinESMExports();
+      process.stdin.once('data', () => recordWorkspaceBinding(...process.argv.slice(1)));
+      process.stdout.write('ready');
+    `, cache, alias, id], { stdio: ['pipe', 'pipe', 'inherit'] });
+    return { child, ready: once(child.stdout, 'data'), done: once(child, 'exit') };
+  });
+  await Promise.all(workers.map(w => w.ready));
+  for (const { child } of workers) child.stdin.end('go');
+  for (const { done } of workers) assert.deepEqual(await done, [0, null]);
+  const file = join(cache, 'workspace-bindings.json');
+  const state = JSON.parse(readFileSync(file));
+  assert.deepEqual(Object.keys(state.sessions).sort(), ['first', 'second']);
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  assert.deepEqual(readdirSync(cache).filter(name => name.startsWith('.')), []);
+  state.sessions.first.projectId = 'ffffffffffff';
+  writeFileSync(file, JSON.stringify(state));
+  assert.deepEqual(resolveCachedWorkspace(cache, 'first', realpathSync), { sessionDir: repo, lastDir: repo });
+  const client = openClient(t, { cwd: tmp, env: { ...env, CODEBUDDY_SESSION_ID: 'first' } });
+  await client.init();
+  assert.equal((await listener(env, client)).project_id, project);
+});
+
+test('损坏的绑定缓存回退为空，保留最近 32 个会话并保护较新的 last', t => {
+  const { env, repo, tmp } = fixture(t);
+  const cache = env.WORKBUDDY_MTG_CACHE_DIR, file = join(cache, 'workspace-bindings.json');
+  for (const raw of ['{', '{"v":1,"sessions":[],"last":null}']) {
+    writeFileSync(file, raw);
+    assert.deepEqual(resolveCachedWorkspace(cache, 'missing', realpathSync), { sessionDir: null, lastDir: null });
+    recordWorkspaceBinding(cache, repo, 'first');
+    assert.equal(JSON.parse(readFileSync(file)).last.repoDir, repo);
+  }
+  writeFileSync(file, JSON.stringify({ v: 1, sessions: {}, last: { repoDir: tmp, updatedAt: Date.now() + 60000 } }));
+  for (let i = 0; i < 34; i++) recordWorkspaceBinding(cache, repo, 'id' + i);
+  const state = JSON.parse(readFileSync(file));
+  assert.equal(Object.keys(state.sessions).length, 32);
+  assert.equal(state.sessions.id33.repoDir, repo);
+  assert.equal(state.last.repoDir, tmp);
+});
+
+test('同会话重启可直接调用，首次锁定前允许显式更换项目', async t => {
+  const f = fixture(t);
+  const { tmp, repo, project, env } = f;
+  env.CODEBUDDY_SESSION_ID = 'resume';
+  const status = await seedWorkspace(t, f);
+  for (const change of [false, true]) {
+    const client = openClient(t, { cwd: tmp, env });
+    await client.init();
+    const row = await listener(env, client);
+    assert.equal(row.source, 'session');
+    assert.equal(row.port, preferredPort(project));
+    if (change) assert.equal((await statusRpc(client, { repo_dir: '.' })).error.code, -32602);
+    const target = change ? tmp : repo;
+    const result = await client.call('mtg_vault_status', change ? { repo_dir: target } : {});
+    assert.equal(result.workspace_dir, target);
+    assert.equal((await statusRpc(client, { repo_dir: change ? repo : tmp })).error.code, -32602);
+    if (change) {
+      if (result.base_url !== status.base_url) await assert.rejects(health(status.base_url, project));
+      else assert.equal((await health(status.base_url, project)).status, 409);
+      assert.deepEqual(resolveCachedWorkspace(env.WORKBUDDY_MTG_CACHE_DIR, 'resume', realpathSync),
+        { sessionDir: tmp, lastDir: tmp });
+    }
+    await stopClient(client);
+  }
+});
+
+test('待命只恢复面板，工具确认后复用端口和令牌', async t => {
+  const f = fixture(t);
+  const { tmp, repo, env, project } = f;
+  const status = await seedWorkspace(t, f);
+  const client = openClient(t, { cwd: tmp, env });
+  await client.init();
+  const row = await listener(env, client);
+  assert.equal(row.source, 'cache');
+  assert.equal(row.port, preferredPort(project));
+  assert.equal((await health(status.base_url, project)).status, 200);
+  assert.equal((await health(status.base_url, 'other')).status, 409);
+  const token = await tokenFrom(status.base_url);
+  assert.equal((await statusRpc(client)).error.code, -32602);
+  const promoted = await client.call('mtg_vault_status', { repo_dir: repo });
+  assert.equal(promoted.base_url, status.base_url);
+  assert.equal(await tokenFrom(promoted.base_url), token);
+});
+
+for (const sessionId of ['', 'resume']) test('roots 变更可替换未锁定的 ' + (sessionId ? '同会话' : '待命') + ' 项目', async t => {
+  const f = fixture(t);
+  const { tmp, repo, env } = f;
+  env.CODEBUDDY_SESSION_ID = sessionId;
+  await seedWorkspace(t, f);
+  let roots = [];
+  const client = openClient(t, { cwd: tmp, env, roots: () => roots });
+  await client.init();
+  await listener(env, client);
+  roots = [{ uri: pathToFileURL(tmp).href }];
+  client.send(rootsChanged);
+  await logged(env, 'http_listening', row => row.pid === client.proc.pid && row.source === 'roots');
+  assert.equal((await client.call('mtg_vault_status')).workspace_dir, tmp);
+  assert.equal((await statusRpc(client, { repo_dir: repo })).error.code, -32602);
+});
+
+test('重启后原地址拒绝旧令牌，重取令牌后同一草稿只保存一次', async t => {
+  const f = fixture(t);
+  const { tmp, repo, env } = f;
+  const engine = initVault(repo);
+  const first = openClient(t, { cwd: tmp, env });
+  await first.init();
+  const { base_url } = await first.call('mtg_vault_status', { repo_dir: repo });
+  const token = await tokenFrom(base_url);
+  const draft = JSON.stringify(createBinder((await first.call('mtg_list_binders')).state_revision, '恢复草稿'));
+  await stopClient(first);
+  const second = openClient(t, { cwd: tmp, env });
+  await second.init();
+  await listener(env, second);
+  const save = value => fetch(base_url + '/api/binders/apply', { method: 'POST', body: draft,
+    headers: { 'Content-Type': 'application/json', Origin: base_url, 'X-Viewer-Token': value } });
+  const rejected = await save(token);
+  assert.equal(rejected.status, 403);
+  assert.equal((await rejected.json()).error_code, 'VIEWER_TOKEN_INVALID');
+  const fresh = await tokenFrom(base_url);
+  assert.notEqual(fresh, token);
+  assert.equal((await save(fresh)).status, 200);
+  assert.deepEqual(engine('binder', 'list').binders.map(b => b.name), ['恢复草稿']);
+});
+
+for (const mode of ['未观察', '工具', 'HTTP', '待命补绑', '待命在途晋升', '待命退避后晋升']) {
+  test('慢释放首选端口 · ' + mode, async t => {
+    const { tmp, env, repo, project } = fixture(t);
+    const standby = mode.startsWith('待命');
+    if (standby) recordWorkspaceBinding(env.WORKBUDDY_MTG_CACHE_DIR, repo);
+    else env.CODEBUDDY_PROJECT_DIR = repo;
+    const blocker = await startHttp({ projectId: project, api: {}, allowPortFallback: false });
+    t.after(() => { if (blocker.server.listening) blocker.server.close(); });
+    const trace = join(tmp, 'attempt');
+    const client = openClient(t, { cwd: tmp, env, preload: `
+      import { Server } from 'node:http';
+      import { writeFileSync } from 'node:fs';
+      const listen = Server.prototype.listen;
+      let attempts = 0;
+      Server.prototype.listen = function(...args) {
+        this.once('error', () => writeFileSync(${JSON.stringify(trace)} + ++attempts, ''));
+        return listen.apply(this, args);
+      };` });
+    await client.init();
+    if (standby) {
+      await waitForFile(trace + (mode === '待命在途晋升' ? 1 : 6));
+      assert.ok(!lifecycle(env).some(row => row.event === 'http_listening'));
+      if (mode.endsWith('晋升')) {
+        const status = await client.call('mtg_vault_status', { repo_dir: repo });
+        assert.equal(status.port_fallback, true);
+        assert.equal((await health(status.base_url, project)).status, 200);
+      }
+    }
+    const fallback = mode === '待命补绑' ? null : await listener(env, client);
+    const base = fallback && 'http://127.0.0.1:' + fallback.port;
+    if (fallback) assert.equal(fallback.port_fallback, true);
+    if (mode === '工具') assert.equal((await client.call('mtg_vault_status')).base_url, base);
+    if (mode === 'HTTP') assert.equal((await health(base, project)).status, 200);
+    blocker.server.close();
+    if (mode === '未观察' || mode === '待命补绑') {
+      const row = await logged(env, 'http_listening', event => !event.port_fallback);
+      assert.equal(row.port, preferredPort(project));
+      assert.equal(row.source, standby ? 'cache' : 'env');
+      assert.equal((await health(blocker.baseUrl, project)).status, 200);
+      if (base) await assert.rejects(health(base, project));
+    } else {
+      await delay(750);
+      assert.equal((await health(base, project)).status, 200);
+      assert.equal(lifecycle(env).filter(row => row.event === 'http_listening').length, 1);
+      assert.equal((await client.call('mtg_vault_status')).base_url, base);
+    }
+    assert.ok(!lifecycle(env).some(row => ['http_error', 'warm_bind_failed', 'http_closed_unexpected'].includes(row.event)));
+  });
+}
+
+test('探测已经开始时观察回退地址，取消探测并继续使用原端口', async t => {
+  const { tmp, env, project, repo } = fixture(t);
+  const blocker = await startHttp({ projectId: project, api: {}, allowPortFallback: false });
+  t.after(() => { if (blocker.server.listening) blocker.server.close(); });
+  const started = join(tmp, 'probe'), release = join(tmp, 'resume'), discarded = join(tmp, 'discard');
+  const client = openClient(t, { cwd: tmp, env: { ...env, CODEBUDDY_PROJECT_DIR: repo }, preload: `
+    import { Server } from 'node:http';
+    import { writeFileSync, existsSync } from 'node:fs';
+    const listen = Server.prototype.listen;
+    let fallback = false;
+    Server.prototype.listen = function(port, ...args) {
+      if (fallback && port) {
+        writeFileSync(${JSON.stringify(started)}, '');
+        this.once('close', () => writeFileSync(${JSON.stringify(discarded)}, ''));
+        const timer = setInterval(() => {
+          if (!existsSync(${JSON.stringify(release)})) return;
+          clearInterval(timer);
+          listen.call(this, port, ...args);
+        }, 10);
+        return this;
+      }
+      if (!port) fallback = true;
+      return listen.call(this, port, ...args);
+    };` });
+  await client.init();
+  const row = await listener(env, client);
+  assert.equal(row.port_fallback, true);
+  blocker.server.close();
+  await waitForFile(started);
+  const base = 'http://127.0.0.1:' + row.port;
+  try { assert.equal((await health(base, project)).status, 200); }
+  finally { writeFileSync(release, ''); }
+  await waitForFile(discarded);
+  assert.equal((await client.call('mtg_vault_status')).base_url, base);
+  assert.equal(lifecycle(env).filter(row => row.event === 'http_listening').length, 1);
 });

@@ -92,6 +92,7 @@ window.MTGCardDetail = (() => {
       }
       function group(title, rows, render, fold = false) {
         const area = el(fold ? 'details' : 'div');
+        if (!rows.length) area.className = 'asset-empty';
         area.append(el(fold ? 'summary' : 'h3', title + ' (' + rows.length + ')'));
         for (const row of rows) area.append(render(row));
         box.append(area);

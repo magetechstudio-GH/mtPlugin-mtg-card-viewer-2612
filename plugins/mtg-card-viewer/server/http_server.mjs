@@ -121,7 +121,8 @@ class ViewerServer extends Server {
 
 export async function startHttp({ projectId, api, token = randomBytes(32).toString('hex'),
   allowedOrigins = process.env.WORKBUDDY_ALLOWED_ORIGINS || '', onError,
-  portRetryDelaysMs = [50, 100, 200, 350], closeGraceMs = 150, signal, onDrainWrites }) {
+  portRetryDelaysMs = [50, 100, 200, 350, 500], allowPortFallback = true, onObserved,
+  closeGraceMs = 150, signal, onDrainWrites }) {
   const origins = new Set(allowedOrigins.split(',').map(s => s.trim()).filter(s => s && s !== 'null' && s !== '*'));
   let boundPort = 0;
   const active = new Map();
@@ -337,7 +338,13 @@ export async function startHttp({ projectId, api, token = randomBytes(32).toStri
     res.end(JSON.stringify({ error: error.status ? error.message : '本地查牌服务读取失败',
       ...(error.status && error.code && { error_code: error.code }) }));
   }
+  let observed = false;
+  function markObserved() {
+    observed = true;
+    onObserved?.();
+  }
   const server = new ViewerServer((req, res) => {
+    markObserved();
     handle(req, res).catch(error => sendError(res, error));
   }, closeGraceMs, onDrainWrites);
   const preferred = preferredPort(projectId);
@@ -357,6 +364,7 @@ export async function startHttp({ projectId, api, token = randomBytes(32).toStri
       if (error.code !== 'EADDRINUSE') throw error;
       if (signal?.aborted) throw abortError();
       if (attempt === portRetryDelaysMs.length) {
+        if (!allowPortFallback) throw error;
         portFallback = true;
         await bind(0);
         break;
@@ -366,5 +374,6 @@ export async function startHttp({ projectId, api, token = randomBytes(32).toStri
   }
   server.on('error', err => onError?.(err));
   const port = boundPort;
-  return { server, baseUrl: 'http://127.0.0.1:' + port, port, preferredPort: preferred, portFallback };
+  return { server, baseUrl: 'http://127.0.0.1:' + port, port, preferredPort: preferred, portFallback,
+    get observed() { return observed; }, markObserved };
 }

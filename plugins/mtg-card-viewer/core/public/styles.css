@@ -140,6 +140,11 @@ header.toolbar #fullscreen-status { flex-basis:100%; padding-bottom:6px }
   transform: translate(-50%, -50%) rotate(90deg);
 }
 
+#assets .asset-empty { padding-block: 4px }
+#assets .asset-empty > :is(h3, summary) { margin: 0; font-size: .8rem; font-weight: 400; color: var(--dv-muted) }
+#assets details.asset-empty > summary { list-style: none; cursor: default }
+#assets details.asset-empty > summary::-webkit-details-marker { display: none }
+
 .card-view {
   body { overflow-wrap:anywhere }
   h1,h2,h3,p { margin:0 }
@@ -316,11 +321,9 @@ header.toolbar #fullscreen-status { flex-basis:100%; padding-bottom:6px }
   #external { padding:4px 6px; font-size:.8rem }
   #stock { font-size:.8rem }
   #assets { margin-top:8px; background:var(--dv-panel); border-radius:9px; padding:0 15px; font-size:.875rem; color:var(--dv-ink) }
-  #assets > div,#assets > details,#assets > .asset { padding:10px 0 }
+  #assets > :where(div, details):not(.asset-empty),#assets > .asset { padding:10px 0 }
   #assets > :not(:first-child) { border-top:1px solid var(--dv-line) }
-  #assets h3:only-child,#assets summary:only-child { font-weight:400; color:var(--dv-muted); font-size:.8rem }
-  #assets > div:has(h3:only-child),#assets > details:has(summary:only-child) { padding-block:6px }
-  #assets summary:hover { color:var(--dv-accent) }
+  #assets details:not(.asset-empty) > summary:hover { color:var(--dv-accent) }
   #assets .asset { white-space:pre-wrap }
   #assets :is(h3,summary,.asset) + :is(.asset,.badge) { margin-top:6px }
   .asset .badge { margin-left:5px }

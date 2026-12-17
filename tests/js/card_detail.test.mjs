@@ -93,6 +93,24 @@ test('详情显示版本标签、六组资产标题和默认牌友文案', () =>
   assert.equal(get('assets').textContent, '本地牌册未收录');
 });
 
+test('只有空资产组紧凑显示，两类套牌始终默认收起', () => {
+  const { detail, get, state } = fixture();
+  for (const empty of [false, true]) {
+    state.vault = stockedVault();
+    if (empty) Object.assign(state.vault, { own_deck_cards: [], friend_deck_cards: [] });
+    detail.renderAssets();
+    const groups = get('assets').children;
+    assert.equal(groups.length, 6);
+    groups.forEach((group, index) => {
+      const deck = index === 0 || index === 2;
+      assert.equal(group.tag, deck ? 'details' : 'div');
+      assert.equal(group.children[0].tag, deck ? 'summary' : 'h3');
+      assert.equal(group.className === 'asset-empty', index >= 3 || (deck && empty));
+      if (deck) assert.ok(!group.open);
+    });
+  }
+});
+
 test('规则清掉双面牌角标，并随语言按钮和翻面更新', () => {
   const { detail, get, modes, extract } = fixture();
   const rules = () => extract(get('rule-text'));
