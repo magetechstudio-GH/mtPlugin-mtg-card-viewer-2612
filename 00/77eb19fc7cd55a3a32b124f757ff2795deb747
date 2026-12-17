@@ -1,0 +1,55 @@
+tests/js/mcp_server.test.mjs
+  s_daa240c669cec9::t_fb99919320b882 4,7,15,391,393,712,724,751-752,760-765,784-787,801,809,993,1009,1024-1025,1104
+  s_daa240c669cec9::t_fe15cba879c6e9 928-992,994-1008,1010-1023,1026-1103,1105-1171
+plugins/mtg-card-viewer/server/mcp_server.mjs
+  s_daa240c669cec9::t_95a1525e1d043a 10,78,95-97,107-109,111-128,147-170,172-214,216,218-227,229,231-233,236-241,249-253,255-262,274,283-310,314-317,319-320,322-325,327-332,334-342,344-352,356-357,359-361,363,365,369-373,378,380-381,383-386,392-393,480,482-483
+  s_daa240c669cec9::t_2a4fa77cf6a775 171,321,333,358,364
+plugins/mtg-card-viewer/server/http_server.mjs
+  s_daa240c669cec9::t_2642ee48dbec02 124-125,341-345,347,367,377-378
+plugins/mtg-card-viewer/server/session_mentions.mjs
+  s_daa240c669cec9::t_2642ee48dbec02 2-3,54-199,217,221
+.codebuddy-plugin/marketplace.json
+  s_daa240c669cec9::t_944d36e8b961df 3,14
+CHANGELOG.md
+  s_daa240c669cec9::t_0bd7585cfe2df4 8-13
+docs/ARCHITECTURE.md
+  s_daa240c669cec9::t_b500a1a941fc4e 39,41-43
+docs/VIEWER_DESIGN.md
+  s_daa240c669cec9::t_8e8b035889a42f 3,121
+package.json
+  s_daa240c669cec9::t_ba6594163f4e02 3
+plugins/mtg-card-viewer/.codebuddy-plugin/plugin.json
+  s_daa240c669cec9::t_9f90fafc6fb512 4
+plugins/mtg-card-viewer/core/public/card_detail.js
+  s_daa240c669cec9::t_a47fc428b79d89 95
+plugins/mtg-card-viewer/core/public/styles.css
+  s_daa240c669cec9::t_2da57957fd25e5 143-147,324,326
+plugins/mtg-card-viewer/core/version.mjs
+  s_daa240c669cec9::t_feaa064d18c98e 8
+plugins/mtg-card-viewer/engine/card_vault/config.py
+  s_daa240c669cec9::t_f848b32f147d89 10
+plugins/mtg-card-viewer/package.json
+  s_daa240c669cec9::t_ac904e0238984a 3
+tests/js/build_package.test.mjs
+  s_daa240c669cec9::t_44aa8e40201fcd 34,45
+tests/js/card_detail.test.mjs
+  s_daa240c669cec9::t_e0230983afacb9 96-113
+tests/js/http_server.test.mjs
+  s_daa240c669cec9::t_c3f7e1f6c921c7 1656-1671
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "0077eb19fc7cd55a3a32b124f757ff2795deb747",
+  "prompts": {},
+  "sessions": {
+    "s_daa240c669cec9": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a2820e-1413-70f1-97bf-50e5ddb232f5",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}
