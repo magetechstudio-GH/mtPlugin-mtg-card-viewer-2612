@@ -1653,3 +1653,19 @@ test('页面状态接口核验请求、更新忙碌状态并释放对应连接',
   server.close();
   assert.equal(await afterRelease.text(), snapshot);
 });
+
+test('禁用随机回退时抛出端口冲突，首个请求在路由前同步标记观察', async t => {
+  const projectId = '9afe12345678';
+  let observations = 0;
+  const api = { routes: new Map([['GET /api/check', () => ({ observed: http.observed, observations })]]) };
+  const http = await startHttp({ projectId, api, onObserved: () => observations++ });
+  t.after(() => http.server.close());
+  assert.equal(http.observed, false);
+  await assert.rejects(startHttp({ projectId, api, allowPortFallback: false, portRetryDelaysMs: [] }),
+    { code: 'EADDRINUSE' });
+  const response = await fetch(http.baseUrl + '/api/check', { headers: { 'Sec-Fetch-Site': 'same-origin' } });
+  assert.deepEqual(await response.json(), { observed: true, observations: 1 });
+  http.markObserved();
+  assert.equal(http.observed, true);
+  assert.throws(() => { http.observed = false; }, TypeError);
+});

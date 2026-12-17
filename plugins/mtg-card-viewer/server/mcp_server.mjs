@@ -7,6 +7,7 @@ const { join, isAbsolute } = await import('node:path');
 const { cacheDirectory } = await import('../core/cache_store.mjs');
 const { buildWriteCommandPrefixes, validBinderScope, validDeckId } = await import('../core/vault_client.mjs');
 const { createViewerSession } = await import('./viewer_session.mjs');
+const { recordWorkspaceBinding, resolveCachedWorkspace } = await import('./session_mentions.mjs');
 const { startHttp } = await import('./http_server.mjs');
 const { PLUGIN_VERSION } = await import('../core/version.mjs');
 
@@ -74,7 +75,7 @@ function logLifecycle(event, fields = {}, error) {
     if (typeof fields.port_fallback === 'boolean') row.port_fallback = fields.port_fallback;
     if (fields.reason === 'no_workspace') row.reason = fields.reason;
     if (['no_roots_or_env', 'roots_empty', 'roots_failed'].includes(fields.detail)) row.detail = fields.detail;
-    if (['roots', 'env', 'explicit'].includes(fields.source)) row.source = fields.source;
+    if (['roots', 'env', 'explicit', 'session', 'cache'].includes(fields.source)) row.source = fields.source;
     if (['SIGINT', 'SIGTERM'].includes(fields.signal)) row.signal = fields.signal;
     const errorName = error?.name, errorCode = error?.code;
     if (lifecycleErrorNames.has(errorName)) row.error_name = errorName;
@@ -91,7 +92,10 @@ function logLifecycle(event, fields = {}, error) {
   } catch { /* Diagnostics must not interrupt stdio. */ }
 }
 
-let supportsRoots = false, initialized = false, sessionJob = null, boundSession, running, closed = false;
+let supportsRoots = false, initialized = false, sessionJob = null, boundSession = null, standbySession = null, running, closed = false;
+const drainingSessions = new Set();
+const RECLAIM_DELAYS_MS = [500, 1000, 2000, 3000, 5000];
+const MAX_ROOTS_RETRIES = 3;
 let pendingRootsWarm = false;
 const shutdownController = new AbortController();
 
@@ -101,12 +105,28 @@ function beginShutdown({ fromSignal = false, exitCode } = {}) {
   if (exitCode !== undefined) process.exitCode = exitCode;
   shutdownController.abort();
   if (fromSignal) transport.close();
-  running?.close();
+  const sessions = [boundSession, standbySession].filter(Boolean);
+  for (const session of sessions) cancelPortReclaim(session);
+  for (const server of new Set([running, ...sessions.map(s => s.http?.server)])) server?.close();
   const armExit = () => setTimeout(() => process.exit(process.exitCode ?? 0), fromSignal ? 1000 : 500).unref();
-  // 不能根据 HTTP 响应判断写队列是否空闲。空队列只需等待微任务完成。
-  if (running?.activeWrites || boundSession?.vault) {
-    Promise.allSettled([running?.whenWritesDrained(), boundSession?.vault?.whenWritesDrained()]).then(armExit);
-  } else armExit();
+  Promise.allSettled([...drainingSessions, ...sessions.map(drainWrites)]).then(armExit);
+}
+
+async function drainWrites(session) {
+  const http = session.http ?? await session.httpJob?.catch(() => null);
+  if (http?.server.listening) http.server.close();
+  await Promise.allSettled([http?.server.whenWritesDrained(), session.vault.whenWritesDrained()]);
+}
+
+function detachAndDrainSession(session) {
+  session.closing = true;
+  cancelPortReclaim(session);
+  session.http?.server.close();
+  if (running === session.http?.server) running = null;
+  const drain = drainWrites(session);
+  drainingSessions.add(drain);
+  drain.finally(() => drainingSessions.delete(drain));
+  return drain;
 }
 
 logLifecycle('start');
@@ -125,33 +145,101 @@ for (const [name, event] of [['uncaughtException', 'uncaught_exception'], ['unha
 const envWorkspace = () => [process.env.CODEBUDDY_PROJECT_DIR, process.env.CLAUDE_PROJECT_DIR,
   process.env.WORKBUDDY_WORKSPACE_DIR, process.env.MTG_WORKBUDDY_REPO_DIR];
 
-async function bindHttp(session, { rebind = false } = {}) {
-  if (closed) return null;
-  if (session.http?.server.listening) return session.http;
-  if (session.httpJob) return session.httpJob;
+function cancelPortReclaim(session) {
+  clearTimeout(session.reclaimTimer);
+  session.reclaimTimer = null;
+  session.reclaimAbort?.abort();
+  session.reclaimAbort = null;
+}
+
+function markHttpObserved(session, http) {
+  http.markObserved();
+  if (session.http === http) cancelPortReclaim(session);
+}
+
+function httpOptions(session) {
+  return { projectId: session.projectId, api: session.api, token: session.token,
+    onObserved: () => cancelPortReclaim(session),
+    onError: error => logLifecycle('http_error', { project_id: session.projectId }, error),
+    onDrainWrites: () => session.vault.whenWritesDrained() };
+}
+
+function installHttp(session, http) {
   const gen = ++session.httpGen;
-  const fields = { project_id: session.projectId };
-  if (rebind) logLifecycle('rebind_start', fields);
-  const onError = error => logLifecycle('http_error', fields, error);
+  session.http = http;
+  running = http.server;
+  http.server.once('close', () => {
+    if (closed || session.closing || gen !== session.httpGen || session.http !== http) return;
+    cancelPortReclaim(session);
+    logLifecycle('http_closed_unexpected', { project_id: session.projectId });
+    session.http = null;
+    if (running === http.server) running = null;
+  });
+  logLifecycle('http_listening', { project_id: session.projectId, port: http.port,
+    preferred_port: http.preferredPort, port_fallback: http.portFallback, source: session.source });
+}
+
+function scheduleReclaim(session, fallbackHttp, attempt = 0) {
+  if (closed || session.closing || attempt >= RECLAIM_DELAYS_MS.length || fallbackHttp?.observed) return;
+  session.reclaimTimer = setTimeout(async () => {
+    session.reclaimTimer = null;
+    const probeAbort = session.reclaimAbort = new AbortController();
+    const abort = () => probeAbort.abort();
+    shutdownController.signal.addEventListener('abort', abort, { once: true });
+    const options = httpOptions(session);
+    try {
+      const probe = await startHttp({ ...options, portRetryDelaysMs: [], allowPortFallback: false,
+        signal: probeAbort.signal });
+      // No yield between the last observation check and the listener swap.
+      const eligible = fallbackHttp
+        ? session.http === fallbackHttp && !fallbackHttp.observed &&
+          !fallbackHttp.server.streams.size && !fallbackHttp.server.activeWrites
+        : session === standbySession && session.http === null;
+      if (closed || probeAbort.signal.aborted || session.closing || session.httpJob ||
+          (session !== boundSession && session !== standbySession) || !eligible) {
+        probe.server.close();
+        return;
+      }
+      installHttp(session, probe);
+      fallbackHttp?.server.close();
+    } catch (error) {
+      if (error.code !== 'EADDRINUSE' && error.name !== 'AbortError') options.onError(error);
+      else if (!probeAbort.signal.aborted) scheduleReclaim(session, fallbackHttp, attempt + 1);
+    } finally {
+      shutdownController.signal.removeEventListener('abort', abort);
+      if (session.reclaimAbort === probeAbort) session.reclaimAbort = null;
+    }
+  }, RECLAIM_DELAYS_MS[attempt]);
+  session.reclaimTimer.unref?.();
+}
+
+async function bindHttp(session, { rebind = false } = {}) {
+  if (closed || session.closing) return null;
+  if (session.http?.server.listening) return session.http;
+  const standby = session === standbySession;
+  if (session.httpJob) {
+    const http = await session.httpJob;
+    if (standby || http?.server.listening) return http;
+    // Promotion may have joined a preferred-port-only attempt.
+    return bindHttp(session);
+  }
+  cancelPortReclaim(session);
+  if (rebind) logLifecycle('rebind_start', { project_id: session.projectId });
+  const options = httpOptions(session);
   session.http = null;
-  const job = startHttp({ projectId: session.projectId, api: session.api, token: session.token, onError,
-    signal: shutdownController.signal, onDrainWrites: () => session.vault.whenWritesDrained() })
+  const job = startHttp({ ...options, signal: shutdownController.signal, allowPortFallback: !standby })
     .then(http => {
-      if (closed) { http.server.close(); return null; }
-      session.http = http;
-      running = http.server;
-      logLifecycle('http_listening', { ...fields, port: http.port, preferred_port: http.preferredPort,
-        port_fallback: http.portFallback, source: session.source });
-      http.server.once('close', () => {
-        if (closed || gen !== session.httpGen) return;
-        logLifecycle('http_closed_unexpected', fields);
-        session.http = null;
-        if (running === http.server) running = null;
-      });
+      if (closed || session.closing) { http.server.close(); return null; }
+      installHttp(session, http);
+      if (http.portFallback) scheduleReclaim(session, http);
       return http;
     }, error => {
-      if (closed && error?.name === 'AbortError') return null;
-      onError(error);
+      if (closed || session.closing) return null;
+      if (standby && error.code === 'EADDRINUSE') {
+        if (session === standbySession) scheduleReclaim(session, null);
+        return null;
+      }
+      options.onError(error);
       throw error;
     })
     .finally(() => { if (session.httpJob === job) session.httpJob = null; });
@@ -159,11 +247,20 @@ async function bindHttp(session, { rebind = false } = {}) {
   return job;
 }
 
-async function bindSession(explicit, request, { warm = false } = {}) {
-  if (boundSession) {
-    await bindHttp(boundSession, { rebind: true });
-    return boundSession;
+function currentSessionId() {
+  let sessionId = process.env.CODEBUDDY_SESSION_ID?.trim() || process.env.CLAUDE_SESSION_ID?.trim() || undefined;
+  if (sessionId && !/^[a-zA-Z0-9._-]{1,246}$/.test(sessionId)) {
+    // Keep unsafe IDs distinct and leave room for the session filename suffix.
+    sessionId = '~' + createHash('sha256').update(sessionId).digest('hex');
   }
+  return sessionId;
+}
+
+function cachedWorkspace() {
+  return resolveCachedWorkspace(cacheDirectory(), currentSessionId(), directory);
+}
+
+async function authoritativeWorkspace(request) {
   let repoDir, rootsStatus, source = 'roots';
   if (supportsRoots) {
     try {
@@ -175,7 +272,7 @@ async function bindSession(explicit, request, { warm = false } = {}) {
         if (repoDir) break;
       }
     } catch { rootsStatus = 'roots_failed'; }
-    if (closed) return null;
+    if (closed) return {};
   }
   if (!repoDir) {
     for (const candidate of envWorkspace()) {
@@ -184,74 +281,122 @@ async function bindSession(explicit, request, { warm = false } = {}) {
     }
     source = 'env';
   }
-  if (!repoDir) { repoDir = directory(explicit); source = 'explicit'; }
-  if (!repoDir) {
-    if (warm) {
+  return { repoDir, source, rootsStatus };
+}
+
+function missingWorkspace() {
+  return new RpcError(-32602, '必须先设定一个工作区/项目目录并与用户确认；请在首次调用传入存在的项目绝对目录 repo_dir');
+}
+
+async function bindSession(explicit, request, warm, rootsRetries = 0) {
+  if (closed) return null;
+  if (boundSession?.locked) {
+    if (explicit && directory(explicit) !== boundSession.repoDir) throw new RpcError(-32602, '当前进程已绑定另一项目');
+    await bindHttp(boundSession, { rebind: warm || !boundSession.http });
+    return boundSession;
+  }
+  let target;
+  if (boundSession && explicit) {
+    target = { repoDir: directory(explicit), source: 'explicit' };
+    if (!target.repoDir) throw missingWorkspace();
+  } else {
+    target = await authoritativeWorkspace(request);
+    if (closed) return null;
+  }
+  let { repoDir, source, rootsStatus } = target;
+  if (!repoDir && warm) {
+    const { sessionDir, lastDir } = cachedWorkspace();
+    repoDir = sessionDir || lastDir;
+    source = sessionDir ? 'session' : 'cache';
+    if (!repoDir) {
       logLifecycle('warm_bind_skipped', { reason: 'no_workspace', detail: rootsStatus || 'no_roots_or_env' });
       return null;
     }
-    throw new RpcError(-32602, '必须先设定一个工作区/项目目录并与用户确认；请在首次调用传入存在的项目绝对目录 repo_dir');
+  } else if (!repoDir) {
+    repoDir = boundSession?.repoDir || directory(explicit);
+    source = boundSession ? 'session' : 'explicit';
+    if (!repoDir) throw missingWorkspace();
   }
-  let sessionId = process.env.CODEBUDDY_SESSION_ID?.trim() || process.env.CLAUDE_SESSION_ID?.trim() || undefined;
-  if (sessionId && !/^[a-zA-Z0-9._-]{1,246}$/.test(sessionId)) {
-    // Keep unsafe IDs distinct and leave room for the session filename suffix.
-    sessionId = '~' + createHash('sha256').update(sessionId).digest('hex');
+
+  let session = boundSession || standbySession;
+  if (session && (session.repoDir !== repoDir || (source === 'cache' && boundSession))) {
+    boundSession = standbySession = null;
+    await detachAndDrainSession(session);
+    if (closed) return null;
+    session = null;
   }
-  const session = { ...createViewerSession(repoDir, { sessionId }), source, http: null, httpJob: null, httpGen: 0 };
+  // A roots notification can supersede the selected workspace during lookup or while old writes drain.
+  if (pendingRootsWarm && (warm || source === 'roots' || (source === 'session' && !explicit))) {
+    pendingRootsWarm = false;
+    if (rootsRetries < MAX_ROOTS_RETRIES) return bindSession(explicit, request, warm, rootsRetries + 1);
+  }
+  const sessionId = currentSessionId();
+  const confirmed = source !== 'cache' && source !== 'session';
+  if (!session) {
+    session = { ...createViewerSession(repoDir, { sessionId }), source, locked: false,
+      http: null, httpJob: null, httpGen: 0, reclaimTimer: null, reclaimAbort: null, closing: false };
+  }
+  if (source === 'cache') {
+    standbySession = session;
+    // Leave the preferred-only attempt joinable by the first tool call.
+    if (!session.reclaimTimer && !session.reclaimAbort) {
+      bindHttp(session).catch(error => logLifecycle('warm_bind_failed', {}, error));
+    }
+    return null;
+  }
+  const rebind = session === boundSession && !session.http;
+  if (session === standbySession) cancelPortReclaim(session);
   boundSession = session;
-  await bindHttp(session);
+  standbySession = null;
+  session.locked = confirmed || !warm;
+  session.source = source;
+  if (confirmed) {
+    try { recordWorkspaceBinding(cacheDirectory(), repoDir, sessionId); }
+    catch { /* An unavailable cache must not interrupt stdio. */ }
+  }
+  await bindHttp(session, { rebind });
+  if (explicit && directory(explicit) !== repoDir) throw new RpcError(-32602, '当前进程已绑定另一项目');
   return session;
 }
 
-function finishSessionJob(job, session) {
-  if (sessionJob !== job) return;
-  sessionJob = null;
-  if (!session && !boundSession && !closed && pendingRootsWarm) {
+function enqueueSession(task) {
+  const job = (sessionJob || Promise.resolve()).then(task);
+  const tail = job.catch(() => {}).finally(() => {
+    if (sessionJob !== tail) return;
+    sessionJob = null;
+    if (pendingRootsWarm && !boundSession?.locked && !closed) scheduleWarmBind();
     pendingRootsWarm = false;
-    scheduleWarmBind();
-  }
+  });
+  sessionJob = tail;
+  return job;
 }
 
 function scheduleWarmBind() {
-  if (!initialized || closed || boundSession || sessionJob) return;
-  const warmJob = new Promise(resolve => setImmediate(resolve))
-    .then(() => closed ? null : bindSession(undefined, transport.request, { warm: true }))
-    .catch(error => { logLifecycle('warm_bind_failed', {}, error); return null; })
-    .then(session => {
-      finishSessionJob(warmJob, session);
-      return session;
-    });
-  sessionJob = warmJob;
+  if (!initialized || closed || boundSession?.locked) return;
+  enqueueSession(async () => {
+    await new Promise(resolve => setImmediate(resolve));
+    await bindSession(undefined, transport.request, true);
+  }).catch(error => logLifecycle('warm_bind_failed', {}, error));
 }
 
 async function call(name, args, ctx) {
   validate(name, args);
-  let session;
-  while (!session) {
+  const session = await enqueueSession(() => {
     ctx.signal.throwIfAborted();
-    const observed = sessionJob;
-    if (observed) session = await observed;
-    if (!session && (sessionJob === observed || !sessionJob)) {
-      ctx.signal.throwIfAborted();
-      const job = bindSession(args.repo_dir, ctx.request);
-      sessionJob = job;
-      try { session = await job; }
-      finally { finishSessionJob(job, session); }
-    }
-  }
+    return bindSession(args.repo_dir, ctx.request, false);
+  });
+  ctx.signal.throwIfAborted();
+  const http = session?.http;
+  if (!http || closed) throw new Error('本地查牌服务已关闭');
+  markHttpObserved(session, http);
   const { api, vault, projectId, scryfall } = session;
-  ctx.signal.throwIfAborted();
-  if (args.repo_dir && directory(args.repo_dir) !== session.repoDir) throw new RpcError(-32602, '当前进程已绑定另一项目');
-  const http = await bindHttp(session, { rebind: !session.http });
-  ctx.signal.throwIfAborted();
-  if (!http) throw new Error('本地查牌服务已关闭');
-  await session.ensureRefreshed();
-  ctx.signal.throwIfAborted();
   const link = name => http.baseUrl + '/?' + new URLSearchParams(name ? { card: name, project: projectId } : { project: projectId });
   const panelUrl = link();
   const deckLink = id => http.baseUrl + '/decks?' + new URLSearchParams(id ? { deck: id, project: projectId } : { project: projectId });
   const binderLink = id => http.baseUrl + '/binders?' + new URLSearchParams(id ? { binder: id, project: projectId } : { project: projectId });
   const base = { binders_url: binderLink(), decks_url: deckLink(), base_url: http.baseUrl, project_id: projectId, panel_url: panelUrl, viewer_url: panelUrl };
+  await session.ensureRefreshed();
+  ctx.signal.throwIfAborted();
   const record = (names, focusCard) => api.record(names, name, { focusCard }).map(row => ({
     en_name: row.en_name, zh_name: row.zh_name || '', url: panelUrl, direct_url: link(row.en_name),
   }));
@@ -338,9 +483,10 @@ async function call(name, args, ctx) {
 
 const transport = connectStdio(async (method, params, ctx) => {
   if (ctx.notification) {
-    if (!initialized || closed || boundSession) return;
+    if (!initialized || closed || boundSession?.locked) return;
     if (method === 'notifications/initialized') {
-      if (supportsRoots || envWorkspace().some(directory)) scheduleWarmBind();
+      const cached = cachedWorkspace();
+      if (supportsRoots || envWorkspace().some(directory) || cached.sessionDir || cached.lastDir) scheduleWarmBind();
       else logLifecycle('warm_bind_skipped', { reason: 'no_workspace', detail: 'no_roots_or_env' });
     } else if (method === 'notifications/roots/list_changed') {
       supportsRoots = true;

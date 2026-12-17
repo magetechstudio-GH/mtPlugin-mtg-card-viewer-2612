@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.2] - 2026-12-17
+
+- Restore the in-harness viewer on session restart. Keep the last project's panel available on its preferred port without granting tools access to that project.
+- Reclaim the preferred port after a slow restart until a tool or HTTP request uses the fallback address.
+- Compact empty asset groups in card details across card, deck and binder views.
+
 ## [1.8.1] - 2026-12-17
 
 - Rotate horizontal MTG card faces clockwise by 90 degrees when enlarged in the lightbox across card, deck and binder views, covering split, fuse, room, planar and battle front faces while keeping upright backs, Aftermath split cards, regular cards and already-landscape images unrotated ([#72](https://github.com/magetechstudio-GH/mtPlugin-mtg-card-viewer-2612/pull/72)).
