@@ -35,6 +35,20 @@ window.MTGCardDetail = (() => {
     finally { area.remove(); }
   }
 
+  function lightboxRotation(card, faceIndex = 0, img = null) {
+    if (img && img.naturalWidth > 0 && img.naturalHeight > 0 && img.naturalWidth > img.naturalHeight) return 0;
+    if (!card) return 0;
+    const f = card.faces?.[faceIndex] ?? card.faces?.[0];
+    if (card.layout === 'planar' || card.layout === 'room') return 90;
+    if (card.layout === 'split') {
+      if (Array.isArray(card.faces) && card.faces.length > 1 &&
+          card.faces.slice(1).some(face => /(?:^|\n)Aftermath\b/i.test(face?.oracle_text || ''))) return 0;
+      return 90;
+    }
+    if (/\bBattle\b/i.test(f?.type_line || '') || (!f?.type_line && /战役/.test(f?.printed_type_line || ''))) return 90;
+    return 0;
+  }
+
   function create({
     state, api, request, manaSymbols, el, badge, deckLink, wireBinderLink,
     missingVaultText = vault => [vault.error_code, vault.error].filter(Boolean).join(' · ') || '本地牌册未收录',
@@ -352,12 +366,27 @@ window.MTGCardDetail = (() => {
       render();
     };
     for (const b of document.querySelectorAll('[data-mode]')) b.onclick = () => { mode = b.dataset.mode; renderRules(); };
+    function applyLightboxRotation(img = $('art')) {
+      const lightbox = $('lightbox');
+      const deg = lightboxRotation(state().card, face, img);
+      if (deg === 90) lightbox.dataset.rotate = '90';
+      else delete lightbox.dataset.rotate;
+    }
+
     $('zoom').onclick = () => {
       if (!artObject) return;
       keywordTooltips?.hide?.();
       $('large').src = artObject;
+      $('large').alt = $('art').alt || '放大卡图';
+      applyLightboxRotation($('art'));
       $('lightbox').showModal();
     };
+    $('large').addEventListener('load', () => {
+      if ($('lightbox').open && $('large').src === artObject) applyLightboxRotation($('large'));
+    });
+    $('lightbox').addEventListener('close', () => {
+      if (!$('lightbox').open) delete $('lightbox').dataset.rotate;
+    });
     $('close').onclick = () => $('lightbox').close();
     $('lightbox').onclick = e => { if (e.target === $('lightbox')) $('lightbox').close(); };
     $('copy').onclick = async () => {
@@ -407,5 +436,5 @@ window.MTGCardDetail = (() => {
     };
   }
 
-  return { create, safeExternalLink, printingLabel, copyText };
+  return { create, safeExternalLink, printingLabel, copyText, lightboxRotation };
 })();

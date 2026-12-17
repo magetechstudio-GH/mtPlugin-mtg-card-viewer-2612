@@ -180,6 +180,11 @@ function deckSnapshot() {
   return state;
 }
 
+test('大图弹窗提供关闭按钮并用独立容器包裹卡图', () => {
+  assert.match(html, /<dialog id="lightbox" aria-label="卡图大图">\s*<button id="close" aria-label="关闭大图">关闭<\/button>\s*<div class="lightbox-stage">\s*<img id="large" class="card-art" alt="放大卡图">\s*<\/div>\s*<\/dialog>/);
+  assert.match(html, /href="\/decks\.css"/);
+});
+
 test('套牌池列表与卡图只读，按套牌、状态和牌名筛选',async () => {
   const p = await panel({state:deckSnapshot()});
   p.owner.onCommand({action:'focus_binder',binderId:'decks'});

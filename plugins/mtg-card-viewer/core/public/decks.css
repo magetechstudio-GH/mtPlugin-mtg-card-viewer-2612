@@ -95,8 +95,12 @@ dialog::backdrop { background:#071613bb }
 .rulings-toggle svg { vertical-align:middle }
 .asset,.ruling-item,.ai-notice { padding:8px 0; border-bottom:1px solid var(--dv-line); overflow-wrap:anywhere }
 .asset .badge,.ai-notice button { margin-left:.5rem }
-#lightbox { max-width:96vw; max-height:96vh; padding:8px }
-#lightbox img { display:block; max-width:90vw; max-height:84vh; object-fit:contain }
+#lightbox {
+  --lb-max-w:min(90vw,calc(96vw - 24px));
+  --lb-max-h:min(84vh,calc(96vh - 64px));
+  max-width:96vw; max-height:96vh; padding:8px
+}
+#lightbox img { display:block; max-width:var(--lb-max-w); max-height:var(--lb-max-h); object-fit:contain }
 @media(max-width:720px) {
   .export-body { padding:12px }
   #export-preview { min-height:180px; height:40vh }

@@ -5,7 +5,7 @@ import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
-import { domNode, interactiveNode, textNode } from './viewer_dom.mjs';
+import { eventTarget, domNode, interactiveNode, textNode } from './viewer_dom.mjs';
 import { createApi } from '../../plugins/mtg-card-viewer/core/api_handlers.mjs';
 import { CacheStore } from '../../plugins/mtg-card-viewer/core/cache_store.mjs';
 
@@ -14,6 +14,18 @@ const asset = name => readFileSync(new URL('../../plugins/mtg-card-viewer/core/p
 const css = asset('styles.css');
 const app = asset('app.js');
 const html = asset('index.html');
+
+test('大图弹窗提供关闭按钮并用独立容器包裹卡图', () => {
+  assert.match(html, /<dialog id="lightbox" aria-label="卡图大图">\s*<button id="close" aria-label="关闭大图">关闭<\/button>\s*<div class="lightbox-stage">\s*<img id="large" class="card-art" alt="放大卡图">\s*<\/div>\s*<\/dialog>/);
+  const stage = css.match(/#lightbox\[data-rotate="90"\] \.lightbox-stage\s*\{([^}]+)\}/)?.[1];
+  assert.match(stage, /--lb-ratio:\s*calc\(88 \/ 63\)/);
+  assert.match(stage, /width:\s*var\(--lb-stage-w\);\s*height:\s*var\(--lb-stage-h\)/);
+  assert.match(stage, /overflow:\s*clip/);
+  const image = css.match(/#lightbox\[data-rotate="90"\] #large\s*\{([^}]+)\}/)?.[1];
+  assert.match(image, /width:\s*var\(--lb-stage-h\);\s*height:\s*var\(--lb-stage-w\)/);
+  assert.match(image, /object-fit:\s*contain;\s*transform:\s*translate\(-50%, -50%\) rotate\(90deg\)/);
+  assert.match(css, /#close\s*\{[^}]*z-index:\s*2\b/);
+});
 
 test('首页使用标准浏览器资源和服务端令牌', () => {
   assert.doesNotMatch(html, new RegExp('preload' + '\\.js'));
@@ -31,7 +43,10 @@ test('三页使用套牌配色，宿主写入的浅色行内样式不能盖住�
   const all = css + asset('decks.css') + asset('binders.css');
   const definitions = new Set(Array.from(all.matchAll(/(--[\w-]+)\s*:/g), m => m[1]));
   const references = new Set(Array.from(all.matchAll(/var\(\s*(--[\w-]+)/g), m => m[1]));
-  for (const name of definitions) assert.match(name, /^--dv-/);
+  const geometry = new Set(['--lb-ratio', '--lb-stage-w', '--lb-stage-h', '--lb-max-w', '--lb-max-h']);
+  for (const name of definitions) {
+    if (!geometry.has(name)) assert.match(name, /^--dv-/);
+  }
   assert.deepEqual(references, definitions);
   const body = css.match(/^body\s*\{([^}]+)\}/m)[1];
   assert.match(body, /background:\s*var\(--dv-bg\)\s*!important/);
@@ -114,7 +129,7 @@ async function viewer(card, vault = {}, {
   const scrolls = [], copied = [], observed = new Set();
   let onIntersection;
   function element(tag) {
-    return Object.assign(keywords ? interactiveNode(tag) : domNode(tag), {
+    return Object.assign(keywords ? interactiveNode(tag) : eventTarget(domNode(tag)), {
       style: {}, attributes: {},
       setAttribute(key, value) { this.attributes[key] = value; },
       removeAttribute(key) { delete this.attributes[key]; delete this[key]; },
