@@ -95,6 +95,7 @@ function logLifecycle(event, fields = {}, error) {
 let supportsRoots = false, initialized = false, sessionJob = null, boundSession = null, standbySession = null, running, closed = false;
 const drainingSessions = new Set();
 const RECLAIM_DELAYS_MS = [500, 1000, 2000, 3000, 5000];
+const MAX_ROOTS_RETRIES = 3;
 let pendingRootsWarm = false;
 const shutdownController = new AbortController();
 
@@ -287,7 +288,7 @@ function missingWorkspace() {
   return new RpcError(-32602, '必须先设定一个工作区/项目目录并与用户确认；请在首次调用传入存在的项目绝对目录 repo_dir');
 }
 
-async function bindSession(explicit, request, warm) {
+async function bindSession(explicit, request, warm, rootsRetries = 0) {
   if (closed) return null;
   if (boundSession?.locked) {
     if (explicit && directory(explicit) !== boundSession.repoDir) throw new RpcError(-32602, '当前进程已绑定另一项目');
@@ -327,7 +328,7 @@ async function bindSession(explicit, request, warm) {
   // A roots notification can supersede the selected workspace during lookup or while old writes drain.
   if (pendingRootsWarm && (warm || source === 'roots' || (source === 'session' && !explicit))) {
     pendingRootsWarm = false;
-    return bindSession(explicit, request, warm);
+    if (rootsRetries < MAX_ROOTS_RETRIES) return bindSession(explicit, request, warm, rootsRetries + 1);
   }
   const sessionId = currentSessionId();
   const confirmed = source !== 'cache' && source !== 'session';

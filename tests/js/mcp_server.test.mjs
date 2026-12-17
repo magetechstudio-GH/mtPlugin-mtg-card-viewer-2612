@@ -1073,6 +1073,33 @@ test('同会话首次工具等待 roots 时收到变更，空响应不能锁定�
   assert.equal((await statusRpc(client, { repo_dir: repo })).error.code, -32602);
 });
 
+test('同会话首次工具遇到持续变更通知，最多重查三次后锁定缓存项目', { timeout: 5000 }, async t => {
+  const f = fixture(t);
+  const { tmp, repo, project, env } = f;
+  env.CODEBUDDY_SESSION_ID = 'resume';
+  await seedWorkspace(t, f);
+  let counting = false, queries = 0;
+  const client = openClient(t, { cwd: tmp, env, roots() {
+    if (counting) {
+      queries++;
+      client.send(rootsChanged);
+      client.send(rootsChanged);
+    }
+    return [];
+  } });
+  await client.init();
+  const row = await listener(env, client);
+  assert.equal(row.source, 'session');
+  assert.equal(row.project_id, project);
+  counting = true;
+  const status = await client.call('mtg_vault_status');
+  assert.equal(queries, 4);
+  assert.equal(status.workspace_dir, repo);
+  assert.equal(status.project_id, project);
+  assert.equal((await statusRpc(client, { repo_dir: tmp })).error.code, -32602);
+  assert.equal(queries, 4);
+});
+
 test('待命只恢复面板，工具确认后复用端口和令牌', async t => {
   const f = fixture(t);
   const { tmp, repo, env, project } = f;
