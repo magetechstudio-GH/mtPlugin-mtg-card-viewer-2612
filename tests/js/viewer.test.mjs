@@ -15,7 +15,7 @@ const css = asset('styles.css');
 const app = asset('app.js');
 const html = asset('index.html');
 
-test('大图弹窗提供关闭按钮并用独立容器包裹卡图', () => {
+test('大图弹窗提供关闭按钮并用独立容器包裹卡图，关闭按钮不遮挡牌面', () => {
   assert.match(html, /<dialog id="lightbox" aria-label="卡图大图">\s*<button id="close" aria-label="关闭大图">关闭<\/button>\s*<div class="lightbox-stage">\s*<img id="large" class="card-art" alt="放大卡图">\s*<\/div>\s*<\/dialog>/);
   const stage = css.match(/#lightbox\[data-rotate="90"\] \.lightbox-stage\s*\{([^}]+)\}/)?.[1];
   assert.match(stage, /--lb-ratio:\s*calc\(88 \/ 63\)/);
@@ -24,7 +24,19 @@ test('大图弹窗提供关闭按钮并用独立容器包裹卡图', () => {
   const image = css.match(/#lightbox\[data-rotate="90"\] #large\s*\{([^}]+)\}/)?.[1];
   assert.match(image, /width:\s*var\(--lb-stage-h\);\s*height:\s*var\(--lb-stage-w\)/);
   assert.match(image, /object-fit:\s*contain;\s*transform:\s*translate\(-50%, -50%\) rotate\(90deg\)/);
-  assert.match(css, /#close\s*\{[^}]*z-index:\s*2\b/);
+  const dialog = css.match(/\.card-view\s*\{[\s\S]*?#lightbox\s*\{([^}]+)\}/)?.[1];
+  assert.match(dialog, /--lb-max-w:\s*min\(94vw,\s*calc\(96vw - 16px\)\)/);
+  assert.match(dialog, /--lb-max-h:\s*min\(90vh,\s*calc\(96vh - 64px\)\)/);
+  const openDialog = css.match(/#lightbox\[open\]\s*\{([^}]+)\}/)?.[1];
+  assert.match(openDialog, /display:\s*flex/);
+  assert.match(openDialog, /flex-direction:\s*column/);
+  const large = css.match(/\.card-view\s*\{[\s\S]*?#large\s*\{([^}]+)\}/)?.[1];
+  assert.match(large, /max-width:\s*var\(--lb-max-w\)/);
+  assert.match(large, /max-height:\s*var\(--lb-max-h\)/);
+  const close = css.match(/#close\s*\{([^}]+)\}/)?.[1];
+  assert.ok(close);
+  assert.doesNotMatch(close, /position:\s*(?:absolute|fixed)\b/);
+  assert.match(close, /align-self:\s*flex-end\b/);
 });
 
 test('首页使用标准浏览器资源和服务端令牌', () => {

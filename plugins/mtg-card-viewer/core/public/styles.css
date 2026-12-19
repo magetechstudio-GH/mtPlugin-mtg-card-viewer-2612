@@ -273,10 +273,11 @@ header.toolbar #fullscreen-status { flex-basis:100%; padding-bottom:6px }
   .segments button { background:transparent; color:var(--dv-muted); border:0; border-radius:4px; padding:4px 9px; font-size:.8rem; line-height:1.35 }
   .segments button[aria-pressed=true]:enabled,.segments button:enabled:hover { color:var(--dv-accent); background:var(--dv-tint); font-weight:600 }
   .segments button:disabled { text-decoration:line-through; text-decoration-thickness:1px }
-  #lightbox { --lb-max-w:94vw; --lb-max-h:90vh; margin:auto; border:0; padding:0; background:transparent; max-width:96vw; max-height:96vh }
+  #lightbox { --lb-max-w:min(94vw,calc(96vw - 16px)); --lb-max-h:min(90vh,calc(96vh - 64px)); margin:auto; border:0; padding:6px; background:transparent; max-width:96vw; max-height:96vh }
+  #lightbox[open] { display:flex; flex-direction:column; align-items:center; gap:8px }
   #lightbox::backdrop { background:#060718cf }
-  #large { display:block; max-width:94vw; max-height:90vh; object-fit:contain }
-  #close { position:absolute; z-index:2; right:6px; top:6px }
+  #large { display:block; max-width:var(--lb-max-w); max-height:var(--lb-max-h); object-fit:contain }
+  #close { flex:none; align-self:flex-end }
 
   /* Rules and locations */
   .card-info { width:100%; max-width:800px; min-width:0; align-self:center; padding:clamp(24px,4vh,60px) clamp(24px,3.1vw,60px) }
