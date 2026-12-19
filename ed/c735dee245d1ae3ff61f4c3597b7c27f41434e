@@ -1,0 +1,21 @@
+plugins/mtg-card-viewer/core/public/styles.css
+  s_cf72b6f7d91ddd::t_1a59aa540c5fb4 276-277,279-280
+tests/js/viewer.test.mjs
+  s_cf72b6f7d91ddd::t_b2449281981e62 18,27-39
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "edc735dee245d1ae3ff61f4c3597b7c27f41434e",
+  "prompts": {},
+  "sessions": {
+    "s_cf72b6f7d91ddd": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a26f27-d2af-7fa2-8c9b-73d30f079602",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}
