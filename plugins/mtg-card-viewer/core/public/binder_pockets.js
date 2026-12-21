@@ -109,6 +109,11 @@ function createBinderPockets() {
         const cost = el('div','','mana-cost');
         manaSymbols.renderManaCost(cost,cover.mana_cost || '');
         peek.append(picture(cover,null),el('b',labelOf(cover)),cost,el('small',printOf(cover)),el('p',count+' 张 · '+items.length+' 条'));
+        if (cover.tags?.length) {
+          const tagWrap = el('div','','bar tag-bar');
+          window.MTGTags?.renderTagBadges(tagWrap,cover.tags,{el});
+          peek.append(tagWrap);
+        }
       }
       pruneImages();
     };
@@ -222,6 +227,11 @@ function createBinderPockets() {
     }
     actions.append(editButton('编辑',() => openEntry(row,null,base)),editButton('移走',() => openEntry(row,pool,base)));
     item.append(actions);
+    if (row.tags?.length) {
+      const tagWrap = el('div','','bar tag-bar');
+      window.MTGTags?.renderTagBadges(tagWrap,row.tags,{el});
+      item.append(tagWrap);
+    }
     return item;
   }
   function tray(card,i) {
@@ -237,8 +247,13 @@ function createBinderPockets() {
     art.classList.add('tray-art');
     art.setAttribute('aria-keyshortcuts','Alt+ArrowLeft Alt+ArrowRight');
     const title = el('div',name+(card.qty > 1 ? ' · 第 '+card.copy+' 张' : ''),'tray-name');
-    title.title = labelOf(card)+' · '+printOf(card);
+    title.title = [labelOf(card),printOf(card),...(card.tags || [])].filter(Boolean).join(' · ');
     node.append(head,art,title);
+    if (card.tags?.length) {
+      const tagWrap = el('div','','bar tag-bar tray-tags');
+      window.MTGTags?.renderTagBadges(tagWrap,card.tags,{el});
+      node.append(tagWrap);
+    }
     if (canEdit()) {
       for (const [label,delta] of [['←',-1],['→',1]]) {
         const move = editButton(label,() => change(i,i+delta));
@@ -297,7 +312,7 @@ function createBinderPockets() {
     chosen = null; $('confirm-pick').disabled = true;
     const tokens = picker.value.trim().toLowerCase().split(/\s+/);
     const available = occupants(source.entries,pool).filter(row => {
-      const fields = [labelOf(row),printOf(row),row.note || ''].map(s => s.toLowerCase());
+      const fields = [labelOf(row),printOf(row),row.note || '',...(row.tags || [])].map(s => s.toLowerCase());
       return tokens.every(t => tokenMatch(t,fields));
     });
     $('pick-status').textContent = available.length ? '请选择一张' : '没有匹配的散牌';
@@ -311,7 +326,12 @@ function createBinderPockets() {
       },'candidate');
       node.dataset.entry = row.entry_id; pressed(node,false);
       node.append(picture(row,null),el('b',row.zh_name || row.en_name),el('small',printOf(row)+' ×'+row.qty));
-      node.title = [labelOf(row),printOf(row),row.note].filter(Boolean).join(' · ');
+      if (row.tags?.length) {
+        const tagWrap = el('div','','bar tag-bar');
+        window.MTGTags?.renderTagBadges(tagWrap,row.tags,{el});
+        node.append(tagWrap);
+      }
+      node.title = [labelOf(row),printOf(row),row.note,...(row.tags || [])].filter(Boolean).join(' · ');
       stock.append(node);
     }
     stock.scrollTop = 0; pruneImages();

@@ -136,6 +136,7 @@ async function panel({state = snapshot(),narrow = false,storage = new Map(),id =
   listeners.get('DOMContentLoaded')();
   runInNewContext(asset('mana_symbols.js'), ctx);
   runInNewContext(asset('card_detail.js'), ctx);
+  runInNewContext(asset('tag_utils.js'), ctx);
   runInNewContext(asset('viewer_connection.js'), ctx);
   runInNewContext(asset('viewer_singleton.js'),ctx);
   const createController = window.MTGViewerSingleton.createController;
@@ -637,7 +638,7 @@ test('忙状态上报令牌失效后立即重连并登记草稿，释放令牌�
 });
 
 test('CSP、DOM 安全、主题切换与 WCAG AA 实际文字色组合',async () => {
-  assert.doesNotMatch(html+script+asset('binder_motion.js')+asset('binder_pockets.js'),/innerHTML|src=["']https?:/);
+  assert.doesNotMatch(html+script+asset('tag_utils.js')+asset('binder_motion.js')+asset('binder_pockets.js'),/innerHTML|src=["']https?:/);
   assert.match(html,/connect-src 'self'/); assert.match(html,/default-src 'self'/);
   assert.match(html,/href="\/decks.css"/);
   const p = await panel(); p.get('theme').click(); assert.equal(p.storage.get('viewer-theme'),'dark');
@@ -2043,4 +2044,110 @@ test('整组采用最新值同步放弃依赖临时拆分的下一次移除，�
   assert.equal(p.get('confirm-save').disabled,false);
   assert.equal(readModel(p).find(e => e.entry_id === 'be_aa').qty,4);
   assert.equal(readModel(p).find(e => e.entry_id === 'be_ad').qty,2);
+});
+
+test('Schema v6 牌册、散牌条目与套牌池标签渲染、自定义用途保留、搜索、拆分克隆与 409 数组差异', async () => {
+  const state = deckSnapshot();
+  state.binders[0].tags = ['用途:收藏', '位置:书架二层', '高价值'];
+  state.entries[0].tags = ['品相:NM', '位置:展示框'];
+  state.entries[3].tags = ['待换', '签名'];
+  state.entries.find(e => e.deck_id === '10').deck_tags = ['牌盒:红盒 A', '主力'];
+  const p = await panel({ state });
+
+  // 1) 版本无关迁移横幅文案、顶部 #scope-tags、下拉框标签摘要与左侧目录标签
+  assert.match(html, /当前牌库为旧版 Schema，只读浏览已启用。请运行 schema migrate --apply 升级至最新 Schema 后编辑。/);
+  assert.equal(p.get('scope-tags').hidden, false);
+  assert.deepEqual(p.get('scope-tags').children.map(n => [n.textContent, n.dataset.tagKey]), [
+    ['用途:收藏', '用途'], ['位置:书架二层', '位置'], ['高价值', ''],
+  ]);
+  assert.match(p.get('binder-select').children[0].textContent, /\[用途:收藏 · 位置:书架二层 · 高价值\]/);
+  const railTags = p.rendered().find(n => n.className?.includes('album-tags'));
+  assert.ok(railTags);
+  assert.deepEqual(railTags.children.map(n => n.textContent), ['用途:收藏', '位置:书架二层', '高价值']);
+  const peekTags = p.get('groups').querySelector('.peek').querySelectorAll('.tag-badge').map(n => n.textContent);
+  assert.deepEqual(peekTags, ['品相:NM', '位置:展示框']);
+
+  // 2) #binder-modal 动态保留自定义用途:收藏，更新位置并覆盖单值键
+  p.get('edit-binder').click();
+  assert.equal(p.get('binder-purpose').value, '收藏');
+  assert.ok(p.get('binder-purpose').children.some(o => o.value === '收藏'));
+  assert.equal(p.get('binder-location').value, '书架二层');
+  assert.equal(p.get('binder-tags').value, '高价值');
+  p.change('binder-location', '保险柜');
+  p.change('binder-tags', '高价值，比赛携带');
+  p.submit('binder-form');
+  assert.deepEqual(p.items().at(-1).op, {
+    op: 'update_binder',
+    binder_id: bid,
+    tags: ['高价值', '比赛携带', '用途:收藏', '位置:保险柜'],
+  });
+
+  // 3) 展开格位托盘显示条目标签，拆分条目克隆原条目标签，仓库搜索支持散牌标签
+  p.find('展开').click();
+  assert.deepEqual(traysOf(p)[0].querySelectorAll('.tag-badge').map(n => n.textContent), ['品相:NM', '位置:展示框']);
+  p.get('edit-stack').click();
+  assert.deepEqual(p.get('slot-entries').children[0].querySelectorAll('.tag-badge').map(n => n.textContent), ['品相:NM', '位置:展示框']);
+  p.get('pocket-add').click();
+  p.change('stock-search', '签名', 'oninput');
+  assert.equal(p.get('stock-grid').children.length, 1);
+  p.get('cancel-pick').click();
+  traysOf(p)[0].querySelector('.remove').click();
+  p.get('slot-close').click();
+  const splitTmpId = p.items().find(i => i.op.op === 'split_entry').op.tmp_id;
+  assert.deepEqual(readModel(p).find(e => e.entry_id === splitTmpId).tags, ['品相:NM', '位置:展示框']);
+
+  // 4) 列表与网格视图条目标签、#entry-modal 编辑与清空标签描述
+  p.get('view-list').click();
+  assert.ok(p.rendered().some(n => n.className?.includes('tag-badge') && n.textContent === '品相:NM'));
+  p.get('view-grid').click();
+  assert.ok(p.rendered().some(n => n.className?.includes('tag-badge') && n.textContent === '位置:展示框'));
+  const targetTile = p.rendered().find(n => n.dataset.entry === 'be_aa');
+  p.find('编辑', targetTile).click();
+  assert.equal(p.get('entry-tag-location').value, '展示框');
+  assert.equal(p.get('entry-tags').value, '品相:NM');
+  p.change('entry-tag-location', '');
+  p.change('entry-tags', '');
+  p.submit('entry-form');
+  assert.deepEqual(p.items().at(-1).op, { op: 'update_entry', entry_id: 'be_aa', tags: [] });
+
+  // 5) 套牌池分组 <h2> 渲染 deck_tags 且搜索同时匹配条目标签、牌册标签与套牌标签
+  p.change('binder-select', 'all');
+  const deckHeading = p.rendered().find(n => n.tag === 'h2' && n.textContent.includes('10 · 火花'));
+  assert.deepEqual(deckHeading.querySelectorAll('.tag-badge').map(n => n.textContent), ['牌盒:红盒 A', '主力']);
+  p.change('search', '红盒', 'oninput');
+  assert.deepEqual(p.rendered().filter(n => n.className === 'card-name').map(n => n.textContent), ['Zed']);
+  p.change('search', '保险柜', 'oninput');
+  assert.ok(p.rendered().filter(n => n.className === 'card-name').length >= 2);
+  p.get('clear').click();
+
+  // 6) 含逗号标签在编辑非标签字段时无损保留，且 409 冲突数组比较准确
+  const sComma = snapshot();
+  sComma.binders[0].tags = ['来源:Alice,Bob', '位置:书架'];
+  sComma.entries[0].tags = ['备注:甲，乙', '品相:NM'];
+  const pComma = await listPanel({ state: sComma });
+  pComma.get('edit-binder').click();
+  assert.equal(pComma.get('binder-tags').value, '来源:Alice\\,Bob');
+  pComma.change('binder-notes', '仅改备注');
+  pComma.submit('binder-form');
+  assert.deepEqual(pComma.items().at(-1).op, { op: 'update_binder', binder_id: bid, notes: '仅改备注' });
+  const commaRow = pComma.rendered().find(n => n.tag === 'tr' && n.dataset.entry === 'be_aa');
+  pComma.find('编辑', commaRow).click();
+  assert.equal(pComma.get('entry-tags').value, '备注:甲\\，乙, 品相:NM');
+  pComma.change('qty', '5');
+  pComma.submit('entry-form');
+  assert.deepEqual(pComma.items().at(-1).op, { op: 'update_entry', entry_id: 'be_aa', qty: 5 });
+
+  const s2 = snapshot();
+  s2.entries[1].tags = ['签名'];
+  const p2 = await listPanel({ state: s2 });
+  const ringRow = p2.rendered().find(n => n.tag === 'tr' && n.dataset.entry === 'be_ab');
+  p2.find('编辑', ringRow).click();
+  p2.change('entry-tags', '签名, 品相:NM');
+  p2.submit('entry-form');
+  await p2.get('draft-preview').click();
+  assert.match(p2.get('save-details').textContent, /标签「签名、品相:NM」/);
+  s2.state_revision = 'f'.repeat(64);
+  s2.entries[1].tags = ['品相:LP'];
+  await p2.get('confirm-save').click();
+  assert.match(p2.get('save-conflicts').textContent, /tags：签名 → 品相:LP/);
 });

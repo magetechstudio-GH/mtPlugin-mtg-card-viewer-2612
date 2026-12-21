@@ -15,7 +15,7 @@ from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import db, printings
+from . import db, printings, tags as vault_tags
 from .config import VaultError, CONFIG_NAME, ROOT, assert_not_redirected, guard_location, BUCKETS, CATEGORIES, filename
 from .db import initialized_at, meta, rows
 from .formats import frontmatter, read_registry, sections, slot_note_cell, table
@@ -169,9 +169,14 @@ def deck_note(conn, d, cards, combos, paths):
     fields.update(commander=" + ".join(commanders), gc_count=len(gc), lands=lands, true_lands=true_lands,
                   mdfc_lands=mdfc, source_repo_file=source.relative_to(paths.repo).as_posix(), updated=d["updated_at"][:10])
     cmds = " + ".join(f"`{n}`" for n in commanders)
-    details = "\n".join([f"- **作者**：{author}", f"- **主将**：{cmds}", f"- **色组**：{d['colors']}",
-                         f"- **强度分档**：{d['bracket']}", f"- **地牌数**：{land_text}", "- **Game Changers（2026-02-09 官方 53 张表）**："
-                         + str(len(gc))+" 张"+("（"+"、".join(f"`{n}`" for n in gc)+"）" if gc else "")])
+    deck_tags = vault_tags.get_tags(conn, "deck", did) if d["is_owner_deck"] else []
+    detail_lines = [f"- **作者**：{author}", f"- **主将**：{cmds}", f"- **色组**：{d['colors']}",
+                    f"- **强度分档**：{d['bracket']}", f"- **地牌数**：{land_text}",
+                    "- **Game Changers（2026-02-09 官方 53 张表）**："
+                    + str(len(gc))+" 张"+("（"+"、".join(f"`{n}`" for n in gc)+"）" if gc else "")]
+    if deck_tags:
+        detail_lines.append(f"- **标签**：{'、'.join(code_cell(t) for t in deck_tags)}")
+    details = "\n".join(detail_lines)
     parts = [yaml_block(meta(conn, "yaml:"+did), fields, ["MTG", "EDH", "牌表", "作者/"+author]), "# "+title,
              f"> 返回：[套牌总览](../套牌总览.md) ｜ [我的牌册](../我的牌册.md) ｜ [{source.name}]({md_link(source, paths.docs / '套牌', paths)})",
              "## 基本信息", details, "## 核心思路与备注", d["notes_markdown"]]
@@ -192,21 +197,39 @@ def inventory_sections(conn, offset, named):
     precon = load("precon_maybe_items", "i.en_name")
 
     locations = defaultdict(list)
+    entry_tags_map = vault_tags.get_tags_map(conn, "entry")
+    pool_card_tags = defaultdict(list)
     if named:
-        cells = rows(conn, """SELECT e.binder_id,b.name,e.page,e.pocket,e.en_name,sum(e.qty) qty
+        entry_rows = rows(conn, """SELECT e.entry_id,e.binder_id,b.name,e.page,e.pocket,e.en_name,e.qty
             FROM binder_entries e LEFT JOIN binders b USING(binder_id)
-            GROUP BY e.binder_id,e.page,e.pocket,e.en_name
-            ORDER BY e.binder_id IS NULL,b.sort_order,e.binder_id,e.page,e.pocket""")
+            ORDER BY e.binder_id IS NULL,b.sort_order,e.binder_id,e.page,e.pocket,e.slot_order,e.entry_id""")
         occupied = defaultdict(set)
         quantities = defaultdict(int)
-        for cell in cells:
-            bid = cell["binder_id"]
-            label = "未入册"
+        cell_groups = {}
+        cell_order = []
+        for entry in entry_rows:
+            bid = entry["binder_id"]
             if bid is not None:
-                occupied[bid].add((cell["page"], cell["pocket"]))
-                label = f"{cell['name']} P{cell['page']}-#{cell['pocket']}"
-            quantities[bid] += cell["qty"]
-            locations[cell["en_name"]].append(f"{label} ×{cell['qty']}")
+                occupied[bid].add((entry["page"], entry["pocket"]))
+            quantities[bid] += entry["qty"]
+            cell_key = (bid, entry["name"], entry["page"], entry["pocket"], entry["en_name"])
+            if cell_key not in cell_groups:
+                cell_groups[cell_key] = {}
+                cell_order.append(cell_key)
+            tag_tuple = tuple(entry_tags_map.get(entry["entry_id"], ()))
+            cell_groups[cell_key][tag_tuple] = cell_groups[cell_key].get(tag_tuple, 0) + entry["qty"]
+        for bid, b_name, page, pocket, en_name in cell_order:
+            label = "未入册" if bid is None else f"{b_name} P{page}-#{pocket}"
+            for tag_tuple, qty in cell_groups[(bid, b_name, page, pocket, en_name)].items():
+                piece = f"{label} ×{qty}"
+                if tag_tuple:
+                    piece += f"（{'、'.join(tag_tuple)}）"
+                locations[en_name].append(piece)
+    else:
+        for entry in rows(conn, "SELECT entry_id,en_name FROM binder_entries ORDER BY slot_order,entry_id"):
+            for tag in entry_tags_map.get(entry["entry_id"], ()):
+                if tag not in pool_card_tags[entry["en_name"]]:
+                    pool_card_tags[entry["en_name"]].append(tag)
 
     def display(r):
         return [r.get("display_zh_override") or r["zh_name"] or "—", f"`{r['en_name']}`",
@@ -225,6 +248,9 @@ def inventory_sections(conn, offset, named):
                     headers.append("张数核验")
                 if named:
                     headers.append("位置")
+                with_tags = not named and any(pool_card_tags.get(r["en_name"]) for r in found)
+                if with_tags:
+                    headers.append("标签")
                 records = []
                 for r in found:
                     zh, en, ci, cost, gc = display(r)
@@ -236,6 +262,8 @@ def inventory_sections(conn, offset, named):
                         record.append("已核" if r["qty_verified"] else "待核")
                     if named:
                         record.append(" / ".join(locations[r["en_name"]]))
+                    if with_tags:
+                        record.append(" ".join(code_cell(t) for t in pool_card_tags.get(r["en_name"], ())))
                     records.append(record)
                 yield md_table(headers, records)
             else:
@@ -243,16 +271,20 @@ def inventory_sections(conn, offset, named):
                                [[r["precon_sources"], *display(r), r["notes"]] for r in found])
     yield f"## {number(offset+1)}、卡本现货（共 {len(binder)} 种）"
     if named:
+        binder_tags = vault_tags.get_tags_map(conn, "binder", [b["binder_id"] for b in named])
+        any_binder_tags = any(binder_tags.get(b["binder_id"]) for b in named)
         directory = []
         for b in named:
             bid = b["binder_id"]
             size = b["page_rows"] * b["page_cols"] * b["pages"]
-            directory.append([b["name"], f"{b['page_rows']}×{b['page_cols']}，{b['pages']} 页",
+            tag_cell = " ".join(code_cell(t) for t in binder_tags.get(bid, ()))
+            directory.append([b["name"], *([tag_cell] if any_binder_tags else []),
+                              f"{b['page_rows']}×{b['page_cols']}，{b['pages']} 页",
                               f"{len(occupied[bid])}/{size}", quantities[bid], b["notes"]])
         if quantities[None]:
-            directory.append(["未入册牌仓", "—", "—", quantities[None], ""])
+            directory.append(["未入册牌仓", *([""] if any_binder_tags else []), "—", "—", quantities[None], ""])
         yield "### 牌册目录"
-        yield md_table(["牌册", "规格", "格位占用", "张数", "备注"], directory)
+        yield md_table(["牌册", *(["标签"] if any_binder_tags else []), "规格", "格位占用", "张数", "备注"], directory)
     yield from bucket_tables(binder, True)
     yield f"## {number(offset+2)}、在途备忘"
     orders = rows(

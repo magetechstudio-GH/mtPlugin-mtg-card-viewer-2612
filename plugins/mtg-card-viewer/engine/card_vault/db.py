@@ -264,7 +264,28 @@ CREATE INDEX IF NOT EXISTS idx_binder_entries_printing
     ON binder_entries(en_name, set_code, collector_number)
     WHERE set_code IS NOT NULL;
 """
-SCHEMA = V4_SCHEMA + V5_ADDITIONS_DDL
+V5_SCHEMA = V4_SCHEMA + V5_ADDITIONS_DDL
+
+V6_ADDITIONS_DDL = """
+CREATE TABLE IF NOT EXISTS vault_tags (
+    entity_type TEXT NOT NULL CHECK (entity_type IN ('binder', 'deck', 'entry')),
+    entity_id   TEXT NOT NULL,
+    tag         TEXT NOT NULL,
+    tag_key     TEXT NOT NULL DEFAULT '',
+    tag_value   TEXT NOT NULL,
+    sort_order  INTEGER NOT NULL DEFAULT 0 CHECK (typeof(sort_order)='integer' AND sort_order >= 0),
+    created_at  TEXT NOT NULL,
+    PRIMARY KEY (entity_type, entity_id, tag),
+    CHECK (length(tag) BETWEEN 1 AND 64 AND tag = trim(tag)),
+    CHECK ((tag_key = '' AND tag_value = tag)
+           OR (tag_key != '' AND tag_value != '' AND tag = tag_key || ':' || tag_value))
+);
+CREATE INDEX IF NOT EXISTS idx_vault_tags_lookup
+    ON vault_tags(entity_type, entity_id, sort_order, tag);
+CREATE INDEX IF NOT EXISTS idx_vault_tags_key
+    ON vault_tags(tag_key, tag_value);
+"""
+SCHEMA = V5_SCHEMA + V6_ADDITIONS_DDL
 
 TABLE_KEYS = {
     "meta": ("key",),
@@ -280,11 +301,12 @@ TABLE_KEYS = {
     "in_transit_items": ("id",),
     "precon_maybe_items": ("en_name",),
     "idle_proxies": ("en_name",),
+    "vault_tags": ("entity_type", "entity_id", "tag"),
 }
 
 SCHEMA_FAMILY = "upstream"
-SCHEMA_VERSION = "5"
-SUPPORTED_SCHEMA_VERSIONS = ("1", "2", "3", "4", SCHEMA_VERSION)
+SCHEMA_VERSION = "6"
+SUPPORTED_SCHEMA_VERSIONS = ("1", "2", "3", "4", "5", SCHEMA_VERSION)
 LEGACY_COLUMN_ALIASES = {"decks": {LEGACY_NOTE_COL: "note_filename"}}
 V3_TABLES = frozenset(("meta", "cards", "decks", "deck_cards", "binder_items", "in_transit_items",
                        "precon_maybe_items", "idle_proxies", "audit_log", "sync_state"))
@@ -292,6 +314,7 @@ V4_TABLES = frozenset(("meta", "cards", "decks", "deck_cards", "binder_items", "
                        "precon_maybe_items", "idle_proxies", "card_printings", "deck_card_printings",
                        "item_printings", "audit_log", "sync_state"))
 V5_TABLES = V4_TABLES | {"binders", "binder_entries"}
+V6_TABLES = V5_TABLES | {"vault_tags"}
 
 
 def now():
@@ -418,8 +441,14 @@ def _reference_columns(ddl, tables):
 
 V3_TABLE_COLUMNS = _reference_columns(V3_SCHEMA, V3_TABLES)
 V4_TABLE_COLUMNS = _reference_columns(V4_SCHEMA, V4_TABLES)
-V5_TABLE_COLUMNS = _reference_columns(SCHEMA, V5_TABLES)
-VERSION_TABLE_COLUMNS = {"3": V3_TABLE_COLUMNS, "4": V4_TABLE_COLUMNS, "5": V5_TABLE_COLUMNS}
+V5_TABLE_COLUMNS = _reference_columns(V5_SCHEMA, V5_TABLES)
+V6_TABLE_COLUMNS = _reference_columns(SCHEMA, V6_TABLES)
+VERSION_TABLE_COLUMNS = {
+    "3": V3_TABLE_COLUMNS,
+    "4": V4_TABLE_COLUMNS,
+    "5": V5_TABLE_COLUMNS,
+    "6": V6_TABLE_COLUMNS,
+}
 
 
 def raw_schema_info(conn, *, schema="main"):
@@ -460,7 +489,7 @@ def assert_schema_lineage(conn, *, schema="main"):
     if version not in SUPPORTED_SCHEMA_VERSIONS:
         raise VaultError("UNSUPPORTED_SCHEMA", f"不支持的 schema_version {version!r}")
     legacy = version in ("1", "2")
-    if version in ("4", "5") and info["schema_family"] != SCHEMA_FAMILY:
+    if version in ("4", "5", "6") and info["schema_family"] != SCHEMA_FAMILY:
         raise VaultError("SCHEMA_COLLISION", "schema_family 与官方版本不符")
     columns = VERSION_TABLE_COLUMNS.get(version, V3_TABLE_COLUMNS)
     extra = tables - columns.keys()
@@ -477,7 +506,7 @@ def assert_schema_lineage(conn, *, schema="main"):
         if extra or missing:
             raise VaultError("SCHEMA_COLLISION", "数据库列与声明的版本不符", table=table,
                              extra_columns=sorted(extra), missing_columns=sorted(missing))
-    if version in ("4", "5") and not _supports_unowned(conn, schema):
+    if version in ("4", "5", "6") and not _supports_unowned(conn, schema):
         raise VaultError("SCHEMA_COLLISION", "槽位表缺少未持有状态", table="deck_cards")
     return version
 
@@ -531,6 +560,7 @@ def upgrade_in_memory(conn, *, defer_indexes=False, defer_v5_backfill=False, str
         table = ddl.split()[2]
         if not _table_columns(conn, table):
             conn.execute(ddl)
+    prior_version = meta(conn, "schema_version") or "1"
     if LEGACY_NOTE_COL in _table_columns(conn, "decks"):
         conn.execute(f"ALTER TABLE decks RENAME COLUMN {LEGACY_NOTE_COL} TO note_filename")
     with closing(sqlite3.connect(":memory:")) as reference:
@@ -556,10 +586,10 @@ def upgrade_in_memory(conn, *, defer_indexes=False, defer_v5_backfill=False, str
         conn.execute(f"INSERT INTO deck_cards_v4 ({columns}) SELECT {columns} FROM deck_cards ORDER BY rowid")
         conn.execute("DROP TABLE deck_cards")
         conn.execute("ALTER TABLE deck_cards_v4 RENAME TO deck_cards")
-    for ddl in ddl_statements(V4_ADDITIONS_DDL + V5_ADDITIONS_DDL):
+    for ddl in ddl_statements(V4_ADDITIONS_DDL + V5_ADDITIONS_DDL + V6_ADDITIONS_DDL):
         if not (defer_indexes and ddl.startswith(("CREATE INDEX", "CREATE UNIQUE INDEX"))):
             conn.execute(ddl)
-    if not defer_v5_backfill:
+    if not defer_v5_backfill and prior_version not in ("5", "6"):
         backfill_binder_entries(conn, strict=strict_backfill)
     set_meta(conn, "schema_version", SCHEMA_VERSION)
     set_meta(conn, "schema_family", SCHEMA_FAMILY)
@@ -689,7 +719,7 @@ def validate_database(conn, paths):
 
 
 def _needs_memory_migration(conn):
-    return (meta(conn, "schema_version") or "1") in ("1", "2", "3", "4")
+    return (meta(conn, "schema_version") or "1") in ("1", "2", "3", "4", "5")
 
 
 def _copy_read_database(source, dest, sidecars):

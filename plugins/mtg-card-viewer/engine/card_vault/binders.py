@@ -8,7 +8,7 @@ from collections import Counter
 from contextlib import contextmanager
 from contextvars import ContextVar
 
-from . import db, printings
+from . import db, printings, tags as vault_tags
 from .colors import CANONICAL_IDENTITY
 from .config import BUCKETS, GC, VaultError
 from .formats import infer_bucket
@@ -38,6 +38,11 @@ def string(value, field, maximum=None, *, required=False, normalize=True):
 def compute_state_revision(conn):
     data = {table: db.rows(conn, f"SELECT * FROM {table} ORDER BY {key}")
             for table, key in (("binders", "binder_id"), ("binder_entries", "entry_id"), ("binder_items", "en_name"))}
+    data["vault_tags"] = db.rows(
+        conn,
+        "SELECT * FROM vault_tags WHERE entity_type IN ('binder', 'entry') "
+        "ORDER BY entity_type, entity_id, sort_order, tag",
+    )
     encoded = json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 
@@ -115,7 +120,8 @@ def new_id(prefix):
     return prefix + uuid.uuid4().hex[:8 if prefix == "bd_" else 12]
 
 
-def insert_entry(conn, name, qty, attrs, loc, note):
+def insert_entry(conn, name, qty, attrs, loc, note, tags=()):
+    normalized_tags = vault_tags.normalize_tags(tags)
     stamp = db.now()
     eid = new_id("be_")
     order = conn.execute("SELECT coalesce(max(slot_order),-1)+1 FROM binder_entries "
@@ -123,14 +129,24 @@ def insert_entry(conn, name, qty, attrs, loc, note):
     db.put(conn, "binder_entries", dict(entry_id=eid, en_name=name, qty=qty, **attrs,
                                        **dict(zip(LOCATION, loc)), slot_order=order, note=note,
                                        created_at=stamp, updated_at=stamp))
+    if normalized_tags:
+        vault_tags.replace_tags(conn, "entry", eid, normalized_tags)
     return eid
 
 
-def matching_entry(conn, name, attrs, loc, note):
-    return db.one(conn, """SELECT entry_id,qty FROM binder_entries WHERE en_name=? AND
+def matching_entry(conn, name, attrs, loc, note, tags=(), *, exclude_id=None):
+    target_tags = vault_tags.normalize_tags(tags)
+    candidates = db.rows(conn, """SELECT entry_id,qty FROM binder_entries WHERE en_name=? AND
         binder_id IS ? AND page IS ? AND pocket IS ? AND note=? AND set_code IS ? AND
-        collector_number IS ? AND lang=? AND finish=? ORDER BY slot_order,entry_id LIMIT 1""",
-                  (name, *loc, note, *(attrs[k] for k in printings.ATTRS)))
+        collector_number IS ? AND lang=? AND finish=? ORDER BY slot_order,entry_id""",
+                         (name, *loc, note, *(attrs[k] for k in printings.ATTRS)))
+    if not candidates:
+        return {}
+    tag_map = vault_tags.get_tags_map(conn, "entry", [r["entry_id"] for r in candidates])
+    for candidate in candidates:
+        if candidate["entry_id"] != exclude_id and tag_map.get(candidate["entry_id"], []) == target_tags:
+            return candidate
+    return {}
 
 
 _pending_stock = ContextVar("pending_binder_stock", default=None)
@@ -184,21 +200,22 @@ def finish_stock(conn, name, sync):
 
 
 def entries_add(conn, en_name, qty, *, printing=None, binder_id=None, page=None, pocket=None,
-                note="", merge_pool=True, sync=True):
+                note="", tags=(), merge_pool=True, sync=True):
     name = require_card(conn, en_name)
     qty = integer(qty, "qty")
     note = string(note, "note", 300)
+    normalized_tags = vault_tags.normalize_tags(tags)
     loc = destination(conn, dict(binder_id=binder_id, page=page, pocket=pocket), {})
     if binder_id is not None:
         binder = bind(conn, binder_id)
         if page > binder["pages"] or pocket > binder["page_rows"] * binder["page_cols"]:
             raise VaultError("BINDER_SLOT_OUT_OF_RANGE", "牌册格位越界")
     attrs = EMPTY_PRINTING if printing is None else ensure_card_printing(conn, name, printing)
-    match = matching_entry(conn, name, attrs, loc, note) if merge_pool and binder_id is None else None
+    match = matching_entry(conn, name, attrs, loc, note, normalized_tags) if merge_pool and binder_id is None else None
     if match:
         patch_entry(conn, match["entry_id"], qty=match["qty"] + qty)
     else:
-        insert_entry(conn, name, qty, attrs, loc, note)
+        insert_entry(conn, name, qty, attrs, loc, note, normalized_tags)
     return finish_stock(conn, name, sync)
 
 
@@ -269,6 +286,7 @@ def consume_stock(conn, en_name, qty, printing, warnings, preserve_allocations, 
             break
         take = min(qty, row["qty"])
         if take == row["qty"]:
+            vault_tags.delete_tags(conn, "entry", row["entry_id"])
             conn.execute("DELETE FROM binder_entries WHERE entry_id=?", (row["entry_id"],))
             if row["binder_id"]:
                 slots.add(tuple(row[k] for k in LOCATION))
@@ -310,6 +328,7 @@ def split_entry(conn, row, qty, *, printing=None):
     patch_entry(conn, row["entry_id"], qty=row["qty"] - qty)
     ids = slot_ids(conn, loc)
     eid = insert_entry(conn, row["en_name"], qty, printing, loc, row["note"])
+    vault_tags.clone_tags(conn, "entry", row["entry_id"], eid)
     ids.insert(ids.index(row["entry_id"]) + 1, eid)
     renumber(conn, ids)
     return eid
@@ -324,10 +343,13 @@ def change_printing(conn, name, source, dest, qty):
     for row in stock:
         take = min(qty, row["qty"])
         loc = tuple(row[k] for k in LOCATION)
-        match = matching_entry(conn, name, dest, loc, row["note"]) if dest["set_code"] is None else None
+        row_tags = vault_tags.get_tags(conn, "entry", row["entry_id"])
+        match = (matching_entry(conn, name, dest, loc, row["note"], row_tags, exclude_id=row["entry_id"])
+                 if dest["set_code"] is None else None)
         if match:
             patch_entry(conn, match["entry_id"], qty=match["qty"] + take)
             if take == row["qty"]:
+                vault_tags.delete_tags(conn, "entry", row["entry_id"])
                 conn.execute("DELETE FROM binder_entries WHERE entry_id=?", (row["entry_id"],))
                 renumber(conn, slot_ids(conn, loc))
             else:
@@ -503,6 +525,12 @@ def reflow(conn, bid, size):
             patch_entry(conn, row["entry_id"], page=page+1, pocket=pocket+1)
 
 
+def _json_tags(value):
+    if not isinstance(value, list):
+        raise VaultError("INVALID_INPUT", "tags 必须是字符串数组")
+    return vault_tags.normalize_tags(value)
+
+
 class Draft:
     def __init__(self, conn):
         self.conn = conn
@@ -517,6 +545,7 @@ class Draft:
         conn = self.conn
         if kind == "create_binder":
             fields = binder_fields(op)
+            op_tags = _json_tags(op["tags"]) if "tags" in op else []
             checked_page_size(fields)
             bid = new_id("bd_")
             remember_id(op, "binder_id", "bd_", self.binder_ids, bid)
@@ -524,6 +553,8 @@ class Draft:
             fields["name"] = uuid.uuid4().hex
             stamp = db.now()
             db.put(conn, "binders", dict(binder_id=bid, **fields, created_at=stamp, updated_at=stamp))
+            if op_tags:
+                vault_tags.replace_tags(conn, "binder", bid, op_tags)
             return
         bid = resolve_id(op.get("binder_id"), self.binder_ids)
         current = bind(conn, bid)
@@ -534,6 +565,7 @@ class Draft:
             self.deleted[bid] = move_to_pool
             return
         fields = binder_fields(op)
+        op_tags = _json_tags(op["tags"]) if "tags" in op else None
         size = checked_page_size(fields, current)
         if "name" in fields:
             self.names[bid] = fields["name"]
@@ -544,7 +576,9 @@ class Draft:
             raise VaultError("INVALID_INPUT", "未知布局或溢出方式")
         if "overflow" in op or any(k in op for k in ("pages", "page_rows", "page_cols")):
             self.overflow[bid] = overflow
-        if fields:
+        if op_tags is not None:
+            vault_tags.replace_tags(conn, "binder", bid, op_tags)
+        if fields or op_tags is not None:
             update_row(conn, "binders", "binder_id", bid, fields)
         if layout == "reflow":
             reflow(conn, bid, size)
@@ -557,7 +591,8 @@ class Draft:
             attrs = printing_patch(conn, name, op, EMPTY_PRINTING)
             qty = integer(op.get("qty", 1), "qty")
             note = string(op.get("note", ""), "note", 300)
-            eid = insert_entry(conn, name, qty, attrs, dest, note)
+            op_tags = _json_tags(op["tags"]) if "tags" in op else []
+            eid = insert_entry(conn, name, qty, attrs, dest, note, tags=op_tags)
             remember_id(op, "entry_id", "be_", self.entry_ids, eid)
             if "slot_order" in op:
                 move(conn, entry(conn, eid), dest, op["slot_order"])
@@ -582,9 +617,11 @@ class Draft:
         elif kind == "move_entry":
             move(conn, row, destination(conn, op, self.binder_ids), op.get("slot_order"))
         elif kind == "delete_entry":
+            vault_tags.delete_tags(conn, "entry", eid)
             conn.execute("DELETE FROM binder_entries WHERE entry_id=?", (eid,))
             renumber(conn, slot_ids(conn, tuple(row[k] for k in LOCATION)))
         else:
+            op_tags = _json_tags(op["tags"]) if "tags" in op else None
             name = row["en_name"] if "en_name" not in op else require_card(conn, op["en_name"])
             self.affected.add(name)
             fields = dict(en_name=name, **printing_patch(conn, name, op, row))
@@ -592,8 +629,9 @@ class Draft:
                 fields["qty"] = integer(op["qty"], "qty")
             if "note" in op:
                 fields["note"] = string(op["note"], "note", 300)
+            tags_changed = vault_tags.replace_tags(conn, "entry", eid, op_tags) if op_tags is not None else False
             changes = {k: v for k, v in fields.items() if row[k] != v}
-            if changes:
+            if changes or tags_changed:
                 patch_entry(conn, eid, **changes)
 
     def finish(self):
@@ -612,6 +650,7 @@ class Draft:
         for bid in self.deleted:
             if conn.execute("SELECT 1 FROM binder_entries WHERE binder_id=? LIMIT 1", (bid,)).fetchone():
                 raise VaultError("BINDER_NOT_EMPTY", "牌册中仍有条目", binder_id=bid)
+            vault_tags.delete_tags(conn, "binder", bid)
             conn.execute("DELETE FROM binders WHERE binder_id=?", (bid,))
         invalid = db.one(conn, """SELECT entry_id FROM binder_entries JOIN binders USING(binder_id)
             WHERE page>pages OR pocket>page_rows*page_cols LIMIT 1""")
@@ -627,8 +666,8 @@ class Draft:
             conn.execute("UPDATE binders SET name=? WHERE binder_id=?", (name, bid))
 
 
-BINDER_FIELDS = {"name", "notes", *LIMITS}
-ENTRY_FIELDS = {"en_name", "qty", "note", *printings.ATTRS, *printings.METADATA}
+BINDER_FIELDS = {"name", "notes", "tags", *LIMITS}
+ENTRY_FIELDS = {"en_name", "qty", "note", "tags", *printings.ATTRS, *printings.METADATA}
 OP_FIELDS = {
     "create_binder": BINDER_FIELDS | {"binder_id", "tmp_id"},
     "update_binder": BINDER_FIELDS | {"binder_id", "layout_mode", "overflow"},
@@ -700,12 +739,16 @@ def single(conn, op, expected_revision):
 
 
 def create_binder(conn, name, *, expected_revision=None, **fields):
+    if isinstance(fields.get("tags"), tuple):
+        fields["tags"] = list(fields["tags"])
     result = single(conn, dict(op="create_binder", tmp_id="tmp_bd_new", name=name, **fields), expected_revision)
     result["binder_id"] = result["binder_id_map"]["tmp_bd_new"]
     return result
 
 
 def update_binder(conn, binder_id, *, expected_revision=None, **fields):
+    if isinstance(fields.get("tags"), tuple):
+        fields["tags"] = list(fields["tags"])
     return single(conn, dict(op="update_binder", binder_id=binder_id, **fields), expected_revision)
 
 
@@ -734,6 +777,11 @@ def deck_pool_revision(conn):
             FROM deck_cards dc JOIN decks d USING(deck_id) JOIN cards c USING(en_name)
             LEFT JOIN binder_items i USING(en_name) {_OWNER_STOCK} {_SLOT_ORDER}"""),
         "deck_card_printings": db.rows(conn, _ALLOCATION_QUERY),
+        "deck_tags": db.rows(
+            conn,
+            "SELECT entity_id AS deck_id, tag, sort_order FROM vault_tags "
+            "WHERE entity_type='deck' ORDER BY entity_id, sort_order, tag",
+        ),
     }
     encoded = json.dumps(data, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
@@ -745,6 +793,7 @@ def deck_pool_entries(conn):
         c.scryfall_uri, c.binder_bucket AS card_bucket, i.bucket AS item_bucket
         FROM deck_cards dc JOIN decks d USING(deck_id) JOIN cards c USING(en_name)
         LEFT JOIN binder_items i USING(en_name) {_OWNER_STOCK} {_SLOT_ORDER}""")
+    deck_tags = vault_tags.get_tags_map(conn, "deck", [s["deck_id"] for s in slots])
     by_slot = {}
     for allocation in db.rows(conn, _ALLOCATION_QUERY):
         key = (allocation["deck_id"], allocation["en_name"], allocation["role"])
@@ -757,6 +806,7 @@ def deck_pool_entries(conn):
         allocations = by_slot.get(key, [])
         remaining = slot["qty"]
         item_bucket, card_bucket = slot.pop("item_bucket"), slot.pop("card_bucket")
+        d_tags = deck_tags.get(slot["deck_id"], [])
         base = dict(slot, entry_kind="deck", read_only=True, binder_id=None, binder_name=None,
                     page=None, pocket=None, qty_at_least=0, qty_verified=1,
                     bucket=item_bucket or card_bucket or infer_bucket(slot["primary_category"], slot["mana_cost"]),
@@ -767,7 +817,8 @@ def deck_pool_entries(conn):
             take = min(printing.get("qty", remaining), remaining)
             identity = (slot["deck_id"], slot["role"], slot["en_name"], *(printing[k] or "" for k in printings.ATTRS))
             eid = "de_" + hashlib.sha256("\0".join(identity).encode("utf-8")).hexdigest()[:16]
-            result.append({**base, **printing, "qty": take, "entry_id": eid, "slot_order": len(result)})
+            result.append({**base, **printing, "qty": take, "entry_id": eid, "slot_order": len(result),
+                           "tags": [], "deck_tags": list(d_tags)})
             remaining -= take
     return result
 
@@ -776,6 +827,9 @@ def list_binders(conn, *, migration_required=False):
     records = db.rows(conn, """SELECT b.*,count(entry_id) entry_count,coalesce(sum(qty),0) total_qty
         FROM binders b LEFT JOIN binder_entries e USING(binder_id) GROUP BY b.binder_id
         ORDER BY b.sort_order,b.binder_id""")
+    binder_tags = vault_tags.get_tags_map(conn, "binder", [r["binder_id"] for r in records])
+    for record in records:
+        record["tags"] = binder_tags.get(record["binder_id"], [])
     pool = db.one(conn, "SELECT count(*) entry_count,coalesce(sum(qty),0) total_qty FROM binder_entries "
                   "WHERE binder_id IS NULL")
     deck_rows = deck_pool_entries(conn)
@@ -787,12 +841,16 @@ def list_binders(conn, *, migration_required=False):
 
 
 def physical_entries(conn, where, params):
-    return db.rows(conn, """SELECT e.*,b.name binder_name,c.zh_name,c.mana_cost,c.primary_category,
+    entries = db.rows(conn, """SELECT e.*,b.name binder_name,c.zh_name,c.mana_cost,c.primary_category,
         c.color_identity,c.is_game_changer,c.is_mdfc,c.scryfall_uri,i.bucket,i.qty_at_least,i.qty_verified,
         p.set_name,p.rarity,p.released_at,p.scryfall_id FROM binder_entries e
         JOIN cards c USING(en_name) LEFT JOIN binders b USING(binder_id) LEFT JOIN binder_items i USING(en_name)
         LEFT JOIN card_printings p USING(en_name,set_code,collector_number) """ + where +
         " ORDER BY b.sort_order,e.binder_id,e.page,e.pocket,e.slot_order,e.entry_id", params)
+    entry_tags = vault_tags.get_tags_map(conn, "entry", [r["entry_id"] for r in entries])
+    for row in entries:
+        row["tags"] = entry_tags.get(row["entry_id"], [])
+    return entries
 
 
 def show_binder(conn, ref=None, *, pool=False, decks=False, all_entries=False, by_id=False, migration_required=False):
@@ -802,6 +860,7 @@ def show_binder(conn, ref=None, *, pool=False, decks=False, all_entries=False, b
     where, params = "", ()
     if ref is not None:
         binder = resolve_binder(conn, ref, by_id=by_id)
+        binder["tags"] = vault_tags.get_tags(conn, "binder", binder["binder_id"])
         where, params = "WHERE e.binder_id=?", (binder["binder_id"],)
     elif pool:
         where = "WHERE e.binder_id IS NULL"

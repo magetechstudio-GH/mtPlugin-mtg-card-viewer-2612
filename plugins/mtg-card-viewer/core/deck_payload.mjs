@@ -1,6 +1,7 @@
 import { canonicalReversibleName } from './cache_store.mjs';
 import { validDeckId } from './vault_client.mjs';
 import { cardMetadata, enrichPrinting, plain, printingAttributes, printingField, printingMetadata, tokenMatches } from './payload_utils.mjs';
+import { normalizeTags } from './tag_utils.mjs';
 
 export const deckBodyLimit = 256 * 1024;
 
@@ -168,11 +169,21 @@ export function validateDeckPayload(body, token, writeToken) {
   const { op, deck_id, expected_revision, en_name, role } = body;
   if (!validDeckId(deck_id)) invalid('deck_id');
   if (typeof expected_revision !== 'string' || !/^[a-f0-9]{64}$/i.test(expected_revision)) invalid('expected_revision');
-  if (!['update_slot', 'transit_arrive', 'swap'].includes(op)) invalid('op');
+  if (!['update_slot', 'transit_arrive', 'swap', 'update_tags'].includes(op)) invalid('op');
   for (const key of ['dry_run', 'skip_enrich']) {
     if (Object.hasOwn(body, key) && typeof body[key] !== 'boolean') invalid(key);
   }
   const payload = { op, deck_id, expected_revision: expected_revision.toLowerCase() };
+  if (op === 'update_tags') {
+    if (!Array.isArray(body.tags)) invalid('tags');
+    try { payload.tags = normalizeTags(body.tags); }
+    catch { invalid('tags'); }
+    if (Object.hasOwn(body, 'reason')) {
+      if (typeof body.reason !== 'string' || [...body.reason].length > 200) invalid('reason');
+      payload.reason = body.reason;
+    }
+    return { dryRun: body.dry_run ?? false, skipEnrich: true, payload };
+  }
   // The route skips the entire enrichment hook when skipEnrich is true. Frozen
   // swaps and new copies still need that hook for local verification only.
   const localOnly = body.skip_enrich && (op === 'swap' || (op === 'update_slot' && newCopy(body) && body.printing));
@@ -275,6 +286,7 @@ async function enrichSwap(payload, dictionary, cached, scryfall, localOnly) {
 }
 
 export async function enrichDeckPayload(payload, dictionary, cached, scryfall) {
+  if (payload.op === 'update_tags') return payload;
   const localOnly = payload.skip_enrich === true;
   if (payload.op === 'swap') return enrichSwap(payload, dictionary, cached, scryfall, localOnly);
   if (!payload.printing) return payload;

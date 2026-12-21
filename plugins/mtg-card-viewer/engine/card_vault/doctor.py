@@ -69,7 +69,7 @@ def run(args):
         level = "PASS" if v == db.SCHEMA_VERSION else "WARN" if legacy else "FAIL"
         add("schema_version", level, f"{v}，可执行 schema migrate" if legacy or v == "3-local" else v)
         add("schema_family", ("PASS" if info["schema_family"] == db.SCHEMA_FAMILY else "FAIL")
-            if v in ("4", "5") else "SKIP", info["schema_family"])
+            if v in ("4", "5", "6") else "SKIP", info["schema_family"])
         columns = ({**db.V3_TABLE_COLUMNS, **migrate.LOCAL_COLUMNS} if v == "3-local"
                    else db.VERSION_TABLE_COLUMNS.get(v, db.V3_TABLE_COLUMNS))
         actual = set(info["tables"])

@@ -123,7 +123,7 @@ test('注入命令沿用原有五级提示、10 秒缓存与手动刷新', async
 });
 test('同一数据库快照只读一次，库存不因时间或手动刷新而重复查询', async t => {
   const {client, data, save, calls} = setup(t);
-  data.status = {schema_version:'5', migration_required:false};
+  data.status = {schema_version:'6', migration_required:false};
   save();
   await Promise.all([client.refresh(), client.listDecks(), client.refresh()]);
   assert.deepEqual(calls(), [['viewer','snapshot','--json']]);

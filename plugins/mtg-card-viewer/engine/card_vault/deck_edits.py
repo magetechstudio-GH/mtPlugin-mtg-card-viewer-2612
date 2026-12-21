@@ -6,7 +6,7 @@ import sys
 import unicodedata
 from collections import defaultdict
 
-from . import binders, db, operations as ops, printings
+from . import binders, db, operations as ops, printings, tags as vault_tags
 from .colors import CANONICAL_IDENTITY
 from .config import BASICS, CATEGORIES, VaultError
 from .formats import (canonical_reversible_name, is_reversible_duplicate_name, normalize_dfc_slash,
@@ -34,6 +34,16 @@ def compute_deck_edit_revision(conn, deck_id):
             where = " WHERE status='ordered'"
         order = ",".join(db.TABLE_KEYS[table])
         snapshot[table] = db.rows(conn, f"SELECT * FROM {table}{where} ORDER BY {order}", params)
+    snapshot["deck_tags"] = db.rows(
+        conn,
+        "SELECT * FROM vault_tags WHERE entity_type='deck' AND entity_id=? ORDER BY sort_order, tag",
+        (deck_id,),
+    )
+    snapshot["stock_tags"] = db.rows(
+        conn,
+        "SELECT * FROM vault_tags WHERE entity_type IN ('binder', 'entry') "
+        "ORDER BY entity_type, entity_id, sort_order, tag",
+    )
     encoded = json.dumps(snapshot, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
 
@@ -43,13 +53,25 @@ def _read_payload():
         data = json.load(sys.stdin)
     except (ValueError, OSError) as exc:
         raise VaultError("INVALID_INPUT", f"无法读取套牌编辑 JSON：{exc}") from exc
-    if not isinstance(data, dict) or data.get("op") not in ("update_slot", "transit_arrive", "swap"):
+    if not isinstance(data, dict) or data.get("op") not in ("update_slot", "transit_arrive", "swap", "update_tags"):
         raise VaultError("INVALID_INPUT", "无效套牌编辑操作")
     for key in ("deck_id", "expected_revision"):
         data[key] = binders.string(data.get(key), key, required=True, normalize=False)
     if not re.fullmatch("[0-9a-fA-F]{64}", data["expected_revision"]):
         raise VaultError("INVALID_INPUT", "角色或修订号无效")
     data["expected_revision"] = data["expected_revision"].lower()
+    if data["op"] == "update_tags":
+        unknown = set(data) - {"op", "deck_id", "expected_revision", "tags", "reason", "skip_enrich"}
+        if unknown:
+            raise VaultError("INVALID_INPUT", "update_tags 包含无效字段", fields=sorted(unknown))
+        if not isinstance(data.get("tags"), list):
+            raise VaultError("INVALID_INPUT", "tags 必须是字符串数组")
+        data["tags"] = vault_tags.normalize_tags(data["tags"])
+        if "reason" in data:
+            if not isinstance(data["reason"], str):
+                raise VaultError("INVALID_INPUT", "reason 必须为文本")
+            data["reason"] = binders.string(data["reason"], "reason", 200).strip()
+        return data
     if data["op"] == "swap":
         return data
     for key in ("en_name", "role"):
@@ -361,19 +383,31 @@ def apply_payload(conn, a):
     if not deck:
         raise VaultError("DECK_NOT_FOUND", f"未知套牌 ID {did}")
     if deck["is_owner_deck"] != 1:
-        raise VaultError("FRIEND_DECK_READONLY", "牌友套牌为只读，无法编辑")
+        msg = "牌友套牌为只读，无法编辑标签" if payload["op"] == "update_tags" else "牌友套牌为只读，无法编辑"
+        raise VaultError("FRIEND_DECK_READONLY", msg)
     previous = compute_deck_edit_revision(conn, did)
     if previous != payload["expected_revision"]:
         raise VaultError("VAULT_CONFLICT", "套牌或牌册库存已被外部修改，请刷新后重试")
     summary = dict(outgoing=[], incoming=[], binder_movements=[], transit_updates=[], proxy_updates=[],
                    printing_changes=[])
-    if payload["op"] == "swap":
+    if payload["op"] == "update_tags":
+        if payload.get("reason"):
+            a.reason = payload["reason"]
+        tags_before = vault_tags.get_tags(conn, "deck", did)
+        tags_after = payload["tags"]
+        vault_tags.replace_tags(conn, "deck", did, tags_after)
+        summary["tags_before"] = tags_before
+        summary["tags_after"] = tags_after
+        tactics_stale = False
+    elif payload["op"] == "swap":
         _swap(conn, a, deck, payload, summary)
+        tactics_stale = True
     else:
         _edit_one(conn, a, payload, summary)
+        tactics_stale = True
     conn.execute("UPDATE decks SET updated_at=? WHERE deck_id=?", (db.now(), did))
     return dict(deck_id=did, op=payload["op"], previous_revision=previous, normalized_payload=payload,
-                summary=summary, tactics_stale=True)
+                summary=summary, tactics_stale=tactics_stale)
 
 
 def _edit_one(conn, a, payload, summary):

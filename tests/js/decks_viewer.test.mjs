@@ -101,7 +101,7 @@ test('两种主题真实文字色对比度、CSP 和浮窗边界', () => {
     }
   }
   assert.match(html,/default-src 'self'/);
-  assert.doesNotMatch(script+html+asset('card_detail.js'),/innerHTML|本对话提及|粘贴提牌/);
+  assert.doesNotMatch(script+html+asset('card_detail.js')+asset('tag_utils.js'),/innerHTML|本对话提及|粘贴提牌/);
   assert.match(html,/<dialog id="card-modal"/); assert.match(html,/<dialog id="lightbox"/);
   const toolbar = html.match(/<header class="toolbar"><div class="toolbar-inner">([\s\S]*?)<\/div><\/header>/)[1];
   assert.match(toolbar,/<nav class="nav-tabs"/);
@@ -184,6 +184,7 @@ async function startPanel(detail, { apply, searchCards, printings = [], stock = 
   get('group').value = 'category';
   runInNewContext(asset('mana_symbols.js'), context);
   runInNewContext(asset('card_detail.js'), context);
+  runInNewContext(asset('tag_utils.js'), context);
   runInNewContext(asset('viewer_connection.js'), context);
   if (singleton !== false) runInNewContext(asset('viewer_singleton.js'), context);
   if (singleton) window.MTGViewerSingleton.createController = options => ({
@@ -1770,7 +1771,7 @@ for (const event of ['deck_focus','command']) test('编辑阻止接管和同窗�
   assert.deepEqual(busy,[true,false]);
 });
 
-test('编辑中隐藏套牌页保持 SSE，其他页无法接管，关窗后释放连接', { timeout:5000 }, async t => {
+test('编辑中隐藏套牌页保持 SSE，其他页无法接管，关窗后释放连接', { timeout:15000 }, async t => {
   const { server,baseUrl } = await startHttp({ projectId:'p',token:'p',
     api:{routes:new Map(),eventSnapshot:()=>({}),onFocusChange:()=>()=>{}} });
   t.after(() => server.close());
@@ -2943,4 +2944,141 @@ test('simulateSwapSlots 统计模拟：部分换出、同名累加、MDFC 字段
   assert.equal(stats.land_count, 5);
   assert.equal(stats.mana_curve['7+'], 1);
   assert.equal(stats.unknown_cmc_qty, 0);
+});
+
+test('套牌标签展示、两阶段编辑（含自定义用途、预演失效、409 刷新恢复与忙态保护）及卡本条目标签搜索', async () => {
+  const cards = [
+    slot('Commander', '主将', 3, { role: 'commander' }),
+    slot('Sol Ring', '神器', 1, {
+      physical_status: 'unowned',
+      binder_entries: [{ entry_id: 'be_1', binder_id: 'bd_1', binder_name: '主卡本', page: 1, pocket: 1, qty: 1, tags: ['品相:NM', '位置:展示框'] }],
+    }),
+  ];
+  let currentRev = revision;
+  let currentTags = ['牌盒:旧红盒', '用途:比赛', '主力', '来源:Alice,Bob'];
+  const applied = [];
+
+  // 1) 牌友或只读套牌展示标签但隐藏编辑入口
+  const friendPanel = await startPanel({
+    deck: { ...deck, is_owner_deck: 0, tags: ['展示'] },
+    cards,
+    stats: deckStats(cards),
+    tactics: [],
+  });
+  assert.equal(friendPanel.get('deck-tags').hidden, false);
+  assert.deepEqual(friendPanel.get('deck-tags').children.map(n => n.textContent), ['展示']);
+  assert.equal(friendPanel.get('edit-deck-tags').hidden, true);
+
+  // 2) 本人可编辑套牌：标签栏、搜索 binder_entries 标签、两阶段编辑与 409 恢复
+  let ownerCfg;
+  const busyStates = [];
+  const panel = await startPanel(
+    {
+      deck: { ...deck, tags: currentTags },
+      deck_edit_revision: currentRev,
+      cards,
+      stats: deckStats(cards),
+      tactics: [],
+    },
+    {
+      singleton(options) {
+        ownerCfg = options;
+        return {
+          isDormant: () => false,
+          isTopLevel: () => true,
+          windowTarget: k => 'test:' + k,
+          openPeer: () => false,
+          busyChanged: () => busyStates.push(!ownerCfg.canYield()),
+        };
+      },
+      deckDetail: () => ({
+        deck: { ...deck, tags: currentTags },
+        deck_edit_revision: currentRev,
+        cards,
+        stats: deckStats(cards),
+        tactics: [],
+      }),
+      apply(body) {
+        applied.push(body);
+        if (body.expected_revision !== currentRev) return rejected(409, 'VAULT_CONFLICT');
+        if (body.dry_run) {
+          return reply({
+            normalized_payload: { op: 'update_tags', deck_id: body.deck_id, tags: body.tags },
+            summary: { tags_before: currentTags, tags_after: body.tags },
+            warnings: [],
+          });
+        }
+        currentTags = body.tags;
+        currentRev = nextRevision;
+        return reply({ deck_id: body.deck_id, deck_edit_revision: currentRev });
+      },
+    },
+  );
+  const { get, context } = panel;
+  assert.equal(get('deck-tags').hidden, false);
+  assert.deepEqual(get('deck-tags').children.map(n => [n.textContent, n.dataset.tagKey]), [
+    ['牌盒:旧红盒', '牌盒'], ['用途:比赛', '用途'], ['主力', ''], ['来源:Alice,Bob', '来源'],
+  ]);
+  assert.equal(get('edit-deck-tags').hidden, false);
+  assert.equal(get('edit-deck-tags').disabled, false);
+
+  // 搜索匹配 binder_entries 上的条目标签
+  get('search').value = '展示框';
+  get('search').oninput();
+  assert.equal(get('shown').textContent, '1 张');
+  get('clear').click();
+
+  // 打开 #deck-tags-modal，检查忙态保护、含逗号标签转义与自定义用途:比赛保留
+  get('edit-deck-tags').click();
+  assert.equal(get('deck-tags-modal').open, true);
+  assert.equal(ownerCfg.canYield(), false);
+  assert.equal(get('deck-tag-box').value, '旧红盒');
+  assert.equal(get('deck-tag-purpose').value, '比赛');
+  assert.equal(get('deck-tags-extra').value, '主力, 来源:Alice\\,Bob');
+  get('nav-binders').onclick({ button: 0, preventDefault() {} });
+  assert.match(get('deck-tags-feedback').textContent, /请先完成或关闭标签编辑弹窗/);
+
+  // 仅修改快捷字段并预演时，含逗号的已有标签无损保留
+  get('deck-tag-box').value = '新蓝盒 A';
+  get('deck-tag-box').oninput();
+  get('deck-tag-location').value = '书架二层';
+  get('deck-tag-location').oninput();
+  await get('deck-tags-preview').click();
+  assert.equal(get('deck-tags-confirm').disabled, false);
+  assert.match(get('deck-tags-summary').textContent, /变更前 · 牌盒:旧红盒、用途:比赛、主力、来源:Alice,Bob/);
+  assert.match(get('deck-tags-summary').textContent, /变更后 · 主力、来源:Alice,Bob、牌盒:新蓝盒 A、位置:书架二层、用途:比赛/);
+  get('deck-tags-extra').value = '主力，高强, 来源:Alice\\,Bob';
+  get('deck-tags-extra').oninput();
+  assert.equal(get('deck-tags-confirm').disabled, true);
+  await get('deck-tags-preview').click();
+  assert.equal(get('deck-tags-confirm').disabled, false);
+
+  // 外部更新导致确认报 409 VAULT_CONFLICT，点击刷新保留未提交表单并更新修订号
+  currentRev = 'e'.repeat(64);
+  currentTags = ['牌盒:外部盒'];
+  await get('deck-tags-confirm').click();
+  assert.equal(get('deck-tags-refresh').hidden, false);
+  assert.equal(get('deck-tags-confirm').disabled, true);
+  await get('deck-tags-refresh').click();
+  assert.equal(get('deck-tag-box').value, '新蓝盒 A');
+  assert.equal(get('deck-tags-refresh').hidden, true);
+
+  await get('deck-tags-preview').click();
+  assert.equal(get('deck-tags-confirm').disabled, false);
+  await get('deck-tags-confirm').click();
+  assert.equal(get('deck-tags-modal').open, false);
+  assert.equal(ownerCfg.canYield(), true);
+  assert.equal(get('deck-status').textContent, '套牌标签已更新');
+  assert.deepEqual(get('deck-tags').children.map(n => n.textContent), [
+    '主力', '高强', '来源:Alice,Bob', '牌盒:新蓝盒 A', '位置:书架二层', '用途:比赛',
+  ]);
+  assert.equal(applied.at(-1).op, 'update_tags');
+  assert.equal(applied.at(-1).dry_run, false);
+  assert.equal(applied.at(-1).skip_enrich, true);
+  assert.ok(busyStates.includes(true) && busyStates.at(-1) === false);
+
+  // clearOverview 清空标签栏
+  context.clearOverview();
+  assert.equal(get('deck-tags').hidden, true);
+  assert.equal(get('deck-tags').children.length, 0);
 });

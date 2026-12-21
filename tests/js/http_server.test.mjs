@@ -52,7 +52,7 @@ test('项目端口冲突回退、HTML 注入、跨项目及跨站校验和连续
   assert.equal((await fetch(url+'/api/card?project=other')).status,409);
   const deckPage = await (await fetch(url+'/decks?project='+projectId)).text();
   assert.ok(deckPage.includes('name="viewer-token" content="'+token+'"'));
-  for (const asset of ['decks.js','decks.css']) assert.ok(deckPage.includes('/'+asset+'?v='));
+  for (const asset of ['tag_utils.js','decks.js','decks.css']) assert.ok(deckPage.includes('/'+asset+'?v='));
   const binderPage = await (await fetch(url+'/binders?project='+projectId)).text();
   for (const document of [page, deckPage, binderPage]) {
     assert.match(document, /src="\/viewer_fullscreen\.js\?v=[^"]+"/);
@@ -589,7 +589,7 @@ test('牌册页面、严格写鉴权、流式限制与仅含版本号的更新�
     assert.ok(page.includes('name="viewer-token" content="' + token + '"'));
     assert.ok(page.includes('name="viewer-project" content="' + projectId + '"'));
     if (path === '/binders') {
-      for (const asset of ['viewer_singleton.js', 'binders.js', 'binders.css']) {
+      for (const asset of ['viewer_singleton.js', 'tag_utils.js', 'binders.js', 'binders.css']) {
         assert.ok(page.includes('/' + asset + '?v='));
         assert.equal((await fetch(http.baseUrl + '/' + asset)).status, 200);
       }

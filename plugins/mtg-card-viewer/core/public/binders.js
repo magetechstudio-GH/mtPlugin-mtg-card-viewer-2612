@@ -302,9 +302,17 @@ const pool = {binder_id:null,page:null,pocket:null};
 const inSlot = (a,b) => !isDeckEntry(a) && !isDeckEntry(b) && a.binder_id === b.binder_id && a.page === b.page && a.pocket === b.pocket;
 const order = (a,b) => a.page-b.page || a.pocket-b.pocket || a.slot_order-b.slot_order || a.entry_id.localeCompare(b.entry_id);
 const occupants = (rows,loc) => rows.filter(e => !isDeckEntry(e) && inSlot(e,loc)).sort(order);
-const entryFields = ['en_name','qty','set_code','collector_number','lang','finish','note','binder_id','page','pocket','slot_order'];
-const binderFields = ['name','page_rows','page_cols','pages','notes','sort_order'];
-const pick = (row,fields) => row ? Object.fromEntries(fields.map(k => [k,row[k] ?? null])) : null;
+const entryFields = ['en_name','qty','set_code','collector_number','lang','finish','note','tags','binder_id','page','pocket','slot_order'];
+const binderFields = ['name','page_rows','page_cols','pages','notes','tags','sort_order'];
+const cloneRow = row => {
+  const copy = {...row};
+  if (Array.isArray(row.tags)) copy.tags = [...row.tags];
+  if (Array.isArray(row.deck_tags)) copy.deck_tags = [...row.deck_tags];
+  return copy;
+};
+const pick = (row,fields) => row ? Object.fromEntries(fields.map(k => [
+  k, k === 'tags' ? (Array.isArray(row.tags) ? [...row.tags] : []) : (row[k] ?? null),
+])) : null;
 function snapshotFor(op, state, pocket) {
   // Capture only values this operation will replace. Cache enrichment does not change these values.
   const entry = state.entries.find(e => e.entry_id === op.entry_id);
@@ -335,7 +343,7 @@ function snapshotFor(op, state, pocket) {
   return snap;
 }
 function virtualState(items = draft.items) {
-  const binders = server.binders.map(b => ({...b})), entries = server.entries.map(e => ({...e}));
+  const binders = server.binders.map(cloneRow), entries = server.entries.map(cloneRow);
   const spill = new Map(), deleted = new Set();
   const projectedPool = row => {
     const b = binders.find(b => b.binder_id === row.binder_id);
@@ -356,10 +364,11 @@ function virtualState(items = draft.items) {
     const entry = entries.find(e => !isDeckEntry(e) && e.entry_id === op.entry_id);
     switch (op.op) {
       case 'create_binder':
-        binders.push({...op,binder_id:op.tmp_id}); break;
+        binders.push({...op, ...(Array.isArray(op.tags) ? {tags:[...op.tags]} : {}), binder_id:op.tmp_id}); break;
       case 'update_binder': {
         if (!binder) break;
         Object.assign(binder,op);
+        if (Array.isArray(op.tags)) binder.tags = [...op.tags];
         if ('overflow' in op) spill.set(op.binder_id,op.overflow);
         if (op.layout_mode === 'reflow') {
           const slots = new Map(), size = binder.page_rows * binder.page_cols;
@@ -375,14 +384,14 @@ function virtualState(items = draft.items) {
       case 'add_entry': {
         const example = entries.find(e => e.en_name === op.en_name);
         entries.push({...pick(example,['zh_name','cmc','type_line','primary_category','mana_cost','color_identity','image_url_en','image_url_zh','is_game_changer','separate_images']),
-          ...metadata,...op,entry_id:op.tmp_id,printingChanged:true,slot_order:(occupants(entries,op).at(-1)?.slot_order ?? -1)+1,dirty:true});
+          ...metadata,...op,...(Array.isArray(op.tags) ? {tags:[...op.tags]} : {}),entry_id:op.tmp_id,printingChanged:true,slot_order:(occupants(entries,op).at(-1)?.slot_order ?? -1)+1,dirty:true});
         break;
       }
       case 'split_entry': {
         if (!entry || op.qty >= entry.qty) break;
         const slot = occupants(entries,entry);
         entry.qty -= op.qty; entry.dirty = true;
-        const part = {...entry,entry_id:op.tmp_id,qty:op.qty};
+        const part = {...cloneRow(entry),entry_id:op.tmp_id,qty:op.qty};
         entries.push(part);
         slot.splice(slot.indexOf(entry)+1,0,part);
         slot.forEach((row,i) => { row.slot_order = i; });
@@ -392,6 +401,7 @@ function virtualState(items = draft.items) {
       case 'update_entry':
         if (entry) {
           Object.assign(entry,op,{dirty:true});
+          if (Array.isArray(op.tags)) entry.tags = [...op.tags];
           if ('set_code' in op || 'collector_number' in op || 'lang' in op) entry.printingChanged = true;
         }
         break;
@@ -416,7 +426,7 @@ function virtualState(items = draft.items) {
   return {binders:binders.filter(b => !deleted.has(b.binder_id)),entries};
 }
 function captureServerBase() {
-  return { revision: server.state_revision, state: { binders: server.binders.map(b => ({ ...b })), entries: server.entries.map(e => ({ ...e })) } };
+  return { revision: server.state_revision, state: { binders: server.binders.map(cloneRow), entries: server.entries.map(cloneRow) } };
 }
 function stage(operations, metadata, baseCtx = null, pocket = null) {
   if (!canEdit() || !operations.length) return;
@@ -527,7 +537,12 @@ function matches(row) {
   if (quick === 'gc' && !row.is_game_changer || quick === 'printed' && !row.set_code || quick === 'unspecified' && row.set_code) return false;
   const fields = ['en_name','zh_name','set_code','collector_number','lang','finish','note','deck_id','deck_title','deck_short_name']
     .map(k => String(row[k] ?? '').toLowerCase());
-  fields.push(states[row.physical_status] || '');
+  fields.push(
+    states[row.physical_status] || '',
+    ...(row.tags || []).map(t => String(t).toLowerCase()),
+    ...(row.deck_tags || []).map(t => String(t).toLowerCase()),
+    ...(binderBy(row.binder_id)?.tags || []).map(t => String(t).toLowerCase()),
+  );
   return $('search').value.trim().toLowerCase().split(/\s+/).every(t => tokenMatch(t,fields));
 }
 function hasFilters() {
@@ -592,7 +607,13 @@ function cardRow(row) {
   cell(badge(printOf(row)),...(row.over_allocated ? [badge('版本超额','unverified')] : []));
   if (deck) cell(deckLink(row.deck_id,deckLabel(row)),statusBadge(row));
   else cell(badge(where(row)));
-  cell(el('span',row.note || ''));
+  const noteNodes = [el('span',row.note || '')];
+  if (!deck && row.tags?.length) {
+    const tagWrap = el('div','','bar tag-bar');
+    window.MTGTags?.renderTagBadges(tagWrap,row.tags,{el});
+    noteNodes.push(tagWrap);
+  }
+  cell(...noteNodes);
   if (deck) cell(deckLink(row.deck_id,'查看套牌 ↗'));
   else {
     const actions = el('div','','bar');
@@ -616,6 +637,11 @@ function tile(row) {
     const details = el('div','','tile-line tile-details');
     details.append(el('span',printOf(row)+(row.binder_id ? ' · '+where(row) : ''),'meta'),editButton('编辑',() => openEntry(row)));
     node.append(details);
+    if (row.tags?.length) {
+      const tagWrap = el('div','','bar tag-bar tile-tags');
+      window.MTGTags?.renderTagBadges(tagWrap,row.tags,{el});
+      node.append(tagWrap);
+    }
   }
   return node;
 }
@@ -636,6 +662,9 @@ function groupedView() {
   for (const rows of sorted) {
     const section = el('section','','group'), heading = el('h2',groupKey(rows[0]));
     heading.append(el('small',sum(rows) + ' 张'));
+    if (isDeckEntry(rows[0]) && locationGroups && rows[0].deck_tags?.length) {
+      window.MTGTags?.renderTagBadges(heading,rows[0].deck_tags,{el,replace:false});
+    }
     if (groupKey(rows[0]) !== scopeName(scope)) section.append(heading);
     if (view === 'grid') {
       const grid = el('div','','grid'); grid.append(...rows.map(tile)); section.append(grid);
@@ -654,6 +683,11 @@ const pockets = createBinderPockets();
 function directory(b,rows,current) {
   const rail = el('aside','','book-directory'), tree = el('div','','page-tree');
   rail.append(el('h2','牌册目录'),el('strong',b.name,'album-name'));
+  if (b.tags?.length) {
+    const tagWrap = el('div','','bar tag-bar album-tags');
+    window.MTGTags?.renderTagBadges(tagWrap,b.tags,{el});
+    rail.append(tagWrap);
+  }
   const totals = new Map();
   for (const row of rows) totals.set(row.page,(totals.get(row.page) || 0)+row.qty);
   for (const group of pageGroups) for (const n of group) {
@@ -745,10 +779,17 @@ function render() {
     tab.append(el('small',id === 'all' ? sum(model.entries) : totals.get(id) || 0));
     pressed(tab,id === scope);
   }
-  $('binder-select').replaceChildren(...model.binders.map(b => option(b.binder_id,
-    b.name + ' (' + b.page_rows + '×' + b.page_cols + '·' + b.pages + '页 · ' + (totals.get(b.binder_id) || 0) + '张)')),
+  $('binder-select').replaceChildren(...model.binders.map(b => {
+    const tagSummary = b.tags?.length
+      ? ' [' + (b.tags.length > 3 ? b.tags.slice(0,3).join(' · ') + ' +' + (b.tags.length - 3) : b.tags.join(' · ')) + ']'
+      : '';
+    return option(b.binder_id, b.name + ' (' + b.page_rows + '×' + b.page_cols + '·' + b.pages + '页 · ' + (totals.get(b.binder_id) || 0) + '张)' + tagSummary);
+  }),
     option('pool','未入册牌仓 (pool)'),option('decks','套牌池 (decks)'),option('all','全部馆藏 (all)'));
   $('binder-select').value = scope; $('scope-title').textContent = scopeName(scope);
+  const activeBinderTags = binderBy(scope)?.tags || [];
+  window.MTGTags?.renderTagBadges($('scope-tags'), activeBinderTags, { el });
+  $('scope-tags').hidden = !activeBinderTags.length;
   $('new-binder').disabled = !canEdit();
   $('add-card').disabled = !canEdit() || scope === 'decks';
   $('decks-pool-notice').hidden = $('deck-status-row').hidden = scope !== 'decks';
@@ -858,11 +899,22 @@ function show(id) { if (!$(id).open) $(id).showModal(); }
 function num(id) { return Number($(id).value); }
 
 let editingBinder, editingBinderBase;
+function syncPurposeSelect(selectEl, currentPurpose) {
+  const presets = window.MTGTags?.PURPOSE_PRESETS || ['自用','交换','展示'];
+  const opts = [['','未设置'],...presets.map(p => [p,p])];
+  if (currentPurpose && !presets.includes(currentPurpose)) opts.push([currentPurpose,currentPurpose]);
+  selectEl.replaceChildren(...opts.map(([val,label]) => option(val,label)));
+  selectEl.value = currentPurpose || '';
+}
 function openBinder(b) {
   if (!canEdit()) return;
   editingBinder = b; editingBinderBase = captureServerBase();
   $('binder-heading').textContent = b ? '牌册设置' : '新建牌册';
   $('binder-name').value = b?.name || ''; $('binder-notes').value = b?.notes || '';
+  const structured = window.MTGTags.splitStructuredTags(b?.tags || [], ['用途','位置']);
+  syncPurposeSelect($('binder-purpose'), structured.values.用途);
+  $('binder-location').value = structured.values.位置;
+  $('binder-tags').value = window.MTGTags.formatExtraTags(structured.extra);
   $('rows').value = b?.page_rows || 3; $('cols').value = b?.page_cols || 3; $('pages').value = b?.pages || 20;
   $('layout').value = 'preserve'; $('overflow').value = 'reject';
   $('delete-binder').hidden = $('layout-controls').hidden = !b;
@@ -910,15 +962,27 @@ $('binder-form').onsubmit = e => {
   const values = {name:$('binder-name').value.trim(),page_rows:num('rows'),page_cols:num('cols'),pages:num('pages'),notes:$('binder-notes').value};
   if (!validFormat()) { capacityWarning(); return; }
   if (!values.name || (capacityWarning() && $('overflow').value === 'reject')) return;
+  let tags;
+  try {
+    tags = window.MTGTags.buildTagsFromForm({
+      kv:{用途:$('binder-purpose').value,位置:$('binder-location').value},
+      extraText:$('binder-tags').value,
+    });
+  } catch (err) {
+    $('capacity-warning').textContent = err.message;
+    return;
+  }
   const b = editingBinder;
   if (b) {
     const changes = Object.fromEntries(Object.entries(values).filter(([k,v]) => b[k] !== v));
+    if (!same(b.tags || [],tags)) changes.tags = tags;
     if (Object.keys(changes).length || $('layout').value === 'reflow') {
       if (['page_rows','page_cols','pages'].some(k => k in changes) || $('layout').value === 'reflow')
         Object.assign(changes,{layout_mode:$('layout').value,overflow:$('overflow').value});
       stage([{op:'update_binder',binder_id:b.binder_id,...changes}],null,editingBinderBase);
     }
   } else {
+    if (tags.length) values.tags = tags;
     const id = tempId('bd'); stage([{op:'create_binder',tmp_id:id,...values}],null,editingBinderBase); focusScope(id);
   }
   $('binder-modal').close();
@@ -986,6 +1050,9 @@ function openEntry(row, dest, baseCtx = null) {
   $('entry-heading').textContent = row ? '编辑牌张' : '添加牌张'; $('entry-error').textContent = '';
   $('entry-name').value = row?.en_name || ''; $('entry-name').readOnly = !!row; $('suggestions').replaceChildren();
   $('qty').value = row?.qty || 1; $('note').value = row?.note || '';
+  const structured = window.MTGTags.splitStructuredTags(row?.tags || [], ['位置']);
+  $('entry-tag-location').value = structured.values.位置;
+  $('entry-tags').value = window.MTGTags.formatExtraTags(structured.extra);
   $('set-code').value = row?.set_code || ''; $('collector-number').value = row?.collector_number || '';
   choices('lang',langs,row?.lang); choices('finish',finishes,row?.finish); printingChanged();
   const at = dest || row || (binderBy(scope) ? {binder_id:scope,page:pageNumber,pocket:1} : pool);
@@ -1035,16 +1102,27 @@ $('entry-form').onsubmit = e => {
   const set_code = $('set-code').value.trim().toLowerCase() || null, collector_number = $('collector-number').value.trim() || null;
   if (!!set_code !== !!collector_number) { $('entry-error').textContent = '请同时填写系列代码和收藏编号，或清除版本。'; return; }
   const fields = {qty:num('qty'),set_code,collector_number,lang:$('lang').value,finish:$('finish').value,note:$('note').value};
+  let tags;
+  try {
+    tags = window.MTGTags.buildTagsFromForm({
+      kv:{位置:$('entry-tag-location').value},
+      extraText:$('entry-tags').value,
+    });
+  } catch (err) {
+    $('entry-error').textContent = err.message;
+    return;
+  }
   const loc = entryDestination(), row = editingEntry, ops = [];
   if (row) {
     const changes = Object.fromEntries(Object.entries(fields).filter(([k,v]) => row[k] !== v));
+    if (!same(row.tags || [],tags)) changes.tags = tags;
     if (Object.keys(changes).length) {
       if (['set_code','collector_number','lang','finish'].some(k => k in changes))
         Object.assign(changes,{en_name:row.en_name,set_code,collector_number,lang:fields.lang,finish:fields.finish});
       ops.push({op:'update_entry',entry_id:row.entry_id,...changes});
     }
     if (!inSlot(row,loc)) ops.push({op:'move_entry',entry_id:row.entry_id,...loc});
-  } else ops.push({op:'add_entry',tmp_id:tempId('be'),en_name:chosenCard.en_name,...fields,...loc});
+  } else ops.push({op:'add_entry',tmp_id:tempId('be'),en_name:chosenCard.en_name,...fields,...(tags.length ? {tags} : {}),...loc});
   const metadata = Object.fromEntries(Object.entries(chosenCard).filter(([key,value]) =>
     ['zh_name','color_identity','cmc','type_line','mana_cost','primary_category','is_game_changer','image_url_en','image_url_zh','separate_images'].includes(key) && value != null));
   stage(ops,metadata,editingEntryBase);
@@ -1218,6 +1296,7 @@ function describeItem({op,pocket}) {
   if (op.qty !== undefined) values.push('×' + op.qty);
   if ('set_code' in op) values.push(printOf(op));
   if ('note' in op) values.push('备注「' + op.note + '」');
+  if ('tags' in op) values.push(op.tags?.length ? '标签「' + op.tags.join('、') + '」' : '清空标签');
   if ('page_rows' in op || 'page_cols' in op || 'pages' in op) {
     const b = {...binderBy(op.binder_id),...op};
     values.push(b.page_rows + '×' + b.page_cols + ' · ' + b.pages + ' 页');
@@ -1330,7 +1409,10 @@ function showSaveItems() {
         if (key === 'entry' || key === 'binder') {
           if (!current) row.append(el('p', key === 'entry' ? '该条目已删除。保留修改会恢复条目，原牌册不存在时放入未入册牌仓。' : '该牌册已删除。保留修改会按原规格恢复牌册。'));
           else for (const [field,value] of Object.entries(current)) {
-            if (previous?.[field] !== value) row.append(el('p',field + '：' + (previous?.[field] ?? '—') + ' → ' + (value ?? '—')));
+            if (!same(previous?.[field], value)) {
+              const fmt = v => Array.isArray(v) ? (v.join('、') || '无') : (v ?? '—');
+              row.append(el('p',field + '：' + fmt(previous?.[field]) + ' → ' + fmt(value)));
+            }
           }
         } else if (key === 'nameOwner' && current) {
           const label = el('label','名称已被使用，请改名以保留草稿。'), input = el('input');

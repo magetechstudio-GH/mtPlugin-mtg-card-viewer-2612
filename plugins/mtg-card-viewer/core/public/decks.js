@@ -138,6 +138,7 @@ function matches(c) {
   const status = displayStatus(c);
   if (search && ![c.en_name,c.zh_name,c.collector_number,
     ...(c.printings || []).flatMap(p => [p.set_code,p.collector_number,p.lang,p.finish,printingLabel(p)]),
+    ...(c.binder_entries || []).flatMap(e => e.tags || []),
     ...(status === 'in_binder' ? binderLocationGroups(c.binder_entries).flatMap(g => [g.binder_name, g.label]) : [])]
     .some(s => s?.toLowerCase().includes(search))) return false;
   if ($('category').value && c.note_section_label !== $('category').value) return false;
@@ -363,6 +364,9 @@ function drawOverview() {
   manaSymbols.renderColorIdentity($('deck-colors'), colors);
   $('byline').textContent = [d.author, !colors && d.colors, d.bracket, d.group_tag].filter(Boolean).join(' · ');
   $('byline').title = $('byline').textContent;
+  const deckTags = Array.isArray(d.tags) ? d.tags : [];
+  window.MTGTags?.renderTagBadges($('deck-tags'), deckTags, { el });
+  $('deck-tags').hidden = !deckTags.length;
   commanderNodes.clear();
   $('commanders').replaceChildren(...data.cards.filter(c => c.role === 'commander').map(c => {
     const b = el('button', '主将');
@@ -580,6 +584,9 @@ function clearOverview() {
   $('deck-title').textContent = '选择套牌';
   $('deck-select').title = '切换套牌';
   $('byline').title = $('byline').textContent = '';
+  $('deck-tags').replaceChildren();
+  $('deck-tags').hidden = true;
+  $('edit-deck-tags').hidden = true;
   $('deck-colors').replaceChildren();
   commanderNodes.clear();
   $('commanders').replaceChildren();
@@ -706,7 +713,7 @@ function hasActiveFilters() {
   return Boolean($('search').value.trim() || $('category').value || $('color').value || manaFilter || gcOnly || selectedStatuses.size);
 }
 function syncExportButton() {
-  $('export-text').disabled = hiddenPage || !data?.deck || swapModal.open || deckSaving;
+  $('export-text').disabled = hiddenPage || !data?.deck || swapModal.open || deckTagsModal?.open || deckSaving;
 }
 $('export-text').onclick = () => {
   if (!data?.deck || isDeckEditBusy()) return;
@@ -807,13 +814,14 @@ exportModal.onclose = () => {
 exportModal.onclick = e => { if (e.target === exportModal) exportModal.close(); };
 $('export-dismiss').onclick = () => exportModal.close();
 
-const editModal = $('slot-edit-modal'), swapModal = $('swap-modal');
+const editModal = $('slot-edit-modal'), swapModal = $('swap-modal'), deckTagsModal = $('deck-tags-modal');
 const canEditDeck = () => Boolean(data?.deck?.is_owner_deck) &&
   !data?.migration_required && Boolean(data?.deck_edit_revision);
 let previewSeq = 0, frozenPreview = null, deckSaving = false;
+let deckTagsPreviewSeq = 0, frozenDeckTagsPreview = null, deckTagsRefreshing = false;
 let pendingFocusDeckId = '', editBlock = '', slotCatalog = [], catalogSeq = 0;
 const pendingDeckRefreshes = new Set();
-function isDeckEditBusy() { return Boolean(editModal?.open || swapModal?.open || deckSaving); }
+function isDeckEditBusy() { return Boolean(editModal?.open || swapModal?.open || deckTagsModal?.open || deckSaving); }
 function syncEditVisibility() {
   singleton?.busyChanged();
   connection.updateStreamVisibility();
@@ -823,10 +831,13 @@ function syncDeckAccess() {
   const banner = $('readonly-mode-banner');
   banner.textContent = data?.migration_required ? '当前牌册数据库为旧版 Schema，请在终端执行迁移后再编辑' : '';
   banner.hidden = !banner.textContent;
-  $('open-swap').hidden = !canEditDeck();
-  $('open-swap').disabled = !canEditDeck() || swapModal.open || deckSaving;
-  $('edit-slot').hidden = !canEditDeck() || !selectedSlot;
-  $('swap-slot').hidden = !canEditDeck() || !selectedSlot || selectedSlot.role !== 'main';
+  const editable = canEditDeck();
+  $('open-swap').hidden = !editable;
+  $('open-swap').disabled = !editable || swapModal.open || deckTagsModal?.open || deckSaving;
+  $('edit-deck-tags').hidden = !editable;
+  $('edit-deck-tags').disabled = !editable || isDeckEditBusy();
+  $('edit-slot').hidden = !editable || !selectedSlot;
+  $('swap-slot').hidden = !editable || !selectedSlot || selectedSlot.role !== 'main';
 }
 const sources = {
   genuine: [['binder','从牌册取出'], ['new','新购入']],
@@ -1081,8 +1092,8 @@ function editErrorMessage(error, reason) {
 function blockEdit(code) {
   if (['VAULT_CONFLICT','EXTERNAL_DRIFT','VAULT_WRITE_TIMEOUT','VIEWER_TOKEN_INVALID'].includes(code)) {
     editBlock = code;
-    $('slot-refresh').hidden = code === 'VIEWER_TOKEN_INVALID';
-    $('slot-reload').hidden = code !== 'VIEWER_TOKEN_INVALID';
+    $('slot-refresh').hidden = $('deck-tags-refresh').hidden = code === 'VIEWER_TOKEN_INVALID';
+    $('slot-reload').hidden = $('deck-tags-reload').hidden = code !== 'VIEWER_TOKEN_INVALID';
   }
 }
 function slotError(error) {
@@ -1114,6 +1125,8 @@ function setDeckSaving(value) {
   deckSaving = value;
   syncSlotControls();
   syncSwapControls();
+  syncDeckTagsControls();
+  $('edit-deck-tags').disabled = !canEditDeck() || isDeckEditBusy();
   syncEditVisibility();
 }
 $('slot-confirm').onclick = async () => {
@@ -1150,6 +1163,186 @@ editModal.onclose = () => {
   if (editModal.open) return;
   ++catalogSeq;
   invalidatePreview();
+  $('edit-deck-tags').disabled = !canEditDeck() || isDeckEditBusy();
+  syncEditVisibility();
+  flushSlotEvents();
+};
+
+function syncDeckTagsControls() {
+  const busy = deckSaving || deckTagsRefreshing;
+  const blocked = busy || Boolean(editBlock) || !canEditDeck() || connection.conflict;
+  $('deck-tags-fields').disabled = $('deck-tags-dismiss').disabled = $('deck-tags-refresh').disabled = busy;
+  $('deck-tags-preview').disabled = blocked;
+  $('deck-tags-confirm').disabled = blocked || !frozenDeckTagsPreview;
+  $('deck-tags-refresh').hidden = !editBlock || editBlock === 'VIEWER_TOKEN_INVALID';
+  $('deck-tags-reload').hidden = editBlock !== 'VIEWER_TOKEN_INVALID';
+}
+function invalidateDeckTagsPreview() {
+  ++deckTagsPreviewSeq;
+  frozenDeckTagsPreview = null;
+  $('deck-tags-summary').replaceChildren();
+  $('deck-tags-summary').hidden = true;
+  if (!editBlock) $('deck-tags-feedback').textContent = '';
+  syncDeckTagsControls();
+}
+function populateDeckTagsForm(tags = []) {
+  const structured = window.MTGTags.splitStructuredTags(tags, ['牌盒', '位置', '用途']);
+  $('deck-tag-box').value = structured.values.牌盒;
+  $('deck-tag-location').value = structured.values.位置;
+  const presets = window.MTGTags.PURPOSE_PRESETS || ['自用', '交换', '展示'];
+  const purposeOpts = [['', '未设置'], ...presets.map(p => [p, p])];
+  if (structured.values.用途 && !presets.includes(structured.values.用途)) {
+    purposeOpts.push([structured.values.用途, structured.values.用途]);
+  }
+  slotOptions('deck-tag-purpose', purposeOpts);
+  $('deck-tag-purpose').value = structured.values.用途 || '';
+  $('deck-tags-extra').value = window.MTGTags.formatExtraTags(structured.extra);
+}
+function showDeckTagsPreview(previewData) {
+  const { payload, summary, warnings } = previewData;
+  const box = $('deck-tags-summary');
+  box.replaceChildren(el('h3', '标签变更预演'));
+  const before = Array.isArray(summary?.tags_before) ? summary.tags_before : (data?.deck?.tags || []);
+  const after = Array.isArray(summary?.tags_after) ? summary.tags_after : (payload?.tags || []);
+  box.append(
+    el('p', '变更前 · ' + (before.length ? before.join('、') : '无标签')),
+    el('p', '变更后 · ' + (after.length ? after.join('、') : '清空全部标签')),
+  );
+  for (const warning of warnings || []) box.append(el('p', warning, 'slot-warning'));
+  box.hidden = false;
+  box.scrollIntoView?.({ block: 'nearest' });
+}
+function deckTagsError(error) {
+  blockEdit(error.code);
+  invalidateDeckTagsPreview();
+  $('deck-tags-feedback').textContent = editErrorMessage(error);
+}
+$('edit-deck-tags').onclick = () => {
+  if (!canEditDeck() || isDeckEditBusy() || modal.open || exportModal.open) return;
+  $('deck-tags-context').textContent = [data.deck.title, data.deck.deck_id].filter(Boolean).join(' · ');
+  populateDeckTagsForm(data.deck.tags || []);
+  invalidateDeckTagsPreview();
+  if (editBlock) $('deck-tags-feedback').textContent = '请先刷新并核对最新数据';
+  deckTagsModal.showModal();
+  syncDeckAccess();
+  syncExportButton();
+  syncEditVisibility();
+};
+for (const id of ['deck-tag-box', 'deck-tag-location', 'deck-tags-extra']) {
+  $(id).oninput = invalidateDeckTagsPreview;
+}
+$('deck-tag-purpose').onchange = invalidateDeckTagsPreview;
+$('deck-tags-preview').onclick = async () => {
+  if (deckSaving || deckTagsRefreshing || editBlock || !deckTagsModal.open || !canEditDeck()) return;
+  invalidateDeckTagsPreview();
+  const seq = deckTagsPreviewSeq, deckId = data.deck.deck_id;
+  try {
+    const tags = window.MTGTags.buildTagsFromForm({
+      kv: {
+        牌盒: $('deck-tag-box').value,
+        位置: $('deck-tag-location').value,
+        用途: $('deck-tag-purpose').value,
+      },
+      extraText: $('deck-tags-extra').value,
+    });
+    const payload = { op: 'update_tags', deck_id: deckId, expected_revision: data.deck_edit_revision, tags };
+    $('deck-tags-feedback').textContent = '正在预演…';
+    const res = await api('decks/apply', {}, { ...payload, dry_run: true });
+    if (seq !== deckTagsPreviewSeq || !deckTagsModal.open || data?.deck?.deck_id !== deckId) return;
+    frozenDeckTagsPreview = {
+      payload: res.normalized_payload || { op: 'update_tags', deck_id: deckId, tags },
+      expected_revision: payload.expected_revision,
+      summary: res.summary || {},
+      warnings: res.warnings || [],
+    };
+    showDeckTagsPreview(frozenDeckTagsPreview);
+    $('deck-tags-feedback').textContent = '';
+    syncDeckTagsControls();
+  } catch (error) {
+    if (seq === deckTagsPreviewSeq && deckTagsModal.open) deckTagsError(error);
+  }
+};
+$('deck-tags-confirm').onclick = async () => {
+  if (!frozenDeckTagsPreview || deckSaving || deckTagsRefreshing || !deckTagsModal.open || editBlock || !canEditDeck()) return;
+  const { payload, expected_revision } = frozenDeckTagsPreview;
+  const seq = deckTagsPreviewSeq, deckId = data.deck.deck_id;
+  const saveToken = ++activeSaveToken;
+  let failure, succeeded = false;
+  setDeckSaving(true);
+  $('deck-tags-feedback').textContent = '正在写入…';
+  try {
+    await api('decks/apply', {}, { ...payload, expected_revision, dry_run: false, skip_enrich: true });
+    succeeded = true;
+    if (seq === deckTagsPreviewSeq && deckTagsModal.open && data?.deck?.deck_id === deckId) {
+      deckTagsModal.close();
+      const refreshSeq = ++deckSeq;
+      pendingBinderRefresh = false;
+      clearTimeout(timer);
+      try {
+        const result = await api('deck', { id: deckId });
+        if (refreshSeq === deckSeq) {
+          if (!result.deck) throw Error('项目尚未建册');
+          const cachedDeck = decks.find(d => String(d.deck_id) === String(deckId));
+          if (cachedDeck && Array.isArray(result.deck.tags)) cachedDeck.tags = [...result.deck.tags];
+          applyDeck(result, refreshSeq, false);
+          $('deck-status').textContent = '套牌标签已更新';
+        }
+      } catch (readErr) {
+        if (refreshSeq === deckSeq) {
+          $('deck-status').textContent = '已写入，刷新失败 · ' + readErr.message;
+          $('edit-deck-tags').hidden = $('open-swap').hidden = true;
+        }
+      }
+    } else {
+      pendingDeckRefreshes.add(deckId);
+      if (data?.deck?.deck_id === deckId) pendingBinderRefresh = true;
+    }
+  } catch (error) {
+    if (seq === deckTagsPreviewSeq && deckTagsModal.open) failure = error;
+  } finally {
+    if (activeSaveToken === saveToken) setDeckSaving(false);
+    if (failure && seq === deckTagsPreviewSeq && deckTagsModal.open) deckTagsError(failure);
+    if (succeeded || !failure) flushSlotEvents();
+  }
+};
+$('deck-tags-refresh').onclick = async () => {
+  if (deckTagsRefreshing || deckSaving || !deckTagsModal.open) return;
+  deckTagsRefreshing = true;
+  invalidateDeckTagsPreview();
+  const seq = ++deckSeq;
+  pendingBinderRefresh = false;
+  clearTimeout(timer);
+  $('deck-tags-feedback').textContent = '正在刷新…';
+  try {
+    const result = await api('deck', { id: data.deck.deck_id });
+    if (seq !== deckSeq || !deckTagsModal.open) return;
+    if (!result.deck) throw Error('项目尚未建册');
+    applyDeck(result, seq, false);
+    if (!canEditDeck()) {
+      deckTagsModal.close();
+      $('deck-status').textContent = '该套牌已不可编辑';
+      return;
+    }
+    $('deck-tags-feedback').textContent = '已刷新最新数据，请核对标签后重新预演';
+  } catch (error) {
+    if (seq === deckSeq && deckTagsModal.open) deckTagsError(error);
+  } finally {
+    if (seq === deckSeq) {
+      deckTagsRefreshing = false;
+      syncDeckTagsControls();
+    }
+  }
+};
+$('deck-tags-reload').onclick = $('slot-reload').onclick;
+$('deck-tags-dismiss').onclick = () => { if (!deckSaving && !deckTagsRefreshing) deckTagsModal.close(); };
+deckTagsModal.oncancel = event => { if (deckSaving || deckTagsRefreshing) event.preventDefault(); };
+deckTagsModal.onclose = () => {
+  if (deckTagsModal.open) return;
+  deckTagsRefreshing = false;
+  invalidateDeckTagsPreview();
+  $('edit-deck-tags').disabled = !canEditDeck() || isDeckEditBusy();
+  $('open-swap').disabled = !canEditDeck() || swapModal.open || deckTagsModal.open || deckSaving;
+  syncExportButton();
   syncEditVisibility();
   flushSlotEvents();
 };
@@ -1952,6 +2145,7 @@ function syncSwapPicking() {
   $('deck-select').disabled = $('reload').disabled = locked;
   $('commanders').inert = $('tactics-panel').inert = locked;
   $('open-swap').disabled = locked || !canEditDeck();
+  $('edit-deck-tags').disabled = !canEditDeck() || isDeckEditBusy();
   syncExportButton();
   for (const [slot, button] of tileNodes) {
     const main = slot.role === 'main';
@@ -2783,7 +2977,7 @@ function applyDeck(result, seq, changed) {
   data = result;
   if (result?.deck?.deck_id) pendingDeckRefreshes.delete(result.deck.deck_id);
   editBlock = '';
-  $('slot-refresh').hidden = $('slot-reload').hidden = true;
+  $('slot-refresh').hidden = $('slot-reload').hidden = $('deck-tags-refresh').hidden = $('deck-tags-reload').hidden = true;
   syncDeckAccess();
   syncExportButton();
   failed.clear();
@@ -2797,7 +2991,7 @@ async function refreshOpenSlot(saved, swapMeta = null) {
   try {
     const result = await api('deck', { id:data.deck.deck_id });
     if (seq !== deckSeq || (editing && !editModal.open)) return;
-    if (!editing && (editModal.open || swapModal.open)) {
+    if (!editing && (editModal.open || swapModal.open || deckTagsModal.open)) {
       pendingBinderRefresh = true;
       if (data?.deck?.deck_id) pendingDeckRefreshes.add(data.deck.deck_id);
       return;
@@ -2848,7 +3042,7 @@ async function refreshOpenSlot(saved, swapMeta = null) {
     if (editModal.open) slotError(error);
     else {
       $('deck-status').textContent = (saved ? '已写入，刷新失败 · ' : '') + error.message;
-      if (saved) $('edit-slot').hidden = $('swap-slot').hidden = true;
+      if (saved) $('edit-slot').hidden = $('swap-slot').hidden = $('edit-deck-tags').hidden = true;
     }
   }
 }
@@ -2993,7 +3187,7 @@ function clearRefreshes() {
   syncRefreshButton();
 }
 async function openCard(name, refresh = false, slot) {
-  if (swapModal.open) return;
+  if (swapModal.open || deckTagsModal.open) return;
   syncSingleLink(name);
   if (!refresh) selectedSlot = slot || data?.cards.find(c => c.en_name === name);
   syncDeckAccess();
@@ -3162,6 +3356,8 @@ function onSuspend() {
   deckSaving = false;
   invalidatePreview();
   if (editModal.open) editModal.close();
+  invalidateDeckTagsPreview();
+  if (deckTagsModal.open) deckTagsModal.close();
   swapImages.clear();
   invalidateSwapPreview();
   if (swapModal.open) swapModal.close();
@@ -3192,10 +3388,15 @@ const singleton = window.MTGViewerSingleton?.createController({
 const navigationGuard = {
   canNavigateSameWindow: () => !isDeckEditBusy(),
   onSameWindowBlocked() {
-    const message = swapModal.open ? '请先完成或关闭换牌弹窗，再切换页面' : '请先完成或关闭当前槽位调整弹窗，再切换页面';
+    const message = swapModal.open
+      ? '请先完成或关闭换牌弹窗，再切换页面'
+      : deckTagsModal.open
+        ? '请先完成或关闭标签编辑弹窗，再切换页面'
+        : '请先完成或关闭当前槽位调整弹窗，再切换页面';
     if (swapModal.open) $('swap-feedback').textContent = message;
     $('deck-status').textContent = message;
     if (editModal.open) $('slot-feedback').textContent = message;
+    if (deckTagsModal.open) $('deck-tags-feedback').textContent = message;
   },
 };
 // Embedded viewers use native links instead of the popup fallback.

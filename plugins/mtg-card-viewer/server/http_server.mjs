@@ -12,7 +12,7 @@ const csp = "default-src 'self'; img-src 'self' blob: data:; style-src 'self' 'u
 const assets = new Map([['/styles.css', 'text/css'], ['/app.js', 'application/javascript'],
   ['/binder_pockets.js', 'application/javascript'], ['/binder_motion.js', 'application/javascript'],
   ['/mana_symbols.js', 'application/javascript'], ['/keyword_tooltips.js', 'application/javascript'],
-  ['/card_detail.js', 'application/javascript'],
+  ['/card_detail.js', 'application/javascript'], ['/tag_utils.js', 'application/javascript'],
   ['/viewer_fullscreen.js', 'application/javascript'],
   ['/viewer_connection.js', 'application/javascript'], ['/viewer_singleton.js', 'application/javascript'], ['/binders.css', 'text/css'], ['/binders.js', 'application/javascript'], ['/decks.css', 'text/css'], ['/decks.js', 'application/javascript']]);
 const asset = path => new URL('../core/public' + path, import.meta.url);

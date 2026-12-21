@@ -210,11 +210,11 @@ class BinderTest(unittest.TestCase):
                     self.assertEqual(tree(self.repo), before)
                 result = self.call("schema", "migrate", "--apply")
                 saved = Path(result["backup_path"])
-                self.assertRegex(saved.name, r"^pre-v5-.+\.sqlite3$")
+                self.assertRegex(saved.name, r"^pre-v6-.+\.sqlite3$")
                 self.assertEqual(hashlib.sha256(saved.read_bytes()).hexdigest(), result["backup_sha256"])
                 with closing(db.connect(saved)) as conn:
                     self.assertEqual(db.meta(conn, "schema_version"), version)
-                self.assertEqual(json.loads((self.repo / CONFIG_NAME).read_bytes())["engine_min_version"], "5")
+                self.assertEqual(json.loads((self.repo / CONFIG_NAME).read_bytes())["engine_min_version"], "6")
                 entries = self.call("binder", "show", "--all")["entries"]
                 self.assertEqual([r["entry_id"] for r in entries], ids)
                 self.assertTrue(all((r["binder_id"], r["page"], r["pocket"]) == (None, None, None) for r in entries))
@@ -454,7 +454,7 @@ class BinderTest(unittest.TestCase):
         nfd_name = "E\u0301owyn, Shieldmaiden"
         with closing(db.connect(p.db)) as conn:
             conn.execute("PRAGMA foreign_keys=OFF")
-            conn.executescript("DROP TABLE binder_entries; DROP TABLE binders;")
+            conn.executescript("DROP TABLE vault_tags; DROP TABLE binder_entries; DROP TABLE binders;")
             stamp = db.now()
             conn.execute("INSERT INTO cards(en_name,zh_name,mana_cost,color_identity,primary_category,binder_bucket,updated_at) "
                          "VALUES (?,?,?,?,?,?,?)", (nfd_name, "伊奥温", "{2}{U}{R}{W}", "WUR", "生物", "多色", stamp))
@@ -464,7 +464,7 @@ class BinderTest(unittest.TestCase):
             conn.commit()
         self.assertEqual(self.call("schema", "migrate", "--dry-run")["blocking_issues"], [])
         migrated = self.call("schema", "migrate", "--apply")
-        self.assertEqual(migrated["schema_version"], "5")
+        self.assertEqual(migrated["schema_version"], "6")
         self.assertEqual(self.call("audit")["errors"], [])
         nfd_entry = next(e for e in self.call("binder", "show", "--pool")["entries"] if e["en_name"] == nfd_name)
         self.apply(dict(op="update_entry", entry_id=nfd_entry["entry_id"], qty=2))

@@ -153,7 +153,7 @@ test('真实 stdio 初始化、链接、建册与库存变化，原面板及项�
   }
   engine(['init']);
   const after = await client.call('mtg_vault_status');
-  assert.equal(after.vault_schema_version, '5'); assert.equal(after.migration_required, false);
+  assert.equal(after.vault_schema_version, '6'); assert.equal(after.migration_required, false);
   assert.equal(after.project_id,before.project_id); assert.equal(after.viewer_url,before.viewer_url);
   assert.equal(after.workspace_dir,repo); assert.equal(after.workspace_confirmation_required,false);
   assert.equal(after.vault_initialized,true); assert.equal(after.vault_mode,'project');
@@ -677,9 +677,9 @@ test('roots/list 尚未回复，SIGTERM 不等请求超时或 stdin 关闭', { t
   assert.deepEqual(lifecycle(env).map(row => row.event), ['start', 'initialize', 'signal', 'exit']);
 });
 
-async function waitForFile(file) {
+async function waitForFile(file, nonEmpty = false) {
   for (let i = 0; i < 300; i++) {
-    if (existsSync(file)) return;
+    if (existsSync(file) && (!nonEmpty || statSync(file).size > 0)) return;
     await delay(10);
   }
   assert.fail('未收到测试标记 ' + file);
@@ -699,7 +699,7 @@ test('端口退避中关闭 stdin，取消监听且不误报预热或 HTTP 故�
       return listen.call(this, port, ...args);
     };` });
   await client.init();
-  await waitForFile(trace);
+  await waitForFile(trace, true);
   const start = performance.now();
   client.proc.stdin.end();
   assert.deepEqual(await client.exit, [0, null]);
@@ -1252,7 +1252,7 @@ test('探测监听成功后观察回退地址，关闭探测并保留原连接',
   const held = join(tmp, 'held'), discarded = join(tmp, 'discarded');
   const client = openClient(t, { cwd: tmp, env: { ...env, CODEBUDDY_PROJECT_DIR: repo }, preload: `
     import { Server } from 'node:http';
-    import { writeFileSync } from 'node:fs';
+    import { renameSync, writeFileSync } from 'node:fs';
     const listen = Server.prototype.listen;
     let deliver;
     Server.prototype.listen = function(port, ...args) {
@@ -1266,7 +1266,11 @@ test('探测监听成功后观察回退地址，关闭探测并保留原连接',
         });
       } else if (deliver) {
         this.once('listening', () => {
-          this.once('close', () => writeFileSync(${JSON.stringify(discarded)}, String(port)));
+          this.once('close', () => {
+            const staging = ${JSON.stringify(discarded + '.tmp')};
+            writeFileSync(staging, String(port));
+            renameSync(staging, ${JSON.stringify(discarded)});
+          });
           // Let bind finish its abort check and startHttp resolve before reclaim resumes.
           queueMicrotask(() => queueMicrotask(deliver));
         });
@@ -1281,7 +1285,7 @@ test('探测监听成功后观察回退地址，关闭探测并保留原连接',
   await waitForFile(held);
   blocker.server.close();
   assert.equal((await pending).status, 200);
-  await waitForFile(discarded);
+  await waitForFile(discarded, true);
   assert.equal(Number(readFileSync(discarded, 'utf8')), preferredPort(project));
   const replacement = createServer();
   t.after(() => replacement.close());

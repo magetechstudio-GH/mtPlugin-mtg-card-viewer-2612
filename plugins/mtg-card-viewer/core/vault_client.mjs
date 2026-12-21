@@ -374,7 +374,8 @@ export class VaultClient {
     await this.refreshing;
     const changed = decks.some(d => {
       const old = this.decks.get(d.deck_id);
-      return !old || ['updated_at', 'title', 'author', 'is_owner_deck'].some(key => old[key] !== d[key]);
+      return !old || ['updated_at', 'title', 'author', 'is_owner_deck'].some(key => old[key] !== d[key])
+        || JSON.stringify(old.tags || []) !== JSON.stringify(d.tags || []);
     });
     if (!this.ok || changed || (complete && this.decks.size !== decks.length)) await this.refresh();
     this.requireDictionary();

@@ -5,7 +5,7 @@ from .colors import CANONICAL_IDENTITY
 from .config import GC, UNLIMITED, LIMITS
 from .db import rows
 from .formats import normalize_slot_note
-from . import binders, printings
+from . import binders, printings, tags as vault_tags
 
 
 def validate_all(conn):
@@ -119,4 +119,49 @@ def validate_all(conn):
         EXCEPT SELECT en_name,set_code,collector_number FROM deck_card_printings
         EXCEPT SELECT en_name,set_code,collector_number FROM item_printings
         EXCEPT SELECT en_name,set_code,collector_number FROM binder_entries WHERE set_code IS NOT NULL""")
+    check("ORPHAN_TAG", """SELECT t.entity_type, t.entity_id, t.tag FROM vault_tags t
+        WHERE (t.entity_type='binder' AND NOT EXISTS (SELECT 1 FROM binders b WHERE b.binder_id=t.entity_id))
+           OR (t.entity_type='entry' AND NOT EXISTS (SELECT 1 FROM binder_entries e WHERE e.entry_id=t.entity_id))
+           OR (t.entity_type='deck' AND NOT EXISTS (SELECT 1 FROM decks d WHERE d.deck_id=t.entity_id))
+        ORDER BY t.entity_type, t.entity_id, t.sort_order, t.tag""")
+    check("FRIEND_DECK_TAG", """SELECT t.entity_id AS deck_id, t.tag FROM vault_tags t
+        JOIN decks d ON t.entity_type='deck' AND d.deck_id=t.entity_id
+        WHERE d.is_owner_deck != 1
+        ORDER BY t.entity_id, t.sort_order, t.tag""")
+    tags_by_entity = {}
+    for row in rows(conn, "SELECT * FROM vault_tags ORDER BY entity_type, entity_id, sort_order, tag"):
+        tags_by_entity.setdefault((row["entity_type"], row["entity_id"]), []).append(row)
+    for (etype, eid), group in tags_by_entity.items():
+        valid_group = etype in vault_tags.ENTITY_TYPES and 0 < len(group) <= vault_tags.MAX_TAGS_PER_ENTITY
+        seen_tags = set()
+        seen_single_keys = set()
+        for idx, row in enumerate(group):
+            if not valid_group:
+                break
+            if type(row["sort_order"]) is not int or row["sort_order"] != idx:
+                valid_group = False
+                break
+            if not isinstance(row["created_at"], str) or not row["created_at"].strip():
+                valid_group = False
+                break
+            try:
+                parsed = vault_tags.parse_tag(row["tag"])
+            except ValueError:
+                valid_group = False
+                break
+            if (parsed["tag"], parsed["key"], parsed["value"]) != (row["tag"], row["tag_key"], row["tag_value"]):
+                valid_group = False
+                break
+            folded = row["tag"].casefold()
+            if folded in seen_tags:
+                valid_group = False
+                break
+            seen_tags.add(folded)
+            if row["tag_key"] in vault_tags.SINGLE_VALUE_KEYS:
+                if row["tag_key"] in seen_single_keys:
+                    valid_group = False
+                    break
+                seen_single_keys.add(row["tag_key"])
+        if not valid_group:
+            errors.append({"code": "INVALID_TAG", "entity_type": etype, "entity_id": eid})
     return errors

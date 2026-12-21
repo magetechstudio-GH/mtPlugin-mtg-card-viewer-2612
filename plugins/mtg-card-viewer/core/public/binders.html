@@ -13,6 +13,7 @@
   <script src="/mana_symbols.js" defer></script>
   <script src="/keyword_tooltips.js" defer></script>
   <script src="/card_detail.js" defer></script>
+  <script src="/tag_utils.js" defer></script>
   <script src="/binder_motion.js" defer></script>
   <script src="/binder_pockets.js" defer></script>
   <script src="/binders.js" defer></script>
@@ -30,7 +31,7 @@
 <main>
   <p id="conflict" role="alert" hidden>该链接属于另一项目，请在当前对话重新打开</p>
   <p id="token-notice" class="notice" role="status" hidden>已重新连接本项目，刷新后可同步写入令牌。 <button id="token-reload" type="button">刷新页面同步令牌</button></p>
-  <p id="migration-banner" class="notice" hidden>当前牌库为 Schema v4，只读浏览已启用。请运行 schema migrate --apply 升级至 Schema v5 后编辑。</p>
+  <p id="migration-banner" class="notice" hidden>当前牌库为旧版 Schema，只读浏览已启用。请运行 schema migrate --apply 升级至最新 Schema 后编辑。</p>
   <p id="external-update-banner" class="notice" role="status" hidden>外部数据已更新，保存时将自动核对冲突</p>
   <p id="decks-pool-notice" class="notice" hidden>套牌池由「我的套牌」中正版、代牌与在途牌张实时同步，仅供浏览；如需调整请前往对应套牌页或使用 CLI。</p>
   <div class="binder-tools bar">
@@ -42,7 +43,7 @@
     <button id="add-card" disabled>＋ 添加牌张</button>
   </div>
   <div class="bar view-controls">
-    <h1 id="scope-title">我的牌册</h1><span id="scope-count"></span>
+    <h1 id="scope-title">我的牌册</h1><span id="scope-tags" class="bar tag-bar" hidden></span><span id="scope-count"></span>
     <input id="search" type="search" aria-label="搜索馆藏" placeholder="搜索牌名、版本、备注（/）">
     <button id="filter-toggle" aria-controls="filter-panel" aria-expanded="false">筛选</button>
     <label id="group-label"><select id="group" aria-label="分组"><option value="location">按位置/页码</option><option value="mana">按法术力值</option><option value="category">按类别</option><option value="color">按颜色</option><option value="flat">平铺</option></select></label>
@@ -70,6 +71,8 @@
   <h2 id="binder-heading">新建牌册</h2><label>名称<input id="binder-name" maxlength="64" required></label>
   <div class="bar" id="presets" aria-label="格位预设"></div>
   <div class="fields"><label>每页行数<input id="rows" type="number" required min="1" max="8"></label><label>每页列数<input id="cols" type="number" required min="1" max="8"></label><label>总页数<input id="pages" type="number" required min="1" max="200"></label></div>
+  <div class="fields"><label>用途<select id="binder-purpose"><option value="">未设置</option><option value="自用">自用</option><option value="交换">交换</option><option value="展示">展示</option></select></label><label>存放位置<input id="binder-location" maxlength="50" placeholder="如：书架第二层"></label></div>
+  <label>其他标签<input id="binder-tags" maxlength="300" placeholder="逗号分隔，如：高价值, 比赛携带"></label>
   <label>备注<input id="binder-notes" maxlength="500"></label>
   <div id="layout-controls"><label>布局<select id="layout"><option value="preserve">保留页码和格号</option><option value="reflow">按序整格重排</option></select></label>
     <label>超出容量<select id="overflow"><option value="reject">禁止缩容</option><option value="pool">超界牌移回未入册牌仓</option></select></label></div>
@@ -84,7 +87,9 @@
   <div class="fields"><label>语言<select id="lang"></select></label><label>工艺<select id="finish"></select></label></div>
   <label>放入位置<select id="dest"></select></label>
   <div id="coordinates" class="fields"><label>页码<input id="entry-page" type="number" min="1"></label><label>格位<input id="entry-pocket" type="number" min="1"></label></div>
-  <p id="occupants"></p><label>条目备注<input id="note" maxlength="300"></label><p id="entry-error" role="alert"></p>
+  <p id="occupants"></p><label>条目备注<input id="note" maxlength="300"></label>
+  <div class="fields"><label>条目位置标签<input id="entry-tag-location" maxlength="50" placeholder="可选，如：展示框"></label><label>条目标签<input id="entry-tags" maxlength="300" placeholder="逗号分隔，如：品相:NM, 签名"></label></div>
+  <p id="entry-error" role="alert"></p>
   <div class="bar"><button type="submit">加入草稿</button><button type="button" data-close="entry-modal">取消</button></div>
 </form></dialog>
 <dialog id="slot-modal" aria-labelledby="slot-heading">
