@@ -1072,6 +1072,75 @@ class VaultTest(unittest.TestCase):
         return self.call("deck", "import", did, str(deckfile), "--owner", "--default-source", "unowned",
                          "--metadata-json", str(metadata), "--source-json", str(overrides), ok=ok)
 
+    def test_import_reuses_unslotted_reversible_keys_with_and_without_metadata(self):
+        from card_vault.catalog import catalog
+        for i, legacy in enumerate(("X // X", "Y / Y", "A // B // A", "Z / Z", "W // W")):
+            name = legacy[0] if i != 2 else "A // B"
+            with closing(connect(self.db)) as conn:
+                catalog(conn, legacy, category="生物", color_identity="U")
+            did = str(30 + i)
+            listing = "99 Forest\n1 " + name + "\n"
+            if i < 3:
+                self.import_with_snapshot(did, listing, [dict(name=name, type_line="Creature", color_identity=["U"])])
+            else:
+                path = self.root/"legacy.txt"
+                write(path, listing)
+                self.call("deck", "import", did, path, "--owner", "--default-source", "unowned")
+            with closing(connect(self.db)) as conn:
+                self.assertIsNone(conn.execute("SELECT 1 FROM cards WHERE en_name=?", (name,)).fetchone())
+                self.assertEqual(conn.execute("SELECT en_name FROM deck_cards WHERE deck_id=? AND role='commander'",
+                                              (did,)).fetchone()[0], legacy)
+
+    def test_reversible_unicode_lowercase(self):
+        from card_vault.formats import canonical_reversible_name
+        self.assertEqual(canonical_reversible_name("Straße // STRASSE"), "Straße // STRASSE")
+
+    def test_metadata_reuses_reversible_row_before_standalone_front(self):
+        from card_vault.catalog import catalog
+        from card_vault.deck_input import apply_metadata
+        with closing(connect(self.db)) as conn:
+            catalog(conn, "A", zh="独立", color_identity="G")
+            catalog(conn, "A // B // A")
+            before = tuple(conn.execute("SELECT * FROM cards WHERE en_name='A'").fetchone())
+            for name in ("A // B", "A // B // A"):
+                record = dict(name=name, layout="reversible_card", zh_name="双面", color_identity=["U"])
+                aliases = apply_metadata(conn, [record], ["A // B"])
+                self.assertEqual(aliases["a // b"], "A // B // A")
+                self.assertEqual(tuple(conn.execute("SELECT * FROM cards WHERE en_name='A'").fetchone()), before)
+                row = conn.execute("SELECT zh_name,color_identity FROM cards WHERE en_name='A // B // A'")
+                self.assertEqual(tuple(row.fetchone()), ("双面", "U"))
+
+    def test_explicit_commander_notes_and_sources_reuse_reversible_key(self):
+        from card_vault.catalog import catalog
+        with closing(connect(self.db)) as conn:
+            catalog(conn, "X / X", category="生物", color_identity="U")
+        deckfile, notes, sources = (self.root/f for f in ("plan.txt", "notes.json", "src.json"))
+        write(deckfile, "99 Forest\n1 X\n")
+        write(notes, json.dumps({"X": "待购"}))
+        write(sources, json.dumps({"X": "unowned"}))
+        self.call("deck", "import", "26", deckfile, "--owner", "--default-source", "unowned",
+                  "--commander", "X", "--slot-notes-json", notes, "--source-json", sources)
+        cards = self.call("deck", "show", "26")["cards"]
+        self.assertEqual([(c["en_name"], c["note"]) for c in cards if c["role"] == "commander"],
+                         [("X / X", "待购")])
+
+    def test_reversible_metadata_prefers_canonical_row_and_refuses_multiple_legacy_keys(self):
+        from card_vault.catalog import catalog
+        from card_vault.deck_input import apply_metadata
+        with closing(connect(self.db)) as conn:
+            for name in ("X // X", "X / X"):
+                catalog(conn, name, category="生物", color_identity="G")
+            record = dict(name="X // X", layout="reversible_card", type_line="Creature", color_identity=["U"])
+            with self.assertRaisesRegex(ValueError, "需要唯一牌名"):
+                apply_metadata(conn, [record], ["X"])
+            catalog(conn, "X")
+            mapped = []
+            aliases = apply_metadata(conn, [record], ["X", "X//X"], mapped_flavors=mapped)
+            self.assertEqual(aliases["x//x"], "X")
+            self.assertEqual(mapped, [])
+            self.assertEqual(dict(conn.execute("SELECT en_name,color_identity FROM cards WHERE en_name LIKE 'X%'")),
+                             {"X": "U", "X // X": "G", "X / X": "G"})
+
     def test_import_prefers_literal_single_slash_commander(self):
         from card_vault.catalog import catalog
         raw, full = "A / B", "A // B"
@@ -1198,13 +1267,15 @@ class VaultTest(unittest.TestCase):
             for conflict in ("alpha", full.lower()):
                 with self.subTest(conflict=conflict):
                     conn.execute("BEGIN")
+                    if conflict == full.lower():
+                        catalog(conn, full)
                     catalog(conn, conflict)
                     for protect in (True, False):
                         with self.assertRaisesRegex(ValueError, "需要唯一牌名"):
                             apply_metadata(conn, [{"name": full}], [full], preserve_existing_decks=protect)
                     conn.rollback()
             conn.execute("BEGIN")
-            rename_card(conn, "Alpha", full.lower())
+            catalog(conn, full.lower())
             apply_metadata(conn, [{"name": full, "color_identity": ["U"]}], [full])
             found = conn.execute("SELECT en_name,color_identity FROM cards WHERE casefold(en_name)=?", (full.lower(),))
             self.assertEqual([tuple(row) for row in found], [(full.lower(), "U")])

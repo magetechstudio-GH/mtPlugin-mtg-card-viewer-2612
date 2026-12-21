@@ -9,7 +9,8 @@ from collections import defaultdict
 from . import binders, db, operations as ops, printings
 from .colors import CANONICAL_IDENTITY
 from .config import BASICS, CATEGORIES, VaultError
-from .formats import normalize_dfc_slash, normalize_slot_note
+from .formats import (canonical_reversible_name, is_reversible_duplicate_name, normalize_dfc_slash,
+                      normalize_slot_note)
 
 DECK_TABLES = ("decks", "deck_cards", "deck_card_printings")
 SHARED_TABLES = ("cards", "card_printings", "binders", "binder_entries", "binder_items",
@@ -455,10 +456,13 @@ def _swap_entries(raw, side):
             raise VaultError("COMMANDER_EDIT_UNSUPPORTED", "套牌换牌不支持替换或移除主将")
         if role != "main":
             raise VaultError("INVALID_INPUT", "换牌角色无效")
-        item["en_name"] = _name(item.get("en_name"))
+        raw_name = item.get("en_name")
         binders.integer(item.get("qty"), "qty")
         if side == "outgoing":
+            name = binders.string(raw_name, "en_name").strip()
+            item["en_name"] = binders.string(name, "en_name", 200, required=True)
             continue
+        item["en_name"] = _name(raw_name)
         if "printing_allocations" in item:
             raise VaultError("INVALID_PRINTING_SPEC", "换入条目不支持 printing_allocations")
         source = binders.string(item.get("source"), "source", required=True)
@@ -501,7 +505,7 @@ def _resolve_swap(conn, payload):
     # whereas two distinct full DFC names sharing a front face remain distinct cards.
     by_front = defaultdict(set)
     for name, in conn.execute("SELECT en_name FROM cards"):
-        _, front = _name_keys(name)
+        _, front = _name_keys(canonical_reversible_name(name))
         by_front[front].add(name)
 
     def ambiguous(name, matches):
@@ -510,18 +514,34 @@ def _resolve_swap(conn, payload):
 
     batch_fulls = defaultdict(set)
     for raw_name in [*(r["en_name"] for r in payload["outgoing"]), *(r["en_name"] for r in payload["incoming"]), *metadata.keys()]:
-        full, front = _name_keys(raw_name)
+        full, front = _name_keys(canonical_reversible_name(raw_name))
         if full != front:
-            batch_fulls[front].add(raw_name)
+            batch_fulls[front].add(_normalized_name(canonical_reversible_name(raw_name)))
     for front, fulls in batch_fulls.items():
         if len({n.casefold() for n in fulls}) > 1:
             legacy_shorts = [m for m in by_front.get(front, ()) if _normalized_name(m).casefold() == front]
             if legacy_shorts:
                 ambiguous(legacy_shorts[0], [*legacy_shorts, *fulls])
 
-    def stored(name):
-        _, front = _name_keys(name)
-        matches = {match for match in by_front.get(front, ()) if _same_card(name, match)}
+    def stored(name, *, prefer_canonical=False):
+        norm = _normalized_name(name).casefold()
+        canon = canonical_reversible_name(name).casefold()
+        candidates = by_front.get(_name_keys(canon)[1], ())
+        # Keep the existing short/full DFC ambiguity check for distinct faces.
+        ordinary = [m for m in candidates if not is_reversible_duplicate_name(m) and _same_card(canon, m)]
+        if len(ordinary) > 1:
+            ambiguous(name, ordinary)
+        raw = name.strip().casefold()
+        keys = (canon, raw, norm) if prefer_canonical else (raw, norm, canon)
+        for key in dict.fromkeys(keys):
+            exact = [m for m in candidates if m.casefold() == key]
+            if len(exact) > 1:
+                ambiguous(name, exact)
+            if exact:
+                return exact[0]
+        matches = [m for m in candidates if canonical_reversible_name(m).casefold() == canon]
+        if not matches:
+            matches = [m for m in candidates if _same_card(canon, m)]
         if len(matches) > 1:
             ambiguous(name, matches)
         return next(iter(matches), None)
@@ -547,7 +567,7 @@ def _resolve_swap(conn, payload):
         exact = [c for c in candidates if _normalized_name(c).casefold() == _normalized_name(name).casefold()]
         if exact:
             return exact[0]
-        hits = [c for c in candidates if _same_card(c, name)]
+        hits = [c for c in candidates if _same_card(canonical_reversible_name(c), canonical_reversible_name(name))]
         if len(hits) > 1:
             ambiguous(name, hits)
         return hits[0] if hits else None
@@ -557,7 +577,9 @@ def _resolve_swap(conn, payload):
     new = {}
     for item in payload["incoming"]:
         name = item["en_name"]
-        existing = stored(name)
+        existing = stored(name, prefer_canonical=True)
+        if not existing and is_reversible_duplicate_name(name):
+            name = canonical_reversible_name(name)
         retained_hit = find_match(retained_list, name)
         if retained_hit:
             existing = retained_hit
@@ -566,7 +588,11 @@ def _resolve_swap(conn, payload):
             used_metadata.add(meta_key)
         card = metadata.get(meta_key, {}) if meta_key else {}
         candidate = card.get("en_name", name)
-        full_names = {n.casefold() for n in (name, candidate, _normalized_name(existing or "")) if " // " in n}
+        if not existing and is_reversible_duplicate_name(candidate):
+            candidate = canonical_reversible_name(candidate)
+        full_names = {canonical_reversible_name(n).casefold()
+                      for n in (name, candidate, _normalized_name(existing or ""))
+                      if " // " in canonical_reversible_name(n)}
         if len(full_names) > 1:
             raise VaultError("INVALID_INPUT", "双面牌全名与换入牌或库存不符")
         preferred = name if " // " in name and " // " not in candidate else candidate

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { withTacticsFile, buildTacticsGuide, safeUrl } from './tactics_guide.mjs';
 import { detectImageMime, normalizeColorIdentity, normalizeSymbol, printingFields, sanitizeSearchName, validateSvgBytes } from './scryfall_client.mjs';
-import { readCachedCard, validId } from './cache_store.mjs';
+import { canonicalReversibleName, isReversibleDuplicateName, readCachedCard, validId } from './cache_store.mjs';
 import { CardMatcher, cleanZh, normalizeSearchText, preferredZh } from './card_matcher.mjs';
 import { validateBatch, enrichBatch, scryfallUrl } from './binder_payload.mjs';
 import { validateDeckPayload, enrichDeckPayload } from './deck_payload.mjs';
@@ -62,7 +62,7 @@ export function createApi({ store, vault, scryfall, session, translator, project
   const fail = (status, error) => Response.json({ error }, { status });
   let matcher, dictionaryKey;
   function dictionary() {
-    store?.scanCards?.();
+    store?.scanCards?.({ onlyIfDirectoryChanged: true });
     const key = [vault.version, scryfall?.catalog?.savedAt, store?.version].join('/');
     if (dictionaryKey !== key) {
       matcher = new CardMatcher(vault.dictionary, scryfall?.catalog?.names, store?.aliases, store?.metaByName);
@@ -269,7 +269,7 @@ export function createApi({ store, vault, scryfall, session, translator, project
   });
   get('/api/card/printings', ({ name, refresh }) => {
     if (!name?.trim()) return fail(400, '缺少牌名');
-    const resolved = dictionary().names.get(name.trim().toLowerCase())?.en_name || name.trim();
+    const resolved = resolveCardRef(name).scryfallName;
     return scryfall.getCardPrintings(resolved, { refresh: refresh === '1' });
   });
   routes.set('POST /api/binders/apply', async (body, context) => {
@@ -337,13 +337,23 @@ export function createApi({ store, vault, scryfall, session, translator, project
     return { cards };
   });
 
+  function resolveCardRef(raw, dict = dictionary()) {
+    const trimmed = raw.trim();
+    const canon = canonicalReversibleName(trimmed);
+    const matched = dict.names.get(trimmed.toLowerCase()) || (canon !== trimmed && dict.names.get(canon.toLowerCase()));
+    return {
+      scryfallName: matched?.en_name || canon,
+      vaultName: matched?.vault_en_name || matched?.en_name || canon,
+    };
+  }
+
   async function cardDetail({ name, refresh }) {
     if (!name?.trim()) return fail(400, '缺少牌名');
-    name = dictionary().names.get(name.trim().toLowerCase())?.en_name || name.trim();
+    const { scryfallName, vaultName } = resolveCardRef(name);
     const opts = { refresh: refresh === '1' };
     const [remote, local] = await Promise.all([
-      scryfall.getCardDetails(name, opts).then(card => ({ card }), error => ({ card: null, error: error.message })),
-      vault.lookupCard(name, opts),
+      scryfall.getCardDetails(scryfallName, opts).then(card => ({ card }), error => ({ card: null, error: error.message })),
+      vault.lookupCard(vaultName, opts),
     ]);
     if (remote.card) remote.card = { ...remote.card, color_identity: local.color_identity || remote.card.color_identity,
       zh_name: preferredZh(remote.card.zh_name, local.zh_name) };
@@ -351,7 +361,7 @@ export function createApi({ store, vault, scryfall, session, translator, project
   }
   get('/api/card', cardDetail);
 
-  get('/api/stock', ({ name }) => name?.trim() ? vault.lookupCard(name, { refresh: true }) : fail(400, '缺少牌名'));
+  get('/api/stock', ({ name }) => name?.trim() ? vault.lookupCard(resolveCardRef(name).vaultName, { refresh: true }) : fail(400, '缺少牌名'));
 
   async function rulings({ id, name = '', zhName = '', refresh }) {
     if (!validId(id)) return fail(400, '无效的牌张 ID');
@@ -453,7 +463,8 @@ export function createApi({ store, vault, scryfall, session, translator, project
             const zh_name = sanitizeSearchName(cleanZh(item?.zh_name || ''));
             const color_identity = normalizeColorIdentity(item?.color_identity);
             const source = item?.source === 'mtgch' ? 'mtgch' : 'scryfall';
-            sanitized.push({ en_name, zh_name, color_identity, source });
+            sanitized.push({ en_name, zh_name, color_identity, source,
+              ...(item?.from_reversible ? { from_reversible: true } : {}) });
           }
           if (!signal.aborted && !hadError) {
             if (remoteSearchCache.size >= REMOTE_SEARCH_MAX_CACHE) {
@@ -519,10 +530,12 @@ export function createApi({ store, vault, scryfall, session, translator, project
 
     // Phase 1: collect all known full DFC names from both local dictionary and this remote batch.
     const combinedFronts = new Map();
+    const reversibleVaultCanonicals = new Set();
     const fullCasing = new Map();
     const nameKey = name => name.normalize('NFC').trim().replace(/\s+/gu, ' ')
       .replace(/(?<!\/) \/ (?!\/)/g, ' // ').replace(/ *\/\/ */g, ' // ').toLowerCase();
     const registerFront = fullName => {
+      if (isReversibleDuplicateName(fullName)) return;
       const lower = nameKey(fullName);
       if (!lower.includes(' // ')) return;
       const f = lower.split(' // ')[0];
@@ -531,10 +544,18 @@ export function createApi({ store, vault, scryfall, session, translator, project
       if (!fullCasing.has(lower)) fullCasing.set(lower, fullName);
     };
     // Vault cards come first. Keep the original lookup key even for legacy "Front / Back" names.
-    for (const { en_name } of dict.cards.values()) {
-      if (en_name.includes('/')) registerFront(en_name);
+    for (const card of dict.cards.values()) {
+      if (isReversibleDuplicateName(card.vault_en_name)) {
+        reversibleVaultCanonicals.add(nameKey(card.en_name));
+        continue;
+      }
+      if (card.en_name.includes('/')) registerFront(card.en_name);
     }
-    for (const item of remoteItems) registerFront(item.en_name);
+    for (const item of remoteItems) {
+      if (item.from_reversible || isReversibleDuplicateName(item.en_name)
+          || reversibleVaultCanonicals.has(nameKey(canonicalReversibleName(item.en_name)))) continue;
+      registerFront(item.en_name);
+    }
 
     // Phase 2: resolve BOTH local and remote identities through combinedFronts without silent ambiguity collapse.
     const resolveUniqueFull = enName => {
@@ -573,13 +594,13 @@ export function createApi({ store, vault, scryfall, session, translator, project
     };
 
     for (const entry of local.entries) {
-      const { canonicalEn } = resolveUniqueFull(entry.card.en_name);
+      const { canonicalEn } = resolveUniqueFull(canonicalReversibleName(entry.card.en_name));
       const localCard = canonicalEn === entry.card.en_name ? entry.card : { ...entry.card, en_name: canonicalEn };
       upsert(localCard, entry.tier, entry.score, entry.nameLen);
     }
 
     for (const item of remoteItems) {
-      const { canonicalEn, canonicalLower } = resolveUniqueFull(item.en_name);
+      const { canonicalEn, canonicalLower } = resolveUniqueFull(canonicalReversibleName(item.en_name));
       const localCard = dict.cards.get(canonicalLower) || dict.cards.get(item.en_name.toLowerCase()) || null;
       const resolvedZh = localCard?.zh_name || item.zh_name || '';
       const resolvedColor = localCard?.color_identity || item.color_identity || '';
@@ -651,10 +672,13 @@ export function createApi({ store, vault, scryfall, session, translator, project
 
   function record(names, source, { focusCard } = {}) {
     const dict = dictionary();
-    const resolve = name => dict.names.get(name.trim().toLowerCase()) || store.metaByName.get(name.trim().toLowerCase()) || { en_name: name.trim() };
+    const resolve = name => {
+      const canon = resolveCardRef(name, dict).scryfallName;
+      return dict.names.get(canon.toLowerCase()) || store.metaByName.get(canon.toLowerCase()) || { en_name: canon };
+    };
     const cards = names.map(resolve);
     const unique = new Map(cards.map(card => [card.en_name.toLowerCase(), card]));
-    return session.recordMentions([...unique.values()], source, { focusCard: focusCard && resolve(focusCard).en_name });
+    return session.recordMentions([...unique.values()], source, { focusCard: focusCard && canonicalReversibleName(resolve(focusCard).en_name) });
   }
   return { setBinderFocus(id) {
     if (!validBinderScope(id)) throw new Error('无效的牌册 ID');

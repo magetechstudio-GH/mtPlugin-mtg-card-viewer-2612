@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.8.4] - 2026-12-21
+
+- Canonicalize reversible duplicate-face card names (such as `A // A` and `A // B // A`) across search, card details, conversation mentions, binder/deck edits, and deck import so alternate-art reversible printings do not hijack canonical cards while preserving distinct-face double-faced cards and existing database keys.
+- Extract face-level `oracle_id` and mana value on `reversible_card` printings, require a valid matching `oracle_id` and language on Scryfall Chinese lookups, prefer non-flavor printings across foreground and background prefetching, and keep flavor-only fallback titles out of the search index.
+- Self-heal previously poisoned cache entries lacking a valid `oracle_id` on startup, hot re-scan, read, and overwrite without inheriting stale or flavor-only aliases.
+
 ## [1.8.3] - 2026-12-20
 
 - Place the single-card lightbox close button above the card artwork (right-aligned) instead of overlaying the top-right corner, keeping mana cost symbols unobstructed across upright and 90-degree rotated cards.

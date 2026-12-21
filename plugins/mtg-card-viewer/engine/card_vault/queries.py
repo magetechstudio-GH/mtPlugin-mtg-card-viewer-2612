@@ -6,7 +6,15 @@ from . import db, printings
 from .colors import normalize_color_identity
 from .config import VaultError
 from .db import one, rows
-from .formats import normalize_dfc_slash, txt_entries
+from .formats import canonical_reversible_name, normalize_dfc_slash, txt_entries
+
+
+def reversible_cards(conn, value):
+    canon_cf = canonical_reversible_name(value).casefold()
+    if not canon_cf:
+        return []
+    candidates = rows(conn, "SELECT en_name, zh_name FROM cards WHERE instr(casefold(en_name), '/') > 0 ORDER BY en_name")
+    return [row for row in candidates if canonical_reversible_name(row["en_name"]).casefold() == canon_cf]
 
 
 def exact_cards(conn, value, *, normalize_slash=True):

@@ -1,3 +1,4 @@
+import { canonicalReversibleName, isReversibleDuplicateName } from './cache_store.mjs';
 import { readFileSync } from 'node:fs';
 const stop = new Set(JSON.parse(readFileSync(new URL('./stopwords.json', import.meta.url))).map(s => s.toLowerCase()));
 const firstToken = /^(?:[a-z0-9]+|.)/iu;
@@ -156,35 +157,60 @@ export class CardMatcher {
     };
     const metaByFront = new Map();
     for (const item of meta.values()) {
-      if (!item.en_name?.includes(' // ')) continue;
+      if (isReversibleDuplicateName(item.en_name) || !item.en_name?.includes(' // ')) continue;
       const key = front(item.en_name).toLowerCase();
       metaByFront.set(key, metaByFront.has(key) ? null : item);
     }
     const add = (en_name, source, row = {}) => {
-      const key = en_name.toLowerCase();
-      if (this.cards.has(key)) return this.cards.get(key);
-      const cached = meta.get(key) || (!en_name.includes(' // ') && metaByFront.get(key));
+      const canonical = canonicalReversibleName(en_name);
+      const key = canonical.toLowerCase();
+      const existing = this.cards.get(key);
+      if (existing) {
+        if (canonical !== en_name) addName(en_name, existing);
+        return existing;
+      }
+      const cached = meta.get(key) || (!canonical.includes(' // ') && metaByFront.get(key));
       const cachedZh = cleanZh(cached?.zh_name), vaultZh = cleanZh(row.zh_name);
-      const card = { en_name, source, in_vault_hint: 'none', ...row, zh_name: preferredZh(cachedZh, vaultZh),
+      const card = { source, in_vault_hint: 'none', ...row, en_name: canonical, zh_name: preferredZh(cachedZh, vaultZh),
         color_identity: row.color_identity || cached?.color_identity || '',
         is_game_changer: row.is_game_changer ?? cached?.is_game_changer ?? false };
+      if (cached?.zh_name_is_flavor && cachedZh) card.zh_name_is_flavor = true;
+      if (source === 'vault' && canonical !== en_name) card.vault_en_name = en_name;
       this.cards.set(key, card);
-      for (const name of [en_name, front(en_name), cachedZh, front(cachedZh), vaultZh, front(vaultZh)]) addName(name, card);
+      if (canonical !== en_name) addName(en_name, card);
+      for (const name of [canonical, front(canonical), vaultZh, front(vaultZh)]) addName(name, card);
+      if (!card.zh_name_is_flavor) {
+        addName(cachedZh, card);
+        addName(front(cachedZh), card);
+      }
       return card;
     };
-    for (const row of vault) add(row.en_name, 'vault', row);
+    for (const row of vault) if (!isReversibleDuplicateName(row.en_name)) add(row.en_name, 'vault', row);
+    for (const row of vault) {
+      if (!isReversibleDuplicateName(row.en_name)) continue;
+      const card = add(row.en_name, 'vault', row);
+      addName(cleanZh(row.zh_name), card);
+    }
+    const reversibleLinks = [];
+    const link = name => {
+      const canon = canonicalReversibleName(name);
+      if (canon !== name) reversibleLinks.push([name, canon]);
+      return canon;
+    };
     for (const { en_name } of meta.values()) {
-      if (en_name?.includes(' // ')) add(en_name, 'catalog');
+      const canon = link(en_name);
+      if (canon.includes(' // ')) add(canon, 'catalog');
     }
     for (const name of catalog) {
-      if (name.includes(' // ') && !this.names.has(name.toLowerCase())) add(name, 'catalog');
+      const canon = link(name);
+      if (canon.includes(' // ') && !this.names.has(canon.toLowerCase())) add(canon, 'catalog');
     }
     for (const name of catalog) {
-      // Scryfall's name catalog may list a face separately from its local full name.
-      if (!this.names.has(name.toLowerCase())) add(name, 'catalog');
+      if (!isReversibleDuplicateName(name) && !this.names.has(name.toLowerCase())) add(name, 'catalog');
     }
+    for (const [raw, canon] of reversibleLinks) addName(raw, add(canon, 'catalog'));
     for (const [zh, en] of Object.entries(aliases)) {
-      const card = this.cards.get(en.toLowerCase()) || add(en, 'catalog');
+      const card = add(canonicalReversibleName(en), 'catalog');
       const clean = cleanZh(zh);
       if (!card.zh_name) card.zh_name = clean;
       addName(clean, card);
@@ -221,7 +247,7 @@ export class CardMatcher {
         if (!frontCards.has(f)) frontCards.set(f, new Set());
         frontCards.get(f).add(card);
       }
-      if (card.zh_name) {
+      if (card.zh_name && !card.zh_name_is_flavor) {
         const combined = normalizeSearchText(card.en_name + ' ' + card.zh_name);
         if (combined.norm) {
           this.cardSearchIndex.push({ norm: combined.norm, words: combined.tokens, card });
@@ -399,8 +425,9 @@ export class CardMatcher {
     const explicit = [...line.matchAll(/\[\[([^[\]]+)\]\]/g)];
     for (const m of explicit) {
       const name = m[1].trim();
-      const card = this.names.get(name.toLowerCase()) || (!han.test(name) && /[a-z]/i.test(name) ?
-        { en_name: name, zh_name: '', color_identity: '', in_vault_hint: 'none' } : null);
+      const canonical = canonicalReversibleName(name);
+      const card = this.names.get(name.toLowerCase()) || this.names.get(canonical.toLowerCase()) || (!han.test(name) && /[a-z]/i.test(name) ?
+        { en_name: canonical, zh_name: '', color_identity: '', in_vault_hint: 'none' } : null);
       if (card && !(han.test(name) && [...name].length === 1)) hits.push({ card, start: m.index, end: m.index + m[0].length, strong: true });
     }
     let until = 0;

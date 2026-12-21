@@ -301,6 +301,45 @@ class ProjectTest(unittest.TestCase):
                                            "--default-lang", "zhongwen", ok=False)["errors"]))
         self.audit()
 
+    def test_reversible_import_printing_hints_and_offline_replay(self):
+        front, forest = json.loads(self.metadata.read_text())["data"][:2]
+        flux = "Essence Flux"
+        regent = "Marang River Regent // Coil and Catch"
+        for index, raw in enumerate(("Materialize", "Materialize", flux, regent)):
+            self.repo = self.base / f"case{index}"
+            self.repo.mkdir()
+            self.call("init")
+            name = regent if raw == regent else flux
+            code, cn = ("tdm", "378") if raw == regent else ("sld", "2746")
+            faces = [dict(name=n, type_line="Creature") for n in (name + " // " + name.split(" // ")[0]).split(" // ")]
+            if index < 2:
+                faces[index]["flavor_name"] = raw
+            record = dict(name=" // ".join(f["name"] for f in faces), layout="reversible_card",
+                          color_identity=["U"], card_faces=faces, set=code, collector_number=cn)
+            self.file.write_text(f"Commander:\n1 Front\nDeck:\n98 Forest\n1 {raw} ({code.upper()}) {cn}\n")
+
+            def reply(url, *, data, **kwargs):
+                if not data:
+                    self.assertIn("/cards/search?", url)
+                    return {"data": []}
+                ids = json.loads(data)["identifiers"]
+                if "name" in ids[0]:
+                    return {"data": [front, forest] + ([record] if index >= 2 else [])}
+                self.assertEqual(ids, [{"set": code, "collector_number": cn}])
+                return {"data": [record]}
+
+            args = ("deck", "import", "auto", self.file, "--owner", "--import-printings")
+            with patch.object(colors, "scryfall_json_request", reply):
+                result = self.call(*args, "--fetch-scryfall", "--title", f"线上{index}")
+            snapshot = result["data"]["metadata_snapshot"]
+            self.assertIn(name, [r["name"] for r in snapshot["data"]])
+            self.metadata.write_text(json.dumps(snapshot))
+            replay = self.call(*args, "--metadata-json", self.metadata, "--title", f"回放{index}")
+            for receipt in (result, replay):
+                self.assertEqual(self.slot_printings(receipt["data"]["deck_id"])[name], {(code, cn, "", ""): 1})
+                self.assertEqual(any("跨界异名" in w for w in receipt["warnings"]), raw == "Materialize")
+            self.audit()
+
     def test_flavor_printing_mismatch_only_skips_the_bad_line_and_replays(self):
         self.call("init")
         self.file.write_text("Commander:\n1 Front\nDeck:\n95 Forest\n1 Mask (ABC) 1\n"

@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { canonicalReversibleName } from '../../plugins/mtg-card-viewer/core/cache_store.mjs';
 import { CardMatcher } from '../../plugins/mtg-card-viewer/core/card_matcher.mjs';
 
 const read = path => JSON.parse(readFileSync(new URL(path, import.meta.url)));
@@ -163,4 +164,30 @@ test('35,000 词典规模索引初始化与多场景查询性能基准', t => {
   }
   t.diagnostic(`35k index init: ${initMs.toFixed(1)}ms`);
   assert.ok(initMs < 4000, `index init took ${initMs.toFixed(1)}ms`);
+});
+
+test('重复面名在牌册、目录、卡面和显式提及中共享身份，规范牌册行优先', () => {
+  for (const [name, raw] of [['Essence Flux', 'Essence Flux // Essence Flux'], ['Sol Ring', 'Sol Ring // Sol Ring'],
+    ['X', 'X / X'], ['Marang River Regent // Coil and Catch', 'Marang River Regent // Coil and Catch // Marang River Regent']]) {
+    const legacy = { en_name: raw, zh_name: '旧译', color_identity: 'B' };
+    const meta = new Map([[raw.toLowerCase(), legacy]]);
+    const canonical = { en_name: name, zh_name: '新译', color_identity: 'U' };
+    for (const dict of [new CardMatcher([], [raw]), new CardMatcher([], [], {}, meta),
+      new CardMatcher([legacy]), new CardMatcher([legacy, canonical], [raw, name], { 别名: raw }, meta)]) {
+      assert.equal(dict.cards.size, 1);
+      for (const spelling of [name, raw]) {
+        assert.equal(dict.lineHits('[[' + spelling + ']]')[0].card.en_name, name);
+        assert.deepEqual(dict.search(spelling).map(card => card.en_name), [name]);
+      }
+    }
+    assert.equal(new CardMatcher([legacy]).names.get(name.toLowerCase()).vault_en_name, raw);
+    const both = new CardMatcher([legacy, canonical]);
+    assert.equal(both.names.get('旧译').color_identity, 'U');
+    assert.equal(both.names.get(raw.toLowerCase()).vault_en_name, undefined);
+    assert.equal(new CardMatcher().lineHits('[[' + raw + ']]')[0].card.en_name, name);
+  }
+});
+
+test('重复面按小写比较，保留 Straße 和 STRASSE', () => {
+  assert.equal(canonicalReversibleName('Straße // STRASSE'), 'Straße // STRASSE');
 });

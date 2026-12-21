@@ -3,9 +3,9 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, utimesSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CacheStore, DAY, imageKey, printingKey, symbolKey } from '../../plugins/mtg-card-viewer/core/cache_store.mjs';
+import { canonicalReversibleName, isPoisonedCardRecord, readCachedCard, CacheStore, DAY, imageKey, printingKey, symbolKey } from '../../plugins/mtg-card-viewer/core/cache_store.mjs';
 import { USER_AGENT } from '../../plugins/mtg-card-viewer/core/version.mjs';
-import { MAX_IMAGE_BYTES, detectImageMime, ScryfallClient,
+import { inspectCardOracleId, cardOracleId, MAX_IMAGE_BYTES, detectImageMime, ScryfallClient,
   MAX_SYMBOL_BYTES, allowedSymbolUrl, normalizeSymbol, validateSvgBytes } from '../../plugins/mtg-card-viewer/core/scryfall_client.mjs';
 import { createApi } from '../../plugins/mtg-card-viewer/core/api_handlers.mjs';
 import { startHttp } from '../../plugins/mtg-card-viewer/server/http_server.mjs';
@@ -856,15 +856,15 @@ test('按 face_index 回退仅限等长，面数不符时只保留匹配名', as
   assert.deepEqual([store.imageSource(id, 0, 'zh'), store.imageSource(id, 1, 'zh')], [backOnly, backOnly]);
 });
 
-test('无关 oracle、无中文结果与无效查询 ID 回退繁中', async t => {
+test('有效查询遇到无关 oracle 或无中文结果回退繁中', async t => {
   for (const [oracle, item] of [[base.oracle_id, { ...mtgchItem, oracle_id: id }],
-    [base.oracle_id, { oracle_id: base.oracle_id }], ['invalid', mtgchItem]]) {
+    [base.oracle_id, { oracle_id: base.oracle_id }]]) {
     const { client, calls } = setup(t, url => url.pathname === '/cards/named' ? { ...base, oracle_id: oracle }
       : url.hostname === 'mtgch.com' ? { items: [item] }
       : url.searchParams.get('q').endsWith('zht') ? { data: [translated] } : { data: [] });
     const card = await client.getCardDetails(base.name);
     assert.equal(card.zh_source, 'scryfall');
-    assert.equal(calls.filter(c => c.url.hostname === 'mtgch.com').length, Number(oracle !== 'invalid'));
+    assert.equal(calls.filter(c => c.url.hostname === 'mtgch.com').length, 1);
   }
 });
 
@@ -3141,4 +3141,241 @@ test('/api/search 共享在途任务首位断连不取消次位，原始查询�
   assert.equal(localDedup.results.length, 1);
   assert.equal(localDedup.results[0].en_name, 'Solo // Back');
   assert.equal(localDedup.results[0].in_vault_hint, 'owned');
+});
+
+test('搜索保留独立正面名和重复面规范名', async t => {
+  const raw = 'Front // Back // Front';
+  for (const remote of [false, true]) {
+    const { store, client } = setup(t, assert.fail);
+    client.ensureCatalogNames = async () => [];
+    client.autocomplete = async () => remote ? [{ en_name: raw }] : [];
+    client.fuzzyNamed = async () => null;
+    const vault = { version: 1, dictionary: [{ en_name: 'Front' }] };
+    if (!remote) vault.dictionary.push({ en_name: raw });
+    const call = routes({ store, scryfall: client, vault });
+    const { results } = await call('search', { q: 'Front' });
+    assert.deepEqual(results.map(r => r.en_name).sort(), ['Front', 'Front // Back']);
+  }
+});
+
+test('可逆牌只消除完整重复面，保留正反不同的牌和未完成的查询', () => {
+  for (const name of ['Twin //', 'Twin / One', 'Front // Back', 'Who // What // When // Where // Why', 'A // B //']) {
+    assert.equal(canonicalReversibleName(name), name);
+  }
+  assert.equal(canonicalReversibleName(' É // B // e\u0301 '), 'É // B');
+  assert.equal(canonicalReversibleName('X / x'), 'X');
+  assert.equal(canonicalReversibleName(undefined), '');
+});
+
+test('无效或缺失的 Oracle ID 不发起任何中文请求，也不学习中文名和图片', async t => {
+  for (const oracle_id of ['invalid', undefined, null]) {
+    const { store, client, calls } = setup(t, url => url.pathname === '/cards/named' ? { ...base, oracle_id } : { data: [translated] });
+    assert.equal(await client.chinese(oracle_id, 'zhs'), null);
+    const card = await client.getCardDetails(base.name);
+    assert.deepEqual(calls.map(c => c.url.pathname), ['/cards/named']);
+    assert.deepEqual([card.zh_name, card.has_zh_print, card.faces[0].image_url_zh], ['', false, null]);
+    assert.deepEqual(store.readCard(base.name).aliases, []);
+  }
+});
+
+test('逐印次校验语言和身份，拒绝冲突卡面及无 ID 的真实对象，保留纯文本桩', async t => {
+  const oid = base.oracle_id;
+  const faces = (...ids) => ({ card_faces: ids.map(oracle_id => ({ oracle_id })) });
+  assert.equal(cardOracleId(faces(oid, oid.toUpperCase())), oid);
+  assert.equal(inspectCardOracleId(faces(oid, id)).status, 'conflict');
+  assert.equal(inspectCardOracleId(faces(oid, 'bad')).status, 'invalid');
+  const invalid = [{ oracle_id: null }, { oracle_id: id }, { oracle_id: 'bad', ...faces(oid) },
+    { oracle_id: oid, lang: 'zhs', ...faces(oid, id) }, { oracle_id: oid, lang: 'zhs', ...faces('invalid') },
+    faces(oid, id), faces(oid, 'invalid'), { name: 'Other Card', lang: 'zhs' }, { id }, { object: 'card' },
+    { scryfall_uri: 'other' }, { card_faces: [{ name: 'Other Card' }] },
+    ...[null, '', 'zht', 'en'].map(lang => ({ lang, oracle_id: oid }))];
+  const data = invalid.map(fields => ({ printed_name: '袖剑', ...fields }));
+  const { client } = setup(t, () => ({ data }));
+  assert.equal(await client.chinese(oid, 'zhs'), null);
+  data.push(translated);
+  assert.deepEqual(await client.chinese(oid, 'zhs'), translated);
+  data.unshift({ ...faces(oid), lang: 'zhs', printed_name: '正名' });
+  assert.equal((await client.chinese(oid, 'zhs')).printed_name, '正名');
+});
+
+test('前后台共用卡面 ID 和非异名优先级，代表印次带异名时逐印次回退', async t => {
+  const name = 'Essence Flux', raw = name + ' // ' + name;
+  const face = { name, oracle_id: base.oracle_id, cmc: 1 };
+  const en = { id, name: raw, layout: 'reversible_card', card_faces: [face, face] };
+  const normal = { ...translated, oracle_id: base.oracle_id, lang: 'zhs', printed_name: '精华流转' };
+  const flavor = { lang: 'zhs', card_faces: [{ ...face, flavor_name: 'Materialize', printed_name: '异名' }] };
+  for (const background of [false, true]) {
+    const { client, calls, store } = setup(t, url => {
+      if (url.pathname === '/cards/named') return en;
+      if (url.pathname === '/cards/collection') return { data: [en] };
+      return { data: url.searchParams.get('unique') === 'cards' ? [flavor] : [flavor, normal] };
+    });
+    if (background) {
+      await client.prefetchCollection([name, raw]);
+      assert.deepEqual(JSON.parse(calls[0].options.body).identifiers, [{ name }]);
+      await client.prefetchChinese([name]);
+    }
+    const pending = client.getCardDetails(raw);
+    assert.equal(pending, client.getCardDetails(name));
+    const card = await pending;
+    assert.deepEqual([card.en_name, card.oracle_id, card.cmc], [name, base.oracle_id, 1]);
+    assert.deepEqual(card.faces.map(f => f.printed_name), ['精华流转', '精华流转']);
+    assert.deepEqual(store.readCard(name).aliases, ['精华流转']);
+    assert.deepEqual(calls.slice(1).map(c => c.url.searchParams.get('unique')), background ? ['cards', 'prints'] : ['prints']);
+    if (!background) assert.equal(calls[0].url.searchParams.get('exact'), name);
+  }
+});
+
+test('异名印次仅学习 mtgch 规范译名，不学习印刷名或印刷面名', async t => {
+  for (const source of ['scryfall', 'mtgch', 'mtgch-only', 'normal']) {
+    const item = { ...mtgchItem, flavor_name: source === 'normal' ? '' : 'Alias',
+      zhs_oracle: source === 'mtgch-only' ? undefined : mtgchItem.zhs_oracle,
+      zhs_card: { ...mtgchItem.zhs_card, face_name: '印刷面' } };
+    const { store, client } = setup(t, url => url.pathname === '/cards/named' ? base :
+      url.hostname === 'mtgch.com' ? { items: [item] } :
+        { data: source === 'scryfall' ? [{ ...translated, printed_name: '袖剑', flavor_name: 'Hidden Blade', oracle_id: base.oracle_id }] : [] });
+    assert.ok((await client.getCardDetails(base.name)).has_zh_print);
+    if (source === 'scryfall') {
+      const api = createApi({ store, vault: { dictionary: [{ en_name: base.name }] }, scryfall: client });
+      const dict = api.dictionary();
+      assert.equal(dict.cards.get('sol ring').zh_name, '袖剑');
+      assert.equal(dict.names.get('袖剑'), undefined);
+      assert.deepEqual(dict.search('袖剑'), []);
+      assert.deepEqual(dict.search('Sol 袖剑'), []);
+    }
+    assert.deepEqual(store.readCard(base.name).aliases, source === 'normal' ? ['阳光戒', '阳光指环', '印刷面'] :
+      source === 'mtgch' ? ['阳光戒'] : []);
+  }
+});
+
+test('冷启动与热重扫隔离污染卡面，覆写丢弃污染别名，保留正常历史别名', t => {
+  for (const name of ['Essence Flux', 'Sol Ring']) {
+    const { store, dir } = setup(t, assert.fail);
+    const raw = name + ' // ' + name;
+    const record = { card: { id, en_name: raw, zh_name: '袖剑' }, aliases: ['袖剑'], images: { en: ['old'] } };
+    store.writeCard({ ...record, card: { ...record.card, oracle_id: base.oracle_id } });
+    store.scanCards();
+    assert.equal(store.aliases['袖剑'], undefined);
+    assert.equal(store.fullNameByFront.size, 0);
+    assert.equal(readCachedCard(store, raw).card.en_name, raw);
+    const before = store.version;
+    store.writeCard(record);
+    const cold = new CacheStore(dir);
+    cold.scanCards();
+    assert.equal(cold.metaByName.size, 0);
+    assert.equal(store.readCard(raw), null);
+    assert.ok(store.version > before);
+    const good = { card: { id, en_name: name, oracle_id: base.oracle_id }, aliases: ['旧名'], images: record.images };
+    store.writeCard(good);
+    cold.scanCards();
+    const version = cold.version;
+    assert.equal(cold.aliases['旧名'], name);
+    const poison = { ...record, card: { ...record.card, en_name: name, has_zh_print: true, faces: [{}], zh_source: 'scryfall' } };
+    assert.equal(isPoisonedCardRecord(poison), true);
+    store.writeCard(poison);
+    cold.scanCards();
+    assert.ok(cold.version > version);
+    assert.equal(cold.metaByName.size, 0);
+    assert.equal(cold.imageUrlById.size, 0);
+    assert.deepEqual(Object.keys(cold.aliases), []);
+    cold.writeCard({ ...good, aliases: ['正确'] });
+    cold.writeCard({ ...good, aliases: ['新名'] });
+    assert.deepEqual(readCachedCard(cold, raw).aliases, ['正确', '新名']);
+  }
+});
+
+test('直接读取原地覆盖的污染文件会移除旧牌名和别名并刷新词典', t => {
+  const { store, client, dir } = setup(t, assert.fail);
+  const name = 'Twin // Two';
+  store.writeCard({ card: { id, en_name: name }, aliases: ['旧译名'] });
+  const api = createApi({ store, vault: { dictionary: [] }, scryfall: client });
+  assert.equal(api.dictionary().names.get('旧译名').en_name, name);
+  const [file] = store.fileToName.keys();
+  const version = store.version;
+  writeFileSync(join(dir, 'cards', file), JSON.stringify({
+    card: { id, en_name: 'Sol Ring // Sol Ring', zh_name: '袖剑' }, aliases: ['袖剑'],
+  }));
+  assert.equal(store.readCard(name), null);
+  assert.ok(store.version > version);
+  assert.equal(store.fileToName.has(file), false);
+  assert.equal(store.aliases['旧译名'], undefined);
+  assert.equal(api.dictionary().names.get('旧译名'), undefined);
+});
+
+test('显式热重扫发现原地改写的污染文件，恢复同正面索引和共享别名', t => {
+  const { store, dir } = setup(t, assert.fail);
+  const first = { card: { id, en_name: 'Twin // One' }, images: { en: ['shared'] }, aliases: ['共享'] };
+  const second = { ...first, card: { id, en_name: 'Twin // Two', oracle_id: base.oracle_id } };
+  store.writeCard(first);
+  store.writeCard(second);
+  store.scanCards();
+  const path = join(dir, 'cards', [...store.fileToName].find(([, name]) => name === 'twin // two')[0]);
+  assert.equal(store.fullNameByFront.get('twin'), null);
+  const version = store.version;
+  writeFileSync(path, JSON.stringify({ ...second, card: { id, en_name: 'Sol Ring // Sol Ring', zh_name: '袖剑' }, aliases: ['袖剑'] }));
+  utimesSync(path, new Date(0), new Date(0));
+  store.scanCards();
+  assert.ok(store.version > version);
+  assert.equal(store.aliases['共享'], first.card.en_name);
+  assert.equal(store.aliases['袖剑'], undefined);
+  assert.equal(store.imageSource(id, 0, 'en'), 'shared');
+  assert.equal(readCachedCard(store, 'Twin').card.en_name, first.card.en_name);
+});
+
+test('远端英文补全、模糊查询与中文搜索返回去重的规范名', async t => {
+  const names = ['Sol Ring // Sol Ring', 'SOL RING', 'Front // Back'];
+  const { client } = setup(t, url => {
+    if (url.hostname === 'mtgch.com') return { items: names.map(name => ({ ...mtgchItem, name })) };
+    return url.pathname === '/cards/named' ? { name: names[0] } : { data: names };
+  });
+  for (const results of [await client.autocomplete('Sol'), await client.searchChinese('阳光戒')]) {
+    assert.deepEqual(results.map(c => c.en_name), ['Sol Ring', 'Front // Back']);
+  }
+  assert.equal((await client.autocomplete('Sol'))[0].from_reversible, false);
+  assert.equal((await client.searchChinese('阳光戒'))[0].from_reversible, true);
+  const fuzzy = await client.fuzzyNamed('Sol');
+  assert.equal(fuzzy.en_name, 'Sol Ring');
+  assert.equal(fuzzy.from_reversible, true);
+});
+
+test('旧缓存强刷为异名印次时只清除异名别名', async t => {
+  for (const historical of [['阳光戒'], []]) {
+    const { store, client } = setup(t, url => url.pathname === '/cards/named' ? base : {
+      data: [{ ...translated, oracle_id: base.oracle_id, lang: 'zhs', printed_name: '袖剑', flavor_name: 'Hidden Blade' }],
+    });
+    store.writeCard({ card: { id, en_name: base.name, zh_name: '袖剑' }, aliases: [...historical, '袖剑'] });
+    assert.equal(store.aliases['袖剑'], base.name);
+    await client.getCardDetails(base.name, { refresh: true });
+    const dict = createApi({ store, vault: { dictionary: [{ en_name: base.name }] }, scryfall: client }).dictionary();
+    const saved = store.readCard(base.name);
+    assert.equal(saved.card.zh_name_is_flavor, true);
+    assert.deepEqual(saved.aliases, historical);
+    assert.equal(store.aliases['袖剑'], undefined);
+    assert.deepEqual(dict.search('袖剑'), []);
+    if (historical.length) {
+      assert.equal(store.aliases['阳光戒'], base.name);
+      assert.equal(dict.search('阳光戒')[0]?.en_name, base.name);
+    }
+  }
+});
+
+test('远端补全规范化重复面后保留独立正面牌', async t => {
+  const raw = 'Front // Back // Front';
+  const full = 'Front // Back';
+  for (const [local, remote, expected] of [
+    [['Front', raw], ['Front', raw], ['Front', full]],
+    [['Front'], ['Front', raw], ['Front', full]],
+    [['Front', raw], ['Front', full], ['Front', full]],
+    [['Front', full], ['Front', full], [full]],
+  ]) {
+    const { client, store, calls } = setup(t, url => url.pathname === '/cards/autocomplete'
+      ? { data: remote } : null);
+    client.ensureCatalogNames = async () => [];
+    const vault = { version: 1, dictionary: local.map(en_name => ({ en_name })) };
+    const call = routes({ store, scryfall: client, vault });
+    const { results } = await call('search', { q: 'Front' });
+    assert.ok(calls.some(({ url }) => url.pathname === '/cards/autocomplete' && url.searchParams.get('q') === 'Front'));
+    assert.deepEqual(results.map(r => r.en_name).sort(), expected);
+    assert.ok(results.every(r => !('from_reversible' in r)));
+  }
 });

@@ -1,3 +1,4 @@
+import { canonicalReversibleName } from './cache_store.mjs';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 
@@ -436,7 +437,11 @@ export class VaultClient {
     try {
       const data = await this.command(['card', 'lookup', query]);
       const actual = data?.card?.en_name?.toLowerCase();
-      if (!data?.ambiguous && actual && (data.card.zh_name?.replace(/\*+$/, '') === query || actual === key || actual.split(' // ')[0] === key || key.split(' // ')[0] === actual)) {
+      const actualCanon = canonicalReversibleName(data?.card?.en_name).toLowerCase();
+      const keyCanon = canonicalReversibleName(query).toLowerCase();
+      if (!data?.ambiguous && actual && (data.card.zh_name?.replace(/\*+$/, '') === query || actual === key ||
+          actualCanon === keyCanon || actual.split(' // ')[0] === key || key.split(' // ')[0] === actual ||
+          actualCanon.split(' // ')[0] === keyCanon || keyCanon.split(' // ')[0] === actualCanon)) {
         const card = data.card;
         Object.assign(value, { found: true, en_name: card.en_name, zh_name: (card.zh_name || '').replace(/\*+$/, ''), mana_cost: card.mana_cost,
           is_game_changer: card.is_game_changer === 1, color_identity: card.color_identity || '',

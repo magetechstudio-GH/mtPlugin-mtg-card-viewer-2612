@@ -9,6 +9,34 @@ export const validHash = key => typeof key === 'string' && /^[\da-f]{40}$/i.test
 export const printingKey = (set, cn, lang) => createHash('sha1').update([set, cn, lang].join('|')).digest('hex');
 const digest = name => createHash('sha1').update(name.toLowerCase()).digest('hex');
 
+export function canonicalReversibleName(name) {
+  if (typeof name !== 'string') return '';
+  if (!name.includes('/')) return name;
+  const normalized = name.normalize('NFC').trim().replace(/\s+/gu, ' ')
+    .replace(/(?<!\/) \/ (?!\/)/g, ' // ').replace(/ *\/\/ */g, ' // ');
+  if (!normalized.includes(' // ')) return name;
+  const parts = normalized.split(' // ').map(part => part.trim());
+  if (parts.some(part => !part)) return name;
+  const seen = new Set(), unique = [];
+  for (const part of parts) {
+    const key = part.toLowerCase();
+    if (!seen.has(key)) unique.push(part);
+    seen.add(key);
+  }
+  return unique.length < parts.length ? unique.join(' // ') : name;
+}
+
+export const isReversibleDuplicateName = name => typeof name === 'string' && canonicalReversibleName(name) !== name;
+
+export function isPoisonedCardRecord(record) {
+  const card = record?.card;
+  if (!card || typeof card !== 'object' || Array.isArray(card) || validId(card.oracle_id)) return false;
+  if (card.layout === 'reversible_card' || isReversibleDuplicateName(card.en_name)) return true;
+  return Boolean(card.has_zh_print && (record.zh?.source === 'scryfall' || card.zh_source === 'scryfall')
+    && card.zh_name && Array.isArray(card.faces) && card.faces.length
+    && !card.faces.some(face => typeof face?.printed_name === 'string' && face.printed_name.trim()));
+}
+
 function atomicWrite(path, data) {
   mkdirSync(dirname(path), { recursive: true });
   const tmp = path + '.' + randomUUID() + '.tmp';
@@ -35,10 +63,16 @@ export const imageKey = source => createHash('sha1').update(source).digest('hex'
 
 // Exact English names take precedence. A front face can identify just one full name.
 export function readCachedCard(store, name) {
-  const exact = store.readCard(name);
-  if (exact || name.includes(' // ')) return exact;
-  store.scanCards?.();
-  const full = store.fullNameByFront?.get(name.toLowerCase());
+  const canon = canonicalReversibleName(name);
+  const exact = store.readCard(canon);
+  if (exact) return exact;
+  if (canon !== name) {
+    const legacy = store.readCard(name);
+    if (legacy) return legacy;
+  }
+  if (canon.includes(' // ')) return null;
+  store.scanCards?.({ onlyIfDirectoryChanged: true });
+  const full = store.fullNameByFront?.get(canon.toLowerCase());
   return full ? store.readCard(full) : null;
 }
 
@@ -52,6 +86,7 @@ export class CacheStore {
     this.imageWrites = 0;
     this.metaByName = new Map();
     this.fullNameByFront = new Map();
+    this.fileToName = new Map();
     this.cardStamps = new Map();
     this.aliases = Object.create(null);
     this.aliasesByName = new Map();
@@ -92,54 +127,88 @@ export class CacheStore {
     atomicWrite(join(this.dir, 'catalog-names.json'), JSON.stringify({ names, savedAt: Date.now() }));
   }
 
+  releaseAliases(name, old, aliases = []) {
+    for (const alias of old) {
+      if (aliases.includes(alias) || this.aliases[alias]?.toLowerCase() !== name) continue;
+      delete this.aliases[alias];
+      for (const [otherName, otherAliases] of this.aliasesByName) {
+        if (otherName !== name && otherAliases.includes(alias)) {
+          this.aliases[alias] = this.metaByName.get(otherName).en_name;
+          break;
+        }
+      }
+    }
+  }
+
+  unregister(name) {
+    const prev = this.metaByName.get(name);
+    this.metaByName.delete(name);
+    if (prev?.id && ![...this.metaByName.values()].some(meta => meta.id === prev.id)) {
+      this.imageUrlById.delete(prev.id);
+    }
+    const old = this.aliasesByName.get(name);
+    this.aliasesByName.delete(name);
+    this.releaseAliases(name, old || []);
+    let changed = false;
+    if (name.includes(' // ')) {
+      const front = name.split(' // ')[0];
+      const before = this.fullNameByFront.get(front);
+      const matches = [...this.metaByName].filter(([key, meta]) =>
+        key.startsWith(front + ' // ') && !isReversibleDuplicateName(meta.en_name));
+      if (!matches.length) this.fullNameByFront.delete(front);
+      else this.fullNameByFront.set(front, matches.length === 1 ? matches[0][1].en_name : null);
+      changed = before !== this.fullNameByFront.get(front);
+    }
+    if (prev || old || changed) this.version++;
+  }
+
   register(record) {
-    if (!record?.card?.en_name || !validId(record.card.id)) return;
+    if (!record?.card?.en_name || !validId(record.card.id)) return false;
+    const name = record.card.en_name.toLowerCase();
+    if (isPoisonedCardRecord(record)) {
+      this.unregister(name);
+      return false;
+    }
+    const duplicateReversible = isReversibleDuplicateName(record.card.en_name);
     this.imageUrlById.set(record.card.id, record.images);
     const { en_name, zh_name, color_identity, is_game_changer } = record.card;
-    if (en_name.includes(' // ')) {
+    const zh_name_is_flavor = Boolean(record.card.zh_name_is_flavor);
+    if (en_name.includes(' // ') && !duplicateReversible) {
       const key = en_name.split(' // ')[0].toLowerCase();
       if (!this.fullNameByFront.has(key)) this.fullNameByFront.set(key, en_name);
       else if (this.fullNameByFront.get(key)?.toLowerCase() !== en_name.toLowerCase()) this.fullNameByFront.set(key, null);
     }
-    const name = en_name.toLowerCase();
     const previous = this.metaByName.get(name);
-    const aliases = record.aliases || [];
+    const aliases = duplicateReversible ? [] : record.aliases || [];
     const old = this.aliasesByName.get(name) || [];
     if (old.length !== aliases.length || aliases.some((alias, i) => alias !== old[i])) {
-      for (const alias of old) {
-        if (aliases.includes(alias) || this.aliases[alias]?.toLowerCase() !== name) continue;
-        delete this.aliases[alias];
-        for (const [otherName, otherAliases] of this.aliasesByName) {
-          if (otherName !== name && otherAliases.includes(alias)) {
-            this.aliases[alias] = this.metaByName.get(otherName).en_name;
-            break;
-          }
-        }
-      }
+      this.releaseAliases(name, old, aliases);
       for (const alias of aliases) this.aliases[alias] = en_name;
       this.aliasesByName.set(name, aliases);
       this.version++;
     }
     if (previous && previous.id !== record.card.id) this.imageUrlById.delete(previous.id);
     if (!previous || previous.id !== record.card.id || previous.zh_name !== zh_name ||
-        previous.color_identity !== color_identity || previous.is_game_changer !== is_game_changer) {
-      this.metaByName.set(name, { id: record.card.id, en_name, zh_name, color_identity, is_game_changer });
+        previous.zh_name_is_flavor !== zh_name_is_flavor || previous.color_identity !== color_identity || previous.is_game_changer !== is_game_changer) {
+      this.metaByName.set(name, { id: record.card.id, en_name, zh_name, zh_name_is_flavor, color_identity, is_game_changer });
       this.version++;
     }
+    return true;
   }
 
   cardMetaById(id) {
-    this.scanCards();
+    this.scanCards({ onlyIfDirectoryChanged: true });
     for (const meta of this.metaByName.values()) {
       if (meta.id === id) return { en_name: meta.en_name, zh_name: meta.zh_name || '' };
     }
     return null;
   }
 
-  scanCards() {
+  // Internal reads follow atomic replacements. An explicit scan also checks in-place edits.
+  scanCards({ onlyIfDirectoryChanged = false } = {}) {
     const dir = join(this.dir, 'cards');
     const stamp = statSync(dir, { bigint: true, throwIfNoEntry: false })?.mtimeNs;
-    if (stamp == null || stamp === this.cardsStamp) return;
+    if (stamp == null || (onlyIfDirectoryChanged && stamp === this.cardsStamp)) return;
     for (const file of readdirSync(dir)) {
       if (!file.endsWith('.json')) continue;
       try {
@@ -148,7 +217,16 @@ export class CacheStore {
         const { mtimeNs, ino } = statSync(path, { bigint: true });
         const previous = this.cardStamps.get(file);
         if (previous?.mtimeNs === mtimeNs && previous.ino === ino) continue;
-        this.register(readJson(path));
+        const record = readJson(path);
+        const prevName = this.fileToName.get(file);
+        if (!record || !this.register(record)) {
+          if (prevName) this.unregister(prevName);
+          this.fileToName.delete(file);
+        } else {
+          const nextName = record.card.en_name.toLowerCase();
+          if (prevName && prevName !== nextName) this.unregister(prevName);
+          this.fileToName.set(file, nextName);
+        }
         this.cardStamps.set(file, { mtimeNs, ino });
       } catch { /* Skip unreadable card cache files. */ }
     }
@@ -156,30 +234,51 @@ export class CacheStore {
   }
 
   readCard(name) {
-    const record = readJson(join(this.dir, 'cards', digest(name) + '.json'));
-    if (!record?.card || typeof record.card !== 'object' || Array.isArray(record.card)) return null;
-    this.register(record);
+    const file = digest(name) + '.json';
+    const prevName = this.fileToName.get(file);
+    const record = readJson(join(this.dir, 'cards', file));
+    const poisoned = isPoisonedCardRecord(record);
+    if (!record?.card || typeof record.card !== 'object' || Array.isArray(record.card) || poisoned) {
+      if (prevName) {
+        this.unregister(prevName);
+        this.fileToName.delete(file);
+      }
+      this.unregister(name.toLowerCase());
+      if (poisoned && typeof record.card.en_name === 'string') this.unregister(record.card.en_name.toLowerCase());
+      return null;
+    }
+    if (this.register(record)) {
+      const nextName = record.card.en_name.toLowerCase();
+      if (prevName && prevName !== nextName) this.unregister(prevName);
+      this.fileToName.set(file, nextName);
+    }
     return record;
   }
 
   writeCard(record) {
     if (!validId(record.card.id)) throw new Error('无效的牌张 ID');
     const path = join(this.dir, 'cards', digest(record.card.en_name) + '.json');
-    let oldAliases;
-    try { oldAliases = readJson(path)?.aliases; }
+    let oldRecord;
+    try { oldRecord = readJson(path); }
     catch { /* An unreadable previous record must not block a replacement. */ }
+    const oldAliases = oldRecord && !isPoisonedCardRecord(oldRecord) && Array.isArray(oldRecord.aliases)
+      ? oldRecord.aliases : [];
+    const flavorNames = record.card.zh_name_is_flavor
+      ? new Set([record.card.zh_name, ...(record.card.faces || []).map(face => face?.printed_name)]
+          .filter(value => typeof value === 'string' && value.trim()).map(value => value.trim()))
+      : null;
     const aliases = [...new Set([
-      ...(Array.isArray(oldAliases) ? oldAliases : []),
+      ...(flavorNames ? oldAliases.filter(alias => !flavorNames.has(alias)) : oldAliases),
       ...(record.aliases ?? []),
     ])];
     const saved = { ...record, aliases };
     atomicWrite(path, JSON.stringify(saved));
-    this.register(saved);
+    if (this.register(saved)) this.fileToName.set(digest(record.card.en_name) + '.json', record.card.en_name.toLowerCase());
   }
 
   imageSource(id, face, lang) {
     if (!validId(id) || ![0, 1].includes(face) || !['en', 'zh'].includes(lang)) return null;
-    this.scanCards();
+    this.scanCards({ onlyIfDirectoryChanged: true });
     return this.imageUrlById.get(id)?.[lang]?.[face] || null;
   }
 

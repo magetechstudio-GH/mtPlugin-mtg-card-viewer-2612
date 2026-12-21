@@ -1,5 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import { DAY, imageKey, printingKey, readCachedCard, symbolKey, validId } from './cache_store.mjs';
+import { canonicalReversibleName, DAY, imageKey, isReversibleDuplicateName, printingKey, readCachedCard, symbolKey, validId } from './cache_store.mjs';
 
 import { USER_AGENT } from './version.mjs';
 
@@ -204,7 +204,7 @@ function normalizeMtgchText(text, name) {
 }
 
 function mtgchPrinting(item, card) {
-  if (typeof item?.oracle_id !== 'string' || item.oracle_id.toLowerCase() !== card.oracle_id.toLowerCase()) return null;
+  if (!validId(card?.oracle_id) || typeof item?.oracle_id !== 'string' || item.oracle_id.toLowerCase() !== card.oracle_id.toLowerCase()) return null;
   const entries = mtgchFaces(item);
   const matched = card.faces.map((face, i) => entries.find(entry =>
     (entry.face_name || (entries.length === 1 && entry.name) || '').toLowerCase() === face.name.toLowerCase())
@@ -225,14 +225,25 @@ function mtgchPrinting(item, card) {
     image_uris: { normal: card.separate_images ? allowedMtgchImage(m?.zhs_image?.image_uris) : sharedImage },
   }));
   if (!card_faces.some(f => f.printed_text || f.image_uris.normal)) return null;
-  const aliases = [item.zhs_oracle?.name, item.zhs_card?.name,
-    ...matched.flatMap(m => [m?.zhs_oracle?.face_name, m?.zhs_card?.face_name])].filter(Boolean);
-  return { lang: 'zhs', printed_name, card_faces, aliases, set: (item.set || '').toLowerCase(),
+  const isFlavorPrint = nonEmptyString(item.flavor_name) || entries.some(entry => nonEmptyString(entry?.flavor_name));
+  const aliases = isFlavorPrint
+    ? [item.zhs_oracle?.name, ...matched.map(m => m?.zhs_oracle?.face_name)].filter(Boolean)
+    : [item.zhs_oracle?.name, item.zhs_card?.name,
+       ...matched.flatMap(m => [m?.zhs_oracle?.face_name, m?.zhs_card?.face_name])].filter(Boolean);
+  return { lang: 'zhs', printed_name, card_faces, aliases,
+    skipFaceAliases: isFlavorPrint, flavor_only: isFlavorPrint && !aliases.length, set: (item.set || '').toLowerCase(),
     set_name: item.set_translated_name || item.set_name || '', image_source: item.zhs_image?.source || '' };
 }
 
 const hasChineseText = print => nonEmptyString(print?.printed_name)
   || (Array.isArray(print?.card_faces) && print.card_faces.some(face => nonEmptyString(face?.printed_name)));
+
+const hasFlavorName = print => nonEmptyString(print?.flavor_name)
+  || (Array.isArray(print?.card_faces) && print.card_faces.some(face => nonEmptyString(face?.flavor_name)));
+const hasUnverifiedIdentity = print => Boolean(
+  print?.id || print?.name || print?.scryfall_uri || print?.object
+  || (Array.isArray(print?.card_faces) && print.card_faces.some(face => face?.name))
+);
 
 function applyChineseLookup(record, { zh, source, retry }) {
   // Preheated records contain the complete English aggregate, including face layout.
@@ -241,16 +252,20 @@ function applyChineseLookup(record, { zh, source, retry }) {
     zh_image_source: zh?.image_source || '', zh_print_set: zh?.set || '', zh_print_set_name: zh?.set_name || '' };
   delete card.zh_error;
   const sources = [];
-  const aliases = new Set(zh?.aliases);
+  const suppressAutoAliases = Boolean(zh?.flavor_only || zh?.skipFaceAliases || (source === 'scryfall' && hasFlavorName(zh)));
+  const aliases = new Set(zh?.flavor_only ? [] : (zh?.aliases || []));
   card.faces = card.faces.map((face, i) => {
-    const z = zh?.card_faces?.[i] || (card.faces.length === 1 ? zh : null);
+    const z = zh?.card_faces?.[i] || (card.faces.length === 1 ||
+      (card.layout === 'reversible_card' && !zh?.card_faces) ? zh : null);
     sources.push(image(z?.image_uris) || image(zh?.image_uris));
-    if (z?.printed_name) aliases.add(z.printed_name);
+    if (!suppressAutoAliases && z?.printed_name) aliases.add(z.printed_name);
     return { ...face, printed_name: z?.printed_name || '', printed_text: z?.printed_text || '',
       printed_type_line: z?.printed_type_line || '', image_url_zh: sources[i] ? imageRoute(card.id, i, 'zh') : null };
   });
   card.zh_name = zh?.printed_name || card.faces.map(f => f.printed_name).filter(Boolean).join(' // ');
-  if (card.zh_name) aliases.add(card.zh_name);
+  if (!suppressAutoAliases && card.zh_name) aliases.add(card.zh_name);
+  if (suppressAutoAliases && !aliases.size) card.zh_name_is_flavor = true;
+  else delete card.zh_name_is_flavor;
   const checkedAt = Date.now();
   const state = retry ? { status: 'unavailable', source, checkedAt, retryAt: checkedAt + RETRY_MS }
     : { status: zh ? 'found' : 'none', source, checkedAt };
@@ -363,14 +378,35 @@ function imageRoute(id, face, lang) {
   return '/api/image?' + new URLSearchParams({ id, face, lang });
 }
 
+export function inspectCardOracleId(raw) {
+  if (!raw || typeof raw !== 'object') return { status: 'missing', id: '' };
+  const top = raw.oracle_id;
+  if (top != null && !validId(top)) return { status: 'invalid', id: '' };
+  const ids = new Map();
+  if (top != null) ids.set(top.toLowerCase(), top);
+  for (const face of Array.isArray(raw.card_faces) ? raw.card_faces : []) {
+    const id = face?.oracle_id;
+    if (id == null) continue;
+    if (!validId(id)) return { status: 'invalid', id: '' };
+    if (!ids.has(id.toLowerCase())) ids.set(id.toLowerCase(), id);
+  }
+  if (ids.size === 1) return { status: 'valid', id: ids.values().next().value };
+  if (ids.size > 1) return { status: 'conflict', id: '' };
+  return { status: top === null ? 'invalid' : 'missing', id: '' };
+}
+
+export function cardOracleId(raw) {
+  return inspectCardOracleId(raw).id;
+}
+
 function englishRecord(en) {
   const faces = en.card_faces || [en];
   const images = faces.map(f => image(f.image_uris) || image(en.image_uris));
   const card = {
-    id: en.id, oracle_id: en.oracle_id, en_name: en.name, zh_name: '', zh_print_lang: '',
+    id: en.id, oracle_id: cardOracleId(en) || undefined, en_name: canonicalReversibleName(en.name), zh_name: '', zh_print_lang: '',
     has_zh_print: false, zh_print_set: '', zh_print_set_name: '',
     layout: en.layout, separate_images: faces.length > 1 && faces.every(f => image(f.image_uris)),
-    mana_cost: en.mana_cost || faces[0].mana_cost || '', cmc: en.cmc ?? null, scryfall_uri: en.scryfall_uri || '',
+    mana_cost: en.mana_cost || faces[0].mana_cost || '', cmc: en.cmc ?? faces[0]?.cmc ?? null, scryfall_uri: en.scryfall_uri || '',
     commander_legal: en.legalities?.commander || '', prices: en.prices || {}, is_game_changer: Boolean(en.game_changer),
     color_identity: Array.isArray(en.color_identity) ? [...'WUBRG'].filter(c => en.color_identity.includes(c)).join('') || 'C' : '',
     faces: faces.map((f, i) => ({
@@ -601,7 +637,7 @@ export class ScryfallClient {
   }
 
   async prefetchCollection(names) {
-    const missing = [...new Set(names)].filter(name => {
+    const missing = [...new Set(Array.from(names, canonicalReversibleName))].filter(name => {
       try { return !this.fresh(this.store.readCard(name)); }
       catch { return false; }
     });
@@ -613,14 +649,14 @@ export class ScryfallClient {
       for (const en of result?.data || []) {
         try {
           // A concurrent detail request may already have fetched the Chinese printing.
-          if (!this.fresh(this.store.readCard(en.name))) this.store.writeCard(englishRecord(en));
+          if (!this.fresh(this.store.readCard(canonicalReversibleName(en.name)))) this.store.writeCard(englishRecord(en));
         } catch { /* A cache failure for this card must not discard the rest of the response. */ }
       }
       return result?.data || [];
     };
     for (let i = 0; i < missing.length; i += 75) {
       const group = missing.slice(i, i + 75);
-      const found = new Set((await batch(group)).map(en => front(en.name)));
+      const found = new Set((await batch(group)).map(en => front(canonicalReversibleName(en.name))));
       const retry = group.filter(name => name.includes(' // ') && !found.has(front(name)));
       if (retry.length) await batch(retry.map(name => name.split(' // ')[0]));
     }
@@ -635,7 +671,9 @@ export class ScryfallClient {
   }
 
   hasPendingCard(enName) {
-    return [enName.toLowerCase(), front(enName)].some(key =>
+    const keys = [enName.toLowerCase(), front(enName)];
+    if (isReversibleDuplicateName(enName)) keys.push(canonicalReversibleName(enName).toLowerCase());
+    return keys.some(key =>
       this.pending.has(key + ':false') || this.pending.has(key + ':true'));
   }
 
@@ -738,10 +776,10 @@ export class ScryfallClient {
           if (data !== null && !Array.isArray(data?.data)) throw new Error('无法读取中文印刷列表');
           const seen = new Set();
           for (const print of data?.data || []) {
-            const oid = typeof print?.oracle_id === 'string' && print.oracle_id.toLowerCase();
-            if (print?.lang !== 'zhs' || !batch.includes(oid) || !unresolved.has(oid)) continue;
+            const oid = cardOracleId(print).toLowerCase();
+            if (print?.lang !== 'zhs' || !oid || !batch.includes(oid) || !unresolved.has(oid)) continue;
             seen.add(oid);
-            if (hasChineseText(print)) {
+            if (hasChineseText(print) && !hasFlavorName(print)) {
               commit(oid, seq, { zh: print, source: 'scryfall', retry: false });
               this.batchZhsCache.delete(oid);
             } else remember(oid, 'shell');
@@ -916,26 +954,31 @@ export class ScryfallClient {
   }
 
   async chinese(oracle, lang) {
+    if (!validId(oracle)) return null;
+    const target = oracle.toLowerCase();
     const params = new URLSearchParams({ q: 'oracleid:' + oracle + ' lang:' + lang, unique: 'prints', order: 'released', dir: 'desc' });
     const response = await this.request(api + '/cards/search?' + params);
     if (!response) return null;
     const data = await response.json();
     if (!Array.isArray(data?.data)) throw new Error('无法读取中文印刷列表');
-    // 带 lang 的印次不一定真有中文文本：Scryfall 里存在 printed_name 为空的空壳印次
-    // （例如 Dragon Tempest 的 pl24、Talisman of Impulse 的 mrd）。取 data[0] 会把
-    // 「有中文印次」误当成「有中文」，得到空牌名，而且不再回落到 mtgch。
-    // 双面牌的顶层 printed_name 是空的、中文名在 card_faces 里，两面都要看，
-    // 否则会把合法的双面中文印次也判成空壳。列表按 released 降序，
-    // find 取到的第一条带中文名的就是最新的有效印次；全为空则回落到下一来源。
-    return data.data.find(hasChineseText) || null;
+    // Only text-only stubs may omit identity. Real printings must match the requested Oracle ID.
+    const valid = data.data.filter(print => {
+      if (!hasChineseText(print)) return false;
+      if (Object.hasOwn(print, 'lang') && print.lang !== undefined && print.lang !== lang) return false;
+      const info = inspectCardOracleId(print);
+      if (info.status === 'missing') return !hasUnverifiedIdentity(print);
+      return info.status === 'valid' && info.id.toLowerCase() === target;
+    });
+    return valid.find(print => !hasFlavorName(print)) || valid[0] || null;
   }
 
   async lookupChinese(card, { skipZhs = false, stopOnMtgchRateLimit = false } = {}) {
+    if (!validId(card?.oracle_id)) return { zh: null, source: '', retry: false };
     const simplified = !skipZhs && await this.chinese(card.oracle_id, 'zhs');
     if (simplified) return { zh: simplified, source: 'scryfall' };
-    const result = validId(card.oracle_id) ? await this.mtgchRequest('result', {
+    const result = await this.mtgchRequest('result', {
       q: 'oracle_id:' + card.oracle_id, unique: 'oracle_id', prefer: 'chinese,newest', page_size: '1',
-    }) : { outcome: 'miss' };
+    });
     if (stopOnMtgchRateLimit && result.rateLimited) {
       return { zh: null, source: '', retry: true, mtgchRateLimited: true };
     }
@@ -951,8 +994,9 @@ export class ScryfallClient {
   }
 
   getCardDetails(name, { refresh = false } = {}) {
-    const key = name.toLowerCase() + ':' + refresh;
-    if (!this.pending.has(key)) this.pending.set(key, this.loadCard(name, refresh).finally(() => this.pending.delete(key)));
+    const lookupName = canonicalReversibleName(name.trim()) || name.trim();
+    const key = lookupName.toLowerCase() + ':' + refresh;
+    if (!this.pending.has(key)) this.pending.set(key, this.loadCard(lookupName, refresh).finally(() => this.pending.delete(key)));
     return this.pending.get(key);
   }
 
@@ -971,13 +1015,14 @@ export class ScryfallClient {
   }
 
   async loadCard(name, refresh) {
+    const lookupName = canonicalReversibleName(name.trim()) || name.trim();
     const opSeq = ++this.cardOpSeq;
-    const old = readCachedCard(this.store, name);
+    const old = readCachedCard(this.store, lookupName);
     let record = old;
     if (!refresh && old?.zh.retryAt > Date.now()) return old.card;
     try {
       if (refresh || !this.fresh(old)) {
-        const named = mode => this.json('/cards/named?' + new URLSearchParams({ [mode]: name }));
+        const named = mode => this.json('/cards/named?' + new URLSearchParams({ [mode]: lookupName }));
         const en = await named('exact') || await named('fuzzy');
         if (!en) throw new Error('Scryfall 未找到此牌');
         record = englishRecord(en);
@@ -1137,14 +1182,21 @@ export class ScryfallClient {
   async autocomplete(q, { signal } = {}) {
     const data = await this.json('/cards/autocomplete?' + new URLSearchParams({ q }), signal ? { signal } : undefined);
     if (!Array.isArray(data?.data)) return [];
-    const results = [];
-    for (const raw of data.data) {
-      const en_name = sanitizeSearchName(raw);
+    const byKey = new Map();
+    for (const value of data.data) {
+      const raw = sanitizeSearchName(value);
+      const en_name = canonicalReversibleName(raw);
       if (!en_name) continue;
-      results.push({ en_name, zh_name: '', color_identity: '', source: 'scryfall' });
-      if (results.length >= 20) break;
+      const key = en_name.toLowerCase();
+      const existing = byKey.get(key);
+      if (existing) {
+        if (existing.from_reversible && raw === en_name) existing.from_reversible = false;
+      } else if (byKey.size < 20) {
+        byKey.set(key, { en_name, zh_name: '', color_identity: '', source: 'scryfall',
+          ...(raw !== en_name ? { from_reversible: true } : {}) });
+      }
     }
-    return results;
+    return [...byKey.values()];
   }
 
   async searchChinese(q, { signal } = {}) {
@@ -1155,16 +1207,19 @@ export class ScryfallClient {
       throw Object.assign(new Error('中文搜索服务暂不可用'), { code: 'SEARCH_UNAVAILABLE' });
     }
     if (result.outcome !== 'hit' || !Array.isArray(result.data?.items)) return [];
-    const results = [];
+    const results = [], seen = new Set();
     for (const item of result.data.items) {
       if (!isRecord(item)) continue;
-      const en_name = sanitizeSearchName(item.name);
-      if (!en_name) continue;
+      const raw = sanitizeSearchName(item.name);
+      const en_name = canonicalReversibleName(raw);
+      if (!en_name || seen.has(en_name.toLowerCase())) continue;
+      seen.add(en_name.toLowerCase());
       const rawZh = item.zhs_oracle?.name || item.zhs_card?.name
         || item.zhs_oracle?.face_name || item.zhs_card?.face_name || '';
       const zh_name = sanitizeSearchName(typeof rawZh === 'string' ? rawZh.replace(/\*+$/, '') : '');
       const color_identity = normalizeColorIdentity(item.color_identity);
-      results.push({ en_name, zh_name, color_identity, source: 'mtgch' });
+      results.push({ en_name, zh_name, color_identity, source: 'mtgch',
+        ...(raw !== en_name ? { from_reversible: true } : {}) });
       if (results.length >= 12) break;
     }
     return results;
@@ -1173,8 +1228,10 @@ export class ScryfallClient {
   async fuzzyNamed(q, { signal } = {}) {
     const data = await this.json('/cards/named?' + new URLSearchParams({ fuzzy: q }), signal ? { signal } : undefined);
     if (!isRecord(data)) return null;
-    const en_name = sanitizeSearchName(data.name);
+    const raw = sanitizeSearchName(data.name);
+    const en_name = canonicalReversibleName(raw);
     if (!en_name) return null;
-    return { en_name, zh_name: '', color_identity: normalizeColorIdentity(data.color_identity), source: 'scryfall' };
+    return { en_name, zh_name: '', color_identity: normalizeColorIdentity(data.color_identity), source: 'scryfall',
+      ...(raw !== en_name ? { from_reversible: true } : {}) };
   }
 }

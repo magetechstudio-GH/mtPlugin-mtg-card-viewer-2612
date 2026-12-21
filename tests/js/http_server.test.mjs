@@ -11,7 +11,8 @@ import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { startHttp, preferredPort } from '../../plugins/mtg-card-viewer/server/http_server.mjs';
 import { SessionMentions } from '../../plugins/mtg-card-viewer/server/session_mentions.mjs';
-import { validateDeckPayload } from '../../plugins/mtg-card-viewer/core/deck_payload.mjs';
+import { enrichBatch } from '../../plugins/mtg-card-viewer/core/binder_payload.mjs';
+import { enrichDeckPayload, validateDeckPayload } from '../../plugins/mtg-card-viewer/core/deck_payload.mjs';
 import { createApi } from '../../plugins/mtg-card-viewer/core/api_handlers.mjs';
 import { VaultClient } from '../../plugins/mtg-card-viewer/core/vault_client.mjs';
 import { CardMatcher } from '../../plugins/mtg-card-viewer/core/card_matcher.mjs';
@@ -1668,4 +1669,54 @@ test('禁用随机回退时抛出端口冲突，首个请求在路由前同步�
   http.markObserved();
   assert.equal(http.observed, true);
   assert.throws(() => { http.observed = false; }, TypeError);
+});
+
+test('搜索、详情和印次统一牌名，库存和牌册写入保留原键', async () => {
+  for (const [canonical, legacy] of [['X', 'X / X'], ['A // B', 'A // B // A'],
+    ['Essence Flux', 'Essence Flux // Essence Flux'], ['Sol Ring', 'Sol Ring // Sol Ring']]) {
+    const stock = new Map([[legacy, 7]]);
+    const api = createApi({ store: { readCard: () => null, metaByName: new Map([[legacy.toLowerCase(), { en_name: legacy }]]) },
+      vault: { dictionary: [{ en_name: legacy }], lookupCard: async key => ({ qty: stock.get(key) }) },
+      scryfall: { catalog: { names: [legacy, canonical] }, async ensureCatalogNames() {},
+        async autocomplete() { return [{ en_name: legacy }, { en_name: canonical }]; },
+        async fuzzyNamed() { return null; }, async getCardDetails(en_name) { return { en_name }; },
+        async getCardPrintings(name) { return name; } } });
+    for (const name of [legacy, canonical]) {
+      const get = path => api.routes.get('GET /api/' + path)({ name, q: name });
+      assert.deepEqual((await get('search')).results.map(c => c.en_name), [canonical]);
+      const detail = await get('card');
+      assert.equal(detail.card.en_name, canonical);
+      assert.equal(detail.vault.qty, 7);
+      assert.equal((await get('stock')).qty, 7);
+      assert.equal(await get('card/printings'), canonical);
+    }
+    const batch = { operations: [{ en_name: canonical }] };
+    await enrichBatch(batch, api.dictionary, () => null, { async getCardDetails(en_name) { return { en_name }; } });
+    assert.equal(batch.operations[0].en_name, legacy);
+    assert.equal(batch.upsert_cards[0].en_name, legacy);
+  }
+});
+
+test('换牌预演及冻结提交规范化重复面，单槽改印次和到货保留原键', async () => {
+  for (const [name, raw] of [['Essence Flux', 'Essence Flux // Essence Flux'], ['A // B', 'A // B // A']]) {
+    const dictionary = () => new CardMatcher([], [raw]);
+    const cached = () => ({ card: { en_name: raw, faces: [{ type_line: 'Instant' }], color_identity: 'U' } });
+    const outgoingName = name === 'Essence Flux' ? 'Old / Old' : 'Old // Old';
+    const lookups = [];
+    const client = { async getCardPrintings(key) { lookups.push(key); return { printings: [] }; } };
+    for (const skip_enrich of [false, true]) {
+      const { payload } = validateDeckPayload({ ...swap, skip_enrich, incoming: [{ ...swapIn, en_name: raw }],
+        outgoing: [{ ...swapOut, en_name: outgoingName }], upsert_cards: [{ en_name: raw }] }, 'test', 'test');
+      await enrichDeckPayload(payload, dictionary, cached, client);
+      assert.equal(payload.incoming[0].en_name, name);
+      assert.equal(payload.upsert_cards[0].en_name, name);
+      assert.equal(payload.outgoing[0].en_name, outgoingName);
+    }
+    for (const op of ['transit_arrive', 'update_slot']) {
+      const payload = { ...slotEdit, op, en_name: raw, printing: { ...slotPrint } };
+      await enrichDeckPayload(payload, dictionary, cached, client);
+      assert.equal(payload.en_name, raw);
+    }
+    assert.deepEqual(lookups, [name, name]);
+  }
 });

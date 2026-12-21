@@ -10,8 +10,8 @@ from .colors import normalize_color_identity
 from .config import VaultError, BUCKETS, CATEGORIES, GC, filename, safe_stem, DECK_ID_RE, DECK_PREFIX_RE
 from .db import meta, set_meta, now, one, put, rows
 from .catalog import catalog
-from .formats import infer_bucket, normalize_dfc_slash, normalize_slot_note, txt_entries
-from .queries import deck, exact_cards, lookup, resolve
+from .formats import canonical_reversible_name, infer_bucket, normalize_dfc_slash, normalize_slot_note, txt_entries
+from .queries import deck, exact_cards, lookup, resolve, reversible_cards
 
 
 def positive(value):
@@ -885,7 +885,7 @@ def import_list_printings(conn, did, args, entries, commanders):
 
 
 def deck_import(conn, args):
-    from .deck_input import apply_metadata, metadata_classification
+    from .deck_input import _canonical_record_name, apply_metadata, metadata_classification
     auto = args.deck_id == "auto"
     did = generate_deck_id(conn) if auto else args.deck_id.lower().zfill(2)
     if not DECK_ID_RE.fullmatch(did) or one(conn, "SELECT deck_id FROM decks WHERE deck_id=?", (did,)):
@@ -915,30 +915,40 @@ def deck_import(conn, args):
                 raise ValueError(f"需要唯一牌名 {name!r}：元数据别名冲突")
             return target
 
+        def resolve_import_name(raw_name, *, allow_new=False):
+            candidate = import_name(raw_name)
+            if exact_cards(conn, candidate):
+                return resolve(conn, candidate)
+            canonical = canonical_reversible_name(candidate)
+            if exact_cards(conn, canonical):
+                return resolve(conn, canonical)
+            rev = reversible_cards(conn, candidate)
+            if len(rev) > 1:
+                raise ValueError(f"需要唯一牌名 {candidate!r}：{[r['en_name'] for r in rev]}")
+            if rev:
+                return rev[0]["en_name"]
+            return resolve(conn, canonical_reversible_name(normalize_dfc_slash(candidate)), allow_new=allow_new)
+
         # Active catalog rows stay read-only, including when register would fill missing fields.
         entries = []
         for raw_name, qty, head in args.list_entries:
-            candidate = import_name(raw_name)
-            if exact_cards(conn, candidate):
-                name = resolve(conn, candidate)
-            else:
-                name = resolve(conn, normalize_dfc_slash(candidate), allow_new=True)
+            name = resolve_import_name(raw_name, allow_new=True)
             if name.casefold() not in aliases:
                 catalog(conn, name)
             entries.append((name, qty, head))
-        commanders = [resolve(conn, import_name(n)) for n in args.commander] or [n for n, _, head in entries if head]
+        commanders = [resolve_import_name(n) for n in args.commander] or [n for n, _, head in entries if head]
         if not commanders:
             commanders = [n for n, _, _ in entries[-args.commanders:]]
         names = {n for n, _, _ in entries}
         if len(set(commanders)) != len(commanders) or not 1 <= len(commanders) <= 2 or not set(commanders) <= names:
             raise ValueError("主将必须在牌表内且为一至两张不同的牌")
-        slot_notes = {resolve(conn, import_name(name)): value
+        slot_notes = {resolve_import_name(name): value
                       for name, value in args.raw_slot_notes.items()}
         if len(slot_notes) != len(args.raw_slot_notes):
             raise ValueError("slot-notes-json 中多个名称对应同一槽位")
         if not slot_notes.keys() <= names:
             raise ValueError("slot-notes-json 含牌表以外的牌名")
-        raw_sources = {import_name(n): source for n, source in args.sources.items()}
+        raw_sources = {resolve_import_name(n): source for n, source in args.sources.items()}
         if len(raw_sources) != len(args.sources):
             raise ValueError("source-json 中多个名称对应同一槽位")
         sources = resolve_sources(conn, raw_sources, names, args.default_source, owner)
@@ -972,7 +982,7 @@ def deck_import(conn, args):
     active_metadata = {}
     for record in args.metadata:
         key = (record.get("name") or record["en_name"]).casefold()
-        target = aliases.get(key)
+        target = aliases.get(_canonical_record_name(record).casefold(), aliases.get(key))
         if target is not None:
             fields = active_metadata.setdefault(target, {})
             _, category = metadata_classification(record)
