@@ -3,8 +3,30 @@ import ast
 import html
 import json
 import re
+import unicodedata
 
 from .config import BUCKETS
+
+
+def canonical_reversible_name(name):
+    if not isinstance(name, str):
+        return ""
+    if "/" not in name:
+        return name
+    normalized = re.sub(r"\s+", " ", unicodedata.normalize("NFC", name).strip())
+    normalized = re.sub(r"(?<!/) / (?!/)", " // ", normalized)
+    normalized = re.sub(r" *// *", " // ", normalized)
+    parts = [p.strip() for p in normalized.split(" // ")]
+    if len(parts) < 2 or not all(parts):
+        return name
+    unique = {}
+    for part in parts:
+        unique.setdefault(part.lower(), part)
+    return " // ".join(unique.values()) if len(unique) < len(parts) else name
+
+
+def is_reversible_duplicate_name(name):
+    return isinstance(name, str) and canonical_reversible_name(name) != name
 
 
 def normalize_dfc_slash(name):

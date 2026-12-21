@@ -419,3 +419,13 @@ test('写入超时先返回，队列等子进程退出，再执行下一笔；SQ
   await assert.rejects(write('lock', 2000), { code: 'VAULT_LOCKED' });
   await vault.whenWritesDrained();
 });
+
+test('牌库读取接受重复面名的两种方向，仍拒绝不同背面', async t => {
+  const { client, data, save } = setup(t);
+  const pairs = [['X', 'X / X'], ['X // X', 'X'], ['A // B', 'A // B // A'], ['A // B // A', 'A // B']];
+  for (const [query, en_name] of pairs) data['card lookup ' + query] = { card: { en_name }, binder_items: [{ qty: 4 }] };
+  data['card lookup Front // Fake'] = { card: { en_name: 'Front // Back' } };
+  save();
+  for (const [query] of pairs) assert.equal((await client.lookupCard(query)).binder_items[0].qty, 4);
+  assert.equal((await client.lookupCard('Front // Fake')).found, false);
+});

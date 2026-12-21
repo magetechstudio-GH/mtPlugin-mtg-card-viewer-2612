@@ -1,3 +1,4 @@
+import { canonicalReversibleName } from './cache_store.mjs';
 import { validDeckId } from './vault_client.mjs';
 import { cardMetadata, enrichPrinting, plain, printingAttributes, printingField, printingMetadata, tokenMatches } from './payload_utils.mjs';
 
@@ -38,9 +39,13 @@ const cardText = ['zh_name', 'mana_cost', 'primary_category', 'color_identity', 
 const cardFlags = ['is_mdfc', 'is_enchantment', 'is_saga'];
 const newCopy = item => item.source === 'new' || item.source === 'proxy_new';
 
-function cardName(value) {
+function slotName(value) {
   if (!text(value, 'en_name', 200) || value !== value.trim()) invalid('en_name');
-  const name = value.normalize('NFC').replace(/\s+/gu, ' ').replace(/(?<!\/) \/ (?!\/)/g, ' // ').replace(/ *\/\/ */g, ' // ');
+  return value.normalize('NFC');
+}
+
+function cardName(value) {
+  const name = slotName(value).replace(/\s+/gu, ' ').replace(/(?<!\/) \/ (?!\/)/g, ' // ').replace(/ *\/\/ */g, ' // ');
   return text(name, 'en_name', 200);
 }
 
@@ -53,7 +58,7 @@ function sameCard(a, b) {
 // The front alone can resolve to a full name, but cannot prove a submitted back face.
 function matchesLookup(requested, card) {
   if (!card?.en_name) return false;
-  const actual = cardName(card.en_name).toLowerCase();
+  const actual = canonicalReversibleName(cardName(card.en_name)).toLowerCase();
   return requested.toLowerCase() === actual || requested.toLowerCase() === front(actual);
 }
 
@@ -62,7 +67,7 @@ function swapCards(raw, incoming) {
   const seen = [];
   return raw.map(entry => {
     if (!plain(entry)) invalid('upsert_cards');
-    const card = { en_name: cardName(entry.en_name) };
+    const card = { en_name: canonicalReversibleName(cardName(entry.en_name)) };
     if (seen.some(prev => sameCard(prev, card.en_name)) || !incoming.some(item => sameCard(item.en_name, card.en_name))) invalid('upsert_cards');
     seen.push(card.en_name);
     for (const [field, value] of Object.entries(entry)) {
@@ -122,8 +127,9 @@ function swapEntries(raw, side) {
     if (role === 'commander') invalid('role', 'COMMANDER_EDIT_UNSUPPORTED');
     if (role !== 'main') invalid('role');
     if (!Number.isSafeInteger(qty) || qty < 1) invalid('qty');
-    const item = { en_name: cardName(row.en_name), role, qty };
     const outgoing = side === 'outgoing';
+    const en_name = outgoing ? slotName(row.en_name) : canonicalReversibleName(cardName(row.en_name));
+    const item = { en_name, role, qty };
     if (Object.hasOwn(row, 'printing_allocations')) {
       if (!outgoing || Object.hasOwn(row, 'printing')) invalid('printing_allocations', 'INVALID_PRINTING_SPEC');
       item.printing_allocations = allocations(row.printing_allocations, qty);
@@ -237,6 +243,7 @@ async function enrichSwap(payload, dictionary, cached, scryfall, localOnly) {
   };
   const cards = new Map();
   for (const item of payload.incoming) {
+    item.en_name = canonicalReversibleName(item.en_name);
     const frozen = findSupplied(item.en_name);
     const requested = frozen?.en_name.includes(' // ') ? frozen.en_name : item.en_name;
     const known = names.get(requested.toLowerCase());
@@ -254,13 +261,14 @@ async function enrichSwap(payload, dictionary, cached, scryfall, localOnly) {
     // Without an upsert, the engine can still resolve a frozen name against
     // existing vault keys or its built-in basic lands.
     if (!known && !card && (frozen || !localOnly)) invalid('en_name', 'CARD_NOT_FOUND');
+    const canonical = canonicalReversibleName(card?.en_name || name);
     if ((known || card) && known?.source !== 'vault') {
-      const metadata = cardMetadata(card?.en_name || name, known, card);
+      const metadata = cardMetadata(canonical, known, card);
       delete metadata.is_basic_land;
       if (item.category) metadata.primary_category = item.category;
       cards.set(metadata.en_name.toLowerCase(), metadata);
     }
-    await verifyPrinting(item, card?.en_name || name, scryfall, localOnly);
+    await verifyPrinting(item, canonical, scryfall, localOnly);
   }
   payload.upsert_cards = swapCards([...cards.values()], payload.incoming);
   return payload;
@@ -272,6 +280,6 @@ export async function enrichDeckPayload(payload, dictionary, cached, scryfall) {
   if (!payload.printing) return payload;
   // Resolve the search name without changing the exact slot key used by the engine.
   const name = dictionary().names.get(payload.en_name.toLowerCase())?.en_name || payload.en_name;
-  await verifyPrinting(payload, cached(name)?.card?.en_name || name, scryfall, localOnly);
+  await verifyPrinting(payload, canonicalReversibleName(cached(name)?.card?.en_name || name), scryfall, localOnly);
   return payload;
 }

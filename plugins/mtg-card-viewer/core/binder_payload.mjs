@@ -1,3 +1,4 @@
+import { canonicalReversibleName } from './cache_store.mjs';
 import { validBinderId } from './vault_client.mjs';
 import { cardMetadata, enrichPrinting, plain, printingAttributes, printingField, tokenMatches } from './payload_utils.mjs';
 
@@ -102,8 +103,10 @@ export async function enrichBatch(batch, dictionary, cached, scryfall) {
   const resolved = new Map(), lists = new Map(), cards = new Map();
   for (const op of batch.operations) {
     if (!op.en_name) continue;
-    const known = dictionary().names.get(op.en_name.toLowerCase());
-    const name = known?.en_name || op.en_name;
+    const names = dictionary().names;
+    const canonical = canonicalReversibleName(op.en_name);
+    const known = names.get(op.en_name.toLowerCase()) || names.get(canonical.toLowerCase());
+    const name = known?.en_name || canonical;
     if (!resolved.has(name)) {
       let card = cached(name)?.card;
       if (!card || !card.faces?.[0]?.type_line || !card.color_identity) {
@@ -113,7 +116,7 @@ export async function enrichBatch(batch, dictionary, cached, scryfall) {
       resolved.set(name, card);
     }
     const card = resolved.get(name);
-    op.en_name = known?.source === 'vault' ? known.en_name : card?.en_name || name;
+    op.en_name = known?.source === 'vault' ? (known.vault_en_name || known.en_name) : card?.en_name || name;
     if (known || card) cards.set(op.en_name, cardMetadata(op.en_name, known, card));
     if (!op.set_code || !op.collector_number) continue;
     if (!lists.has(name)) lists.set(name, (await scryfall.getCardPrintings(card?.en_name || name)).printings);

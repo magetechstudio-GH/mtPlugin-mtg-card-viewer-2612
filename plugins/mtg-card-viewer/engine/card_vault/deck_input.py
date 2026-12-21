@@ -14,8 +14,9 @@ from . import binders, colors, db
 from .colors import normalize_color_identity
 from .config import BASICS, GC
 from .catalog import catalog
-from .formats import infer_bucket, normalize_dfc_slash, normalize_slot_note
-from .queries import exact_cards
+from .formats import (canonical_reversible_name, infer_bucket, is_reversible_duplicate_name,
+                      normalize_dfc_slash, normalize_slot_note)
+from .queries import exact_cards, reversible_cards
 
 
 PRINTING_SUFFIX = re.compile(
@@ -103,6 +104,17 @@ def _valid_search_page(url):
     return colors.is_scryfall_url(url) and urlsplit(url).path.startswith("/cards/search")
 
 
+def _canonical_record_name(record):
+    raw = (record.get("name") or record.get("en_name") or "").strip()
+    canon = canonical_reversible_name(raw)
+    if record.get("layout") == "reversible_card" and canon == raw:
+        faces = record.get("card_faces") or []
+        names = [f["name"].strip() for f in faces if isinstance(f, dict) and f.get("name")]
+        if names:
+            return canonical_reversible_name(" // ".join(names))
+    return canon
+
+
 def _record_flavor_names(record):
     def clean(value):
         return value.strip() if isinstance(value, str) else ""
@@ -116,19 +128,22 @@ def _record_flavor_names(record):
         flavors = [clean(f.get("flavor_name")) if isinstance(f, dict) else "" for f in faces]
         if all(flavors):
             names.append(" // ".join(flavors))
-        names.append(flavors[0])
+        if record.get("layout") == "reversible_card":
+            names.extend(flavors)
+        else:
+            names.append(flavors[0])
     return list(dict.fromkeys(n for n in names if n))
 
 
 def _record_matches_raw_name(record, raw_name):
     raw_cf = raw_name.strip().casefold()
     norm_cf = normalize_dfc_slash(raw_name).casefold()
-    canon = (record.get("name") or record.get("en_name") or "").strip()
-    if canon.casefold() in (raw_cf, norm_cf):
-        return True
-    if " // " in canon and canon.partition(" // ")[0].casefold() in (raw_cf, norm_cf):
-        return True
-    return any(fn.casefold() in (raw_cf, norm_cf) or normalize_dfc_slash(fn).casefold() == norm_cf
+    keys = {raw_cf, norm_cf, canonical_reversible_name(raw_name).casefold()}
+    raw = (record.get("name") or record.get("en_name") or "").strip()
+    for name in (raw, _canonical_record_name(record)):
+        if name and keys.intersection((name.casefold(), name.partition(" // ")[0].casefold())):
+            return True
+    return any(fn.casefold() in keys or normalize_dfc_slash(fn).casefold() in keys
                for fn in _record_flavor_names(record))
 
 
@@ -150,9 +165,9 @@ def fetch_metadata(names, hints=None):
     mismatched_printings = []
 
     def _store_card(card):
-        name = card["name"]
+        name = _canonical_record_name(card)
         if name not in cards:
-            cards[name] = dict(card)
+            cards[name] = dict(card, name=name)
         else:
             existing = cards[name]
             flavors = _record_flavor_names(existing) + _record_flavor_names(card)
@@ -167,7 +182,7 @@ def fetch_metadata(names, hints=None):
             body = {"identifiers": identifiers[i:i+75]}
             yield from fetch("https://api.scryfall.com/cards/collection", json.dumps(body).encode())["data"]
 
-    normalized = {n: normalize_dfc_slash(n) for n in names}
+    normalized = {n: canonical_reversible_name(normalize_dfc_slash(n)) for n in names}
     for card in collect([{"name": n} for n in normalized.values()]):
         _store_card(card)
     fronts = [n.partition(" // ")[0] for raw, n in normalized.items() if " // " in n and not _is_matched(raw)]
@@ -303,7 +318,8 @@ def import_fetch_names(a, paths):
         names = dict.fromkeys(name for name, _, _ in a.list_entries)
         needed = []
         for name in names:
-            found = exact_cards(conn, name)
+            found = (exact_cards(conn, name) or exact_cards(conn, canonical_reversible_name(name))
+                     or reversible_cards(conn, name))
             if not found or conn.execute("SELECT primary_category='' OR color_identity='' FROM cards WHERE en_name=?",
                                          (found[0]["en_name"],)).fetchone()[0]:
                 needed.append(name)
@@ -378,13 +394,27 @@ def apply_metadata(conn, records, names, *, preserve_existing_decks=False, mappe
     translations = defaultdict(set)
     renamed = {}
     requested = set()
+    explicit_raw_names = set()
+    reversible_inputs = defaultdict(set)
+    explicit_reversible = defaultdict(list)
     for n in names:
         raw = n.strip().casefold()
         requested.add(raw)
+        explicit_raw_names.add(raw)
         norm = normalize_dfc_slash(n).casefold()
-        if norm != raw and not exact_cards(conn, n, normalize_slash=False):
+        canon = canonical_reversible_name(n).casefold()
+        exact_raw = exact_cards(conn, n, normalize_slash=False)
+        if norm != raw and not exact_raw:
             requested.add(norm)
-    canonical_names = {(r.get("name") or r["en_name"]).casefold() for r in records}
+        if is_reversible_duplicate_name(n):
+            requested.add(canon)
+            if exact_raw:
+                for row in exact_raw:
+                    if row["en_name"] not in explicit_reversible[canon]:
+                        explicit_reversible[canon].append(row["en_name"])
+            else:
+                reversible_inputs[canon].update((raw, norm))
+    canonical_names = {_canonical_record_name(r).casefold() for r in records}
 
     def blocked(fkey):
         return fkey in aliases or fkey in canonical_names or bool(exact_cards(conn, fkey, normalize_slash=False))
@@ -393,7 +423,7 @@ def apply_metadata(conn, records, names, *, preserve_existing_decks=False, mappe
     flavor_owners = defaultdict(set)
     flavor_keys = {}
     for r in records:
-        key = (r.get("name") or r["en_name"]).casefold()
+        key = _canonical_record_name(r).casefold()
         for flavor in _record_flavor_names(r):
             fkey = flavor.casefold()
             norm_f = normalize_dfc_slash(fkey)
@@ -408,7 +438,7 @@ def apply_metadata(conn, records, names, *, preserve_existing_decks=False, mappe
 
     flavor_candidates = defaultdict(list)
     for r in records:
-        name = r.get("name") or r["en_name"]
+        name = _canonical_record_name(r)
         front, separator, _ = name.partition(" // ")
         key = name.casefold()
         usable_flavors = [f for f in _record_flavor_names(r)
@@ -417,8 +447,16 @@ def apply_metadata(conn, records, names, *, preserve_existing_decks=False, mappe
         candidate_keys.update(flavor_keys[f.casefold()] for f in usable_flavors)
         if requested.isdisjoint(candidate_keys):
             continue
-        existing = [n for n, in conn.execute(
-            "SELECT en_name FROM cards WHERE casefold(en_name) IN (?,?) ORDER BY en_name", (front.casefold(), key))]
+        # A standalone front is a fallback only after both full-name lookups.
+        sql = "SELECT en_name FROM cards WHERE casefold(en_name)=? ORDER BY en_name"
+        if key not in explicit_raw_names and explicit_reversible.get(key):
+            existing = list(explicit_reversible[key])
+        else:
+            existing = [n for n, in conn.execute(sql, (key,))]
+            if not existing:
+                existing = [row["en_name"] for row in reversible_cards(conn, name)]
+            if not existing and separator:
+                existing = [n for n, in conn.execute(sql, (front.casefold(),))]
         if len(existing) > 1:
             raise ValueError(f"需要唯一牌名 {name!r}：{existing}")
         stored = existing[0] if existing else None
@@ -428,12 +466,17 @@ def apply_metadata(conn, records, names, *, preserve_existing_decks=False, mappe
         target = stored or next(iter(active_matches), None)
         zh = r.get("zh_name") or (r.get("printed_name") if r.get("lang") == "zhs" else "") or ""
         protected = preserve_existing_decks and target in active
-        if not protected and separator and stored and stored.casefold() != key:
+        if (not protected and separator and stored and not is_reversible_duplicate_name(name)
+                and canonical_reversible_name(stored).casefold() != key):
             rename_card(conn, stored, name)
             renamed[stored] = name
             active_fronts[front.casefold()].add(name)
         else:
             name = target or name
+        if name.casefold() != key:
+            aliases[key] = name
+        for spelling in reversible_inputs.get(key, ()):
+            aliases[spelling] = name
         for flavor in usable_flavors:
             fkey = flavor.casefold()
             flavor_candidates[fkey].append((flavor, name))

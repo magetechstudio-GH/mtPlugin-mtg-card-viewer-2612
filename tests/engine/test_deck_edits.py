@@ -771,6 +771,39 @@ class DeckEditTest(unittest.TestCase):
         self.swap([outgoing()], [incoming(source="in_transit", printing=FIRST)], error="TRANSIT_MULTI_ORDER")
         self.assertEqual(tree(self.root), before)
 
+    def test_swap_exact_single_slash_outgoing_with_double_slash_in_catalog(self):
+        with closing(db.connect(self.path)) as conn:
+            for name in ("X / X", "X // X"):
+                binders.upsert_card(conn, dict(en_name=name, primary_category="生物"))
+            conn.execute("UPDATE deck_cards SET en_name='X / X' WHERE deck_id='01' AND en_name='Alpha'")
+        frozen = self.swap([outgoing("X / X")], [incoming()], dry=True)["normalized_payload"]
+        self.assertEqual(frozen["outgoing"][0]["en_name"], "X / X")
+        self.apply(dict(frozen, skip_enrich=True))
+        with closing(db.connect(self.path)) as conn:
+            self.assertEqual(printings.capacity(conn, "binder", "X / X"), 1)
+            self.assertEqual(printings.capacity(conn, "binder", "X // X"), 0)
+
+    def test_reversible_swap_preview_and_frozen_commit(self):
+        with closing(db.connect(self.path)) as conn:
+            for name in ("A // B // A", "X", "X // X", "Y / Y"):
+                binders.upsert_card(conn, dict(en_name=name, primary_category="生物"))
+                binders.entries_add(conn, name, 1)
+        previous = "Alpha"
+        for raw, expected in (("Essence Flux // Essence Flux", "Essence Flux"), ("A // B", "A // B // A"),
+                              ("X // X", "X"), ("Y", "Y / Y")):
+            new = expected == "Essence Flux"
+            preview = self.swap([outgoing(previous)], [incoming(raw, source="new" if new else "binder")],
+                                upsert_cards=[dict(en_name=raw, primary_category="瞬间与法术")] if new else [], dry=True)
+            frozen = preview["normalized_payload"]
+            self.assertEqual(frozen["incoming"][0]["en_name"], expected)
+            self.assertEqual([c["en_name"] for c in frozen["upsert_cards"]], [expected] if new else [])
+            self.apply(dict(frozen, skip_enrich=True))
+            self.assertEqual(self.slot(expected)["qty"], 1)
+            previous = expected
+        with closing(db.connect(self.path)) as conn:
+            self.assertEqual(printings.capacity(conn, "binder", "X // X"), 1)
+            self.assertIsNone(conn.execute("SELECT 1 FROM cards WHERE en_name='A // B'").fetchone())
+
     def test_swap_legacy_dfc_keeps_stock_and_slot_on_original_key(self):
         legacy = "Twin / One"
         with closing(db.connect(self.path)) as conn:
