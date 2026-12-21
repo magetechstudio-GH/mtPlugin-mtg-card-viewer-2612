@@ -1141,6 +1141,28 @@ class VaultTest(unittest.TestCase):
             self.assertEqual(dict(conn.execute("SELECT en_name,color_identity FROM cards WHERE en_name LIKE 'X%'")),
                              {"X": "U", "X // X": "G", "X / X": "G"})
 
+    def test_metadata_fills_explicitly_requested_legacy_reversible_row(self):
+        from card_vault.catalog import catalog
+        from card_vault.deck_input import apply_metadata
+        legacy = "Essence Flux // Essence Flux"
+        with closing(connect(self.db)) as conn:
+            catalog(conn, legacy)
+            record = dict(name="Essence Flux", type_line="Instant", color_identity=["U"], mana_cost="{U}", zh_name="菁华异变")
+            apply_metadata(conn, [record], [legacy])
+            row = conn.execute("SELECT primary_category,color_identity,zh_name FROM cards WHERE en_name=?", (legacy,)).fetchone()
+            self.assertEqual(tuple(row), ("瞬间与法术", "U", "菁华异变"))
+            self.assertIsNone(conn.execute("SELECT 1 FROM cards WHERE en_name='Essence Flux'").fetchone())
+            # Also preserves explicit legacy target when canonical row coexists in DB.
+            catalog(conn, "Essence Flux", zh="原正名", category="瞬间与法术", color_identity="R")
+            catalog(conn, "Sol Ring // Sol Ring")
+            catalog(conn, "Sol Ring", zh="原阳光戒", category="神器", color_identity="C")
+            sol_record = dict(name="Sol Ring // Sol Ring", layout="reversible_card", type_line="Artifact",
+                              color_identity=[], mana_cost="{1}", zh_name="阳光戒")
+            apply_metadata(conn, [sol_record], ["Sol Ring // Sol Ring"])
+            sol_legacy = conn.execute("SELECT primary_category,color_identity,zh_name FROM cards WHERE en_name='Sol Ring // Sol Ring'").fetchone()
+            self.assertEqual(tuple(sol_legacy), ("神器", "C", "阳光戒"))
+            self.assertEqual(conn.execute("SELECT zh_name FROM cards WHERE en_name='Sol Ring'").fetchone()[0], "原阳光戒")
+
     def test_import_prefers_literal_single_slash_commander(self):
         from card_vault.catalog import catalog
         raw, full = "A / B", "A // B"

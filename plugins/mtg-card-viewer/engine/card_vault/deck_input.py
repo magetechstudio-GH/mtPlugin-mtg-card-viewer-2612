@@ -394,15 +394,25 @@ def apply_metadata(conn, records, names, *, preserve_existing_decks=False, mappe
     translations = defaultdict(set)
     renamed = {}
     requested = set()
+    explicit_raw_names = set()
     reversible_inputs = defaultdict(set)
+    explicit_reversible = defaultdict(list)
     for n in names:
         raw = n.strip().casefold()
         requested.add(raw)
+        explicit_raw_names.add(raw)
         norm = normalize_dfc_slash(n).casefold()
         canon = canonical_reversible_name(n).casefold()
-        if (norm != raw or canon != raw) and not exact_cards(conn, n, normalize_slash=False):
-            requested.update((norm, canon))
-            if is_reversible_duplicate_name(n):
+        exact_raw = exact_cards(conn, n, normalize_slash=False)
+        if norm != raw and not exact_raw:
+            requested.add(norm)
+        if is_reversible_duplicate_name(n):
+            requested.add(canon)
+            if exact_raw:
+                for row in exact_raw:
+                    if row["en_name"] not in explicit_reversible[canon]:
+                        explicit_reversible[canon].append(row["en_name"])
+            else:
                 reversible_inputs[canon].update((raw, norm))
     canonical_names = {_canonical_record_name(r).casefold() for r in records}
 
@@ -439,11 +449,14 @@ def apply_metadata(conn, records, names, *, preserve_existing_decks=False, mappe
             continue
         # A standalone front is a fallback only after both full-name lookups.
         sql = "SELECT en_name FROM cards WHERE casefold(en_name)=? ORDER BY en_name"
-        existing = [n for n, in conn.execute(sql, (key,))]
-        if not existing:
-            existing = [row["en_name"] for row in reversible_cards(conn, name)]
-        if not existing and separator:
-            existing = [n for n, in conn.execute(sql, (front.casefold(),))]
+        if key not in explicit_raw_names and explicit_reversible.get(key):
+            existing = list(explicit_reversible[key])
+        else:
+            existing = [n for n, in conn.execute(sql, (key,))]
+            if not existing:
+                existing = [row["en_name"] for row in reversible_cards(conn, name)]
+            if not existing and separator:
+                existing = [n for n, in conn.execute(sql, (front.casefold(),))]
         if len(existing) > 1:
             raise ValueError(f"需要唯一牌名 {name!r}：{existing}")
         stored = existing[0] if existing else None
