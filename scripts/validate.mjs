@@ -44,12 +44,12 @@ const REQUIRED_PLUGIN_FILES = [
   '.codebuddy-plugin/plugin.json', 'mcp.json', 'ai.workbuddy/assets/icon.svg',
   'LICENSE', 'README.md', 'package.json',
   'skills/mtg-card-viewer/SKILL.md', 'skills/mtg-project-vault/SKILL.md',
-  ...['api_handlers', 'binder_payload', 'deck_payload', 'payload_utils', 'tactics_guide', 'cache_store', 'card_matcher', 'scryfall_client', 'translator', 'vault_client', 'version'].map(n => `core/${n}.mjs`),
+  ...['api_handlers', 'binder_payload', 'deck_payload', 'payload_utils', 'tactics_guide', 'tag_utils', 'cache_store', 'card_matcher', 'scryfall_client', 'translator', 'vault_client', 'version'].map(n => `core/${n}.mjs`),
   'core/stopwords.json',
-  ...['app.js', 'mana_symbols.js', 'keyword_tooltips.js', 'card_detail.js', 'viewer_connection.js', 'viewer_singleton.js', 'viewer_fullscreen.js', 'index.html', 'styles.css', 'decks.html', 'decks.css', 'decks.js', 'binders.html', 'binders.css', 'binder_pockets.js', 'binder_motion.js', 'binders.js'].map(n => `core/public/${n}`),
+  ...['app.js', 'mana_symbols.js', 'keyword_tooltips.js', 'card_detail.js', 'tag_utils.js', 'viewer_connection.js', 'viewer_singleton.js', 'viewer_fullscreen.js', 'index.html', 'styles.css', 'decks.html', 'decks.css', 'decks.js', 'binders.html', 'binders.css', 'binder_pockets.js', 'binder_motion.js', 'binders.js'].map(n => `core/public/${n}`),
   ...['http_server', 'viewer_session', 'mcp_server', 'mcp_transport', 'session_mentions'].map(n => `server/${n}.mjs`),
   ...['mtg_cards.py', 'sync_spellbook_tactics.py', 'spellbook_api.py', 'tactics_lists.py'].map(n => `engine/${n}`),
-  ...['__init__', 'binders', 'catalog', 'cli', 'colors', 'config', 'db', 'deck_edits', 'deck_input', 'formats', 'invariants', 'operations', 'printings', 'migrate', 'doctor', 'projections', 'queries'].map(n => `engine/card_vault/${n}.py`),
+  ...['__init__', 'binders', 'catalog', 'cli', 'colors', 'config', 'db', 'deck_edits', 'deck_input', 'formats', 'invariants', 'operations', 'printings', 'migrate', 'doctor', 'projections', 'queries', 'tags'].map(n => `engine/card_vault/${n}.py`),
   'engine/card_vault/data/game_changers.json',
 ];
 

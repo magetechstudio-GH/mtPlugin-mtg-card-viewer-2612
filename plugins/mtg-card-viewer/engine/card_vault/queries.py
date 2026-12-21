@@ -2,7 +2,7 @@
 import json
 from collections import Counter
 from pathlib import Path
-from . import db, printings
+from . import db, printings, tags as vault_tags
 from .colors import normalize_color_identity
 from .config import VaultError
 from .db import one, rows
@@ -75,6 +75,12 @@ def lookup(conn, value):
     data["binder_entries"] = rows(conn, """SELECT e.*,b.name binder_name,b.page_rows,b.page_cols,b.pages
         FROM binder_entries e LEFT JOIN binders b USING(binder_id) WHERE e.en_name=?
         ORDER BY e.binder_id IS NOT NULL,b.sort_order,b.binder_id,e.page,e.pocket,e.slot_order,e.entry_id""", (name,))
+    entry_tags = vault_tags.get_tags_map(conn, "entry", [e["entry_id"] for e in data["binder_entries"]])
+    for entry in data["binder_entries"]:
+        entry["tags"] = entry_tags.get(entry["entry_id"], [])
+    deck_tags = vault_tags.get_tags_map(conn, "deck", [r["deck_id"] for r in data["deck_cards"]])
+    for row in data["deck_cards"]:
+        row["deck_tags"] = deck_tags.get(row["deck_id"], [])
     attach_slot_printings(conn, data["deck_cards"])
     data["unbound_transit_printings"] = printings.allocations(conn, "transit", name)
     data["owned"] = bool(data["binder_items"]) or any(r["physical_status"] == "genuine" for r in data["deck_cards"])
@@ -88,6 +94,7 @@ def deck_by_id(conn, deck_id):
     d = one(conn, "SELECT * FROM decks WHERE deck_id=?", (key,)) if key else None
     if not d:
         raise VaultError("DECK_NOT_FOUND", f"未知套牌 ID {deck_id}")
+    d["tags"] = vault_tags.get_tags(conn, "deck", d["deck_id"])
     return d
 
 
@@ -98,8 +105,10 @@ def deck_list(conn, owner_only=False):
          FROM (SELECT dc.en_name,c.zh_name FROM deck_cards dc JOIN cards c USING(en_name)
                WHERE dc.deck_id=d.deck_id AND dc.role='commander' ORDER BY dc.rowid)) AS commanders
         FROM decks d WHERE (?=0 OR is_owner_deck=1) ORDER BY d.deck_id""", (owner_only,))
+    tag_map = vault_tags.get_tags_map(conn, "deck", [d["deck_id"] for d in result])
     for d in result:
         d["commanders"] = json.loads(d["commanders"])
+        d["tags"] = tag_map.get(d["deck_id"], [])
     return result
 
 
@@ -117,6 +126,7 @@ def deck(conn, ref):
     if len(matches) > 1:
         raise VaultError("AMBIGUOUS_DECK_REF", f"套牌名称不唯一 {ref!r}：请改用 deck_id",
                          candidates=[{k: d[k] for k in ("deck_id", "title", "author")} for d in matches])
+    matches[0]["tags"] = vault_tags.get_tags(conn, "deck", matches[0]["deck_id"])
     return matches[0]
 
 
@@ -139,11 +149,13 @@ def attach_slot_binder_entries(conn, cards):
             WHERE e.en_name IN ({placeholders})
             ORDER BY e.binder_id IS NULL, b.sort_order, b.binder_id, e.page, e.pocket, e.slot_order, e.entry_id""",
             tuple(batch))
+        entry_tags = vault_tags.get_tags_map(conn, "entry", [e["entry_id"] for e in entries])
         for entry in entries:
-            by_name.setdefault(entry["en_name"], []).append(
-                {k: v for k, v in entry.items() if k != "en_name"})
+            item = {k: v for k, v in entry.items() if k != "en_name"}
+            item["tags"] = entry_tags.get(entry["entry_id"], [])
+            by_name.setdefault(entry["en_name"], []).append(item)
     for row in cards:
-        row["binder_entries"] = ([dict(entry) for entry in by_name.get(row["en_name"], ())]
+        row["binder_entries"] = ([dict(entry, tags=list(entry["tags"])) for entry in by_name.get(row["en_name"], ())]
                                  if row["physical_status"] == "unowned" else [])
     return cards
 

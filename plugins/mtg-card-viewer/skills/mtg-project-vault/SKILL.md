@@ -36,7 +36,7 @@ description: 当用户说“检查项目牌册”“创建本地牌册”“初�
 
 **卡表名称默认带链接。** 输出或列举已入库套牌时，先调用 `mtg_list_decks`，把名称本身写成 `[套牌名称](<deck_url>)`，使用该行返回的真实链接。同名套牌按 `deck_id` 和作者区分。需要聚焦某套时调用 `mtg_open_deck_viewer` 并传 `deck_id`。链接以当前服务会话为准，服务重启后端口可能变化，应重新调用 `mtg_list_decks`。
 
-使用引擎前缀执行 `deck meta <ID> --title <新名>` 或 `--author <作者>`。本人转牌友需指定 `--friend <姓名> --release-to binder|remove`，移除正版需给出业务原因。牌友转本人用 `--owner`，明确 `--default-source` 或用 `--source-json` 覆盖每张牌。改名保留 ID，并更新 Markdown 文件名。`deck copy <ID>` 默认创建独立参考牌表；复制成本人套牌同样需要显式来源。自动 ID 形如 `dk_a1b2c3d4`，预演返回的 ID 仅在本次预演有效。
+使用引擎前缀执行 `deck meta <ID> --title <新名>` 或 `--author <作者>`，并可用 `--tag <标签>`（如 `牌盒:红盒 A`、`位置:书架二层`、`用途:自用` 或自由标签；单值键 `位置`、`牌盒`、`用途` 自动按新值覆盖）、`--remove-tag <标签>`、`--clear-tag-key <键>` 或 `--tags-json <JSON 数组或文件>` 维护本人套牌标签（`deck import`、`deck copy` 及 `binder create/update` 同样支持标签参数；牌友套牌不可挂标签）。本人转牌友需指定 `--friend <姓名> --release-to binder|remove`（自动清除原套牌标签），移除正版需给出业务原因。牌友转本人用 `--owner`，明确 `--default-source` 或用 `--source-json` 覆盖每张牌。改名保留 ID，并更新 Markdown 文件名。`deck copy <ID>` 默认创建独立参考牌表且不继承标签；复制成本人套牌同样需要显式来源。自动 ID 形如 `dk_a1b2c3d4`，预演返回的 ID 仅在本次预演有效。
 
 **旧库与副本版本。** 检查 `mtg_vault_status` 返回的 `vault_schema_version` 和 `migration_required`。需要迁移时用项目引擎前缀执行 `doctor`、`schema migrate --dry-run`。核对预览后，用同一前缀和审计参数执行 `schema migrate --apply`，再回读状态。撞号库保留错误码和诊断详情。
 

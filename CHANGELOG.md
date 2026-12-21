@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.0] - 2026-12-21
+
+- Introduce the Schema v6 underlying tag system (`vault_tags` table and explicit `schema migrate` v5 -> v6 upgrade with read-only in-memory compatibility for legacy schemas) across physical binders (`entity_type='binder'`), owner decks (`entity_type='deck'`), and binder/pool entries (`entity_type='entry'`), supporting built-in single-value structured keys (`位置:`, `牌盒:`, `用途:` with in-place replacement) alongside open `key:value` and free tags (Unicode NFC + fullwidth colon `：` canonicalization, up to 20 tags per entity, and `audit` invariants `ORPHAN_TAG`, `FRIEND_DECK_TAG`, `INVALID_TAG`).
+- Isolate tag revisions cleanly across views (`compute_state_revision` covers binder and entry tags without deck-tag cross-conflicts; `deck_pool_revision` and `compute_deck_edit_revision` track deck and stock tags), preserve entry tags across `split_entry`, isolate tagged unfiled pool entries from untagged `matching_entry` merges, enforce owner-only deck tags (`FRIEND_DECK_READONLY` + automatic tag cleanup when releasing an owner deck to a friend deck), and emit conditional zero-drift Markdown projections in `vault/我的牌册.md` and `vault/套牌/*.md`.
+- Add tag display, search, and editing across `/binders` and `/decks`: binder header/directory/picker tags, quick structured fields in `#binder-modal` (`用途`, `存放位置`, `其他标签` preserving custom `用途:*`) and `#entry-modal` (`条目位置标签`, `条目标签`), entry tag badges across list/grid/pocket trays, deck pool `deck_tags` group badges, array-safe 409 conflict diffing, and a two-stage preview-then-commit `#deck-tags-modal` (`op: "update_tags"`) on editable owner decks.
+
 ## [1.8.4] - 2026-12-21
 
 - Canonicalize reversible duplicate-face card names (such as `A // A` and `A // B // A`) across search, card details, conversation mentions, binder/deck edits, and deck import so alternate-art reversible printings do not hijack canonical cards while preserving distinct-face double-faced cards and existing database keys.

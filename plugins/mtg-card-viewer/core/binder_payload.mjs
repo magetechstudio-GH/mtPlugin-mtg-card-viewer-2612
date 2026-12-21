@@ -1,6 +1,7 @@
 import { canonicalReversibleName } from './cache_store.mjs';
 import { validBinderId } from './vault_client.mjs';
 import { cardMetadata, enrichPrinting, plain, printingAttributes, printingField, tokenMatches } from './payload_utils.mjs';
+import { normalizeTags } from './tag_utils.mjs';
 
 export { scryfallUrl, tokenMatches } from './payload_utils.mjs';
 export const binderBodyLimit = 512 * 1024;
@@ -9,9 +10,9 @@ function invalid(field, code = 'INVALID_INPUT') {
   throw Object.assign(new Error('无效的牌册请求字段 ' + field), { code });
 }
 
-const binderFields = ['name', 'page_rows', 'page_cols', 'pages', 'sort_order', 'notes'];
+const binderFields = ['name', 'page_rows', 'page_cols', 'pages', 'sort_order', 'notes', 'tags'];
 const location = ['binder_id', 'page', 'pocket'];
-const cardFields = ['en_name', 'qty', 'set_code', 'collector_number', 'lang', 'finish', 'note'];
+const cardFields = ['en_name', 'qty', 'set_code', 'collector_number', 'lang', 'finish', 'note', 'tags'];
 const createEntry = ['tmp_id', 'entry_id', ...location, 'slot_order', ...cardFields];
 const fields = new Map(Object.entries({
   create_binder: ['tmp_id', 'binder_id', ...binderFields],
@@ -50,6 +51,10 @@ function fieldValue(key, value, kind) {
   if (key === 'entry_ids') {
     if (!Array.isArray(value)) invalid(key);
     return value.map(id => fieldValue('entry_id', id, kind));
+  }
+  if (key === 'tags') {
+    try { return normalizeTags(value); }
+    catch { invalid('tags'); }
   }
   if (typeof value !== 'string' || /[\x00-\x1f\x7f]|^　|　$/u.test(value)) invalid(key);
   value = value.normalize('NFC');

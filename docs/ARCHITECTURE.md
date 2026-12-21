@@ -94,7 +94,7 @@ mtgch 返回 429 时，后台立即将当前牌和本轮其余未解决牌交给
 
 工具 `mtg_list_binders` 返回目录，`mtg_open_binder_viewer` 通过 `binder_focus` 指定活动牌册。多个面板并发保存时使用项目修订号仲裁。
 
-页面读取同一 `state_revision` 的目录和全馆藏条目，在本地按操作顺序叠加草稿，供三种视图及目标格位预览共用。Schema v4 打开只读视图，迁移至 Schema v5 后可编辑命名容器与混放格位。标签页按项目在 sessionStorage 保存草稿和原值，仅在有草稿时监听离开事件。
+页面读取同一 `state_revision` 的目录和全馆藏条目，在本地按操作顺序叠加草稿，供三种视图及目标格位预览共用。旧版 Schema 打开只读视图，迁移至最新 Schema（v6）后可编辑命名容器、混放格位与结构化标签。标签页按项目在 sessionStorage 保存草稿和原值，仅在有草稿时监听离开事件。
 
 预演与写入都调用 `POST /api/binders/apply`。409 版本冲突时重读快照并核对各操作依赖的原值，冲突选择完成后再次预演。提交成功后使用服务端分配的正式 ID 刷新。活动页面监听 `binder_updated` 并每 60 秒在可见时检查目录修订号。
 
@@ -190,8 +190,8 @@ mtgch 返回 429 时，后台立即将当前牌和本轮其余未解决牌交给
 
 在用户确认的项目根目录执行 `init` 后，引擎管理以下文件：
 
-- `.mtg-vault.json`：项目配置（`schema: "mtg-vault.config.v1"`, `mode: "project"`, `engine_min_version: "4"`）。
-- `.mtg-vault/vault.sqlite3`：权威 SQLite 数据库（Schema v4，upstream）。引擎在读取、写入和回滚前核对表、列与库的来源标记。
+- `.mtg-vault.json`：项目配置（`schema: "mtg-vault.config.v1"`, `mode: "project"`, `engine_min_version: "6"`）。
+- `.mtg-vault/vault.sqlite3`：权威 SQLite 数据库（Schema v6，upstream）。引擎在读取、写入和回滚前核对表、列与库的来源标记。
 - `.mtg-vault/backups/`：本机写前快照目录（最多保留最近 50 份，建议 `.gitignore`，仅承担本机撤销 `rollback`）。
 - `vault/我的牌册.md`、`vault/套牌总览.md`、`vault/套牌/*.md`：标准 Markdown 只读投影。
 - `dk_<8hex>_*.txt`、历史 `NN_*.txt` 与 `deck_lists.py`（`DECK_REGISTRY`）：面向套牌文本交换与可选 Commander Spellbook 战术同步的机器生成牌表及登记表。
@@ -303,4 +303,12 @@ Schema v5 的本人套牌可从套牌工具栏「预演换牌」或主牌详情�
 
 换牌与单槽编辑共用两阶段确认和编辑忙态保护。换牌表单变动或关闭时递增 `swapPreviewSeq`，清空摘要和确认资格，丢弃迟到的响应。确认只重放预演返回的 `normalized_payload` 和预演前的 `expected_revision`，并设置 `dry_run: false`、`skip_enrich: true`。修订冲突时保留表单，刷新最新数据后重新预演。写入超时须先刷新核对结果。
 
-编辑或换牌弹窗打开及保存期间，页面通过 `canYield` 拒绝让出单例，通过 `keepAliveWhenHidden` 在后台保持 SSE，并拦截同窗跳转。页面与 `/binders` 使用相同的异步忙态仲裁协议，向服务端上报忙态以阻止其他标签页接管。上报生效前仍可能发生接管。`deck_updated`、`binder_updated` 引发的刷新与 `deck_focus`、`focus_deck` 引发的切换延至编辑结束。成功后回读当前套牌并重建可见导航。详情仍打开且单换单清空了原槽时展示换入牌，用户已经关闭的详情保持关闭。战术指导需另行同步。
+编辑或换牌、标签弹窗打开及保存期间，页面通过 `canYield` 拒绝让出单例，通过 `keepAliveWhenHidden` 在后台保持 SSE，并拦截同窗跳转。页面与 `/binders` 使用相同的异步忙态仲裁协议，向服务端上报忙态以阻止其他标签页接管。上报生效前仍可能发生接管。`deck_updated`、`binder_updated` 引发的刷新与 `deck_focus`、`focus_deck` 引发的切换延至编辑结束。成功后回读当前套牌并重建可见导航。详情仍打开且单换单清空了原槽时展示换入牌，用户已经关闭的详情保持关闭。战术指导需另行同步。
+
+### Schema v6 底层标签系统
+
+Schema v6 新增 `vault_tags` 表，统一承载实体牌册（`binder`）、本人套牌（`deck`）与牌册/未入册散牌条目（`entry`）的标签，每类实体最多 20 个规范化标签（全角冒号 `：` 自动归一为半角 `:`）。内置单值键 `位置`、`牌盒`、`用途` 在同一对象上按原槽位覆盖更新，其余 `键:值` 标签（如 `品相:NM`）与自由标签可多项并存。牌友套牌保持只读且不允许写入标签，本人套牌转为牌友套牌时自动清空套牌标签，`deck copy` 默认不复制原套牌标签。
+
+- **修订号隔离**：`binders.compute_state_revision` 仅纳入 `binder` 与 `entry` 标签，使套牌标签修改不会打断 `/binders` 未保存草稿；`deck_pool_revision` 与 `compute_deck_edit_revision` 覆盖套牌标签变化，驱动套牌池与套牌页增量同步。
+- **条目生命周期与条件投影**：`split_entry` 自动克隆原条目标签；`matching_entry` 按规范化标签列表严格匹配，防止带标签散牌与无标签散牌静默合并；删除条目或牌册时同步清理 `vault_tags`。`vault/我的牌册.md` 与 `vault/套牌/*.md` 仅在存在非空标签时输出标签列或标签行，无标签时与旧版投影零漂移。
+- **面板与 CLI 入口**：CLI 支持 `binder create/update` 与 `deck import/copy/meta` 的 `--tag`、`--remove-tag`、`--clear-tag-key`、`--tags-json`；`POST /api/decks/apply` 新增 `op: "update_tags"`（跳过远端卡面富化且不标记战术指导过期），配合 `/decks` 两阶段标签/牌盒编辑弹窗与 `/binders` 草稿编辑器使用。

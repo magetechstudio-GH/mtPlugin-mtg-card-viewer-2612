@@ -5,7 +5,7 @@ import secrets
 from collections import Counter
 from pathlib import Path
 
-from . import binders, printings
+from . import binders, printings, tags as vault_tags
 from .colors import normalize_color_identity
 from .config import VaultError, BUCKETS, CATEGORIES, GC, filename, safe_stem, DECK_ID_RE, DECK_PREFIX_RE
 from .db import meta, set_meta, now, one, put, rows
@@ -705,6 +705,9 @@ def deck_copy(conn, args):
     owner = int(author == "本人")
     if not owner and (args.default_source or args.source_json):
         raise ValueError("牌友副本不能指定实体来源")
+    new_tags = vault_tags.resolve_cli_tags([], args) if vault_tags.has_tag_flags(args) else []
+    if not owner and new_tags:
+        raise VaultError("FRIEND_DECK_READONLY", "牌友套牌为只读，无法编辑标签")
     sources = owner_sources(conn, args, slots) if owner else {}
     fields = {k: getattr(args, k) if getattr(args, k) is not None else src[k]
               for k in ("colors", "bracket", "group_tag", "notes_markdown")}
@@ -713,6 +716,8 @@ def deck_copy(conn, args):
         note_filename=note, repo_txt_file=filename(f"{did}_{safe_stem(title)}.txt", ".txt"),
         deck_layout_mode=src["deck_layout_mode"], num_commanders=src["num_commanders"],
         binder_section_order=next_position(conn) if owner else None, updated_at=now()))
+    if new_tags:
+        vault_tags.replace_tags(conn, "deck", did, new_tags)
     target = deck(conn, did)
     for s in slots:
         name = s["en_name"]
@@ -737,6 +742,11 @@ def deck_meta(conn, args):
     releasing = was_owner and not owner
     if (args.release_to and not releasing) or ((args.source_json or args.default_source) and not taking):
         raise ValueError("结算参数与归属变更方向不符")
+    tag_supplied = vault_tags.has_tag_flags(args)
+    existing_tags = [] if releasing else vault_tags.get_tags(conn, "deck", did)
+    new_tags = vault_tags.resolve_cli_tags(existing_tags, args) if tag_supplied else existing_tags
+    if not owner and (new_tags or (tag_supplied and not releasing)):
+        raise VaultError("FRIEND_DECK_READONLY", "牌友套牌为只读，无法编辑标签")
     fields = {k: getattr(args, k) for k in ("short_name", "binder_short_label", "group_tag", "colors",
               "bracket", "notes_markdown", "binder_intro_note") if getattr(args, k) is not None}
     if args.title is not None:
@@ -765,9 +775,13 @@ def deck_meta(conn, args):
     if taking:
         sources = owner_sources(conn, args, slots)
         fields.update(is_owner_deck=1, binder_section_order=next_position(conn))
-    if not fields:
+    if not fields and not tag_supplied:
         raise ValueError("请指定要更新的元数据")
     update(conn, "decks", dict(**fields, updated_at=now()), "deck_id=?", (did,))
+    if releasing:
+        vault_tags.delete_tags(conn, "deck", did)
+    elif tag_supplied:
+        vault_tags.replace_tags(conn, "deck", did, new_tags)
     target = deck(conn, did)
     if releasing:
         conn.execute("DELETE FROM meta WHERE key=?", ("binder_order:"+did,))
@@ -899,6 +913,9 @@ def deck_import(conn, args):
     if not file.startswith(did+"_"):
         raise ValueError("套牌文件名必须含相同编号")
     owner = args.author == "本人"
+    new_tags = vault_tags.resolve_cli_tags([], args) if vault_tags.has_tag_flags(args) else []
+    if not owner and new_tags:
+        raise VaultError("FRIEND_DECK_READONLY", "牌友套牌为只读，无法编辑标签")
     list_names = [n for n, _, _ in args.list_entries]
 
     def resolve_import(aliases):
@@ -1025,6 +1042,8 @@ def deck_import(conn, args):
         repo_txt_file=file, author=args.author, is_owner_deck=int(owner), num_commanders=args.commanders, colors=args.colors,
         bracket=args.bracket, group_tag=args.group_tag, binder_section_order=position if owner else None,
         binder_short_label=short if did.startswith("dk_") else label, notes_markdown=args.notes or "", updated_at=now()))
+    if new_tags:
+        vault_tags.replace_tags(conn, "deck", did, new_tags)
     d = deck(conn, did)
     for name, q in quantities.items():
         role = "commander" if name in commanders else "main"
@@ -1113,10 +1132,16 @@ def mutate(conn, args, command):
             fields = {k: v for k, v in vars(args).items() if v is not None and k in
                       {"page_rows", "page_cols", "pages", "sort_order", "notes", "layout_mode", "overflow"}}
             if command == "binder create":
+                if vault_tags.has_tag_flags(args):
+                    fields["tags"] = vault_tags.resolve_cli_tags([], args)
                 stats = binders.create_binder(conn, args.name, expected_revision=args.expected_revision, **fields)
             else:
                 if args.name is not None:
                     fields["name"] = args.name
+                if vault_tags.has_tag_flags(args):
+                    existing = (vault_tags.get_tags(conn, "binder", args.binder_id)
+                                if isinstance(args.binder_id, str) else [])
+                    fields["tags"] = vault_tags.resolve_cli_tags(existing, args)
                 stats = binders.update_binder(conn, args.binder_id, expected_revision=args.expected_revision, **fields)
         args.preserve_binder_date = not stats["total_qty_changed"]
         return stats

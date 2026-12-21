@@ -1894,7 +1894,7 @@ class VaultTest(unittest.TestCase):
         self.call("schema", "migrate", "--apply", "--reason", "旧库升级")
         self.call("catalog", "sync-colors", "--from-json", str(path), "--agent", "test-agent", "--reason", "旧库回填")
         with closing(connect(self.db)) as conn:
-            self.assertEqual(conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0], "5")
+            self.assertEqual(conn.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()[0], "6")
         self.assertEqual(self.lookup("Beta")["card"]["color_identity"], "G")
         self.assertEqual(self.call("audit", "--check-projections")["errors"], [])
 

@@ -74,7 +74,7 @@ def convert_local(conn):
             import_allocation(conn, ref, name, spec, qty)
     for table in reversed(LOCAL_COLUMNS):
         conn.execute(f"DROP TABLE _legacy_{table}")
-    for ddl in db.ddl_statements(db.V4_ADDITIONS_DDL + db.V5_ADDITIONS_DDL):
+    for ddl in db.ddl_statements(db.V4_ADDITIONS_DDL + db.V5_ADDITIONS_DDL + db.V6_ADDITIONS_DDL):
         if ddl.startswith(("CREATE INDEX", "CREATE UNIQUE INDEX")):
             conn.execute(ddl)
     skipped = import_collector_numbers(conn)
@@ -86,7 +86,7 @@ def convert(conn):
     version = origin(conn)["schema_version"]
     if version == "3-local":
         return convert_local(conn)
-    if version in ("4", "5"):
+    if version in ("4", "5", "6"):
         db.upgrade_in_memory(conn, strict_backfill=True)
         return []
     db.upgrade_in_memory(conn, defer_v5_backfill=True)
@@ -144,7 +144,7 @@ def backup(source, p):
     assert_not_redirected(folder, "迁移备份目录不能重定向")
     folder.mkdir(exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-    path = folder / f"pre-v5-{stamp}.sqlite3"
+    path = folder / f"pre-v6-{stamp}.sqlite3"
     tmp = path.with_suffix(".sqlite3.tmp")
     try:
         with closing(db.connect(tmp)) as dest:
@@ -209,8 +209,8 @@ def config_change(conn, p, *, read_file=proj.disk):
         return {}
     data = json.loads(old)
     new = old
-    if int(data["engine_min_version"]) < 5:
-        data["engine_min_version"] = "5"
+    if int(data["engine_min_version"]) < 6:
+        data["engine_min_version"] = "6"
         new = (json.dumps(data, ensure_ascii=False, indent=2) + "\n").encode()
     if new == old and db.load_state(conn, p).get(path) == proj.digest(old):
         return {}
@@ -372,7 +372,7 @@ def apply(p, args, current, result, pending):
         conn.execute("PRAGMA foreign_keys=ON")
         checkpoint(conn, pending, result)
     result.update(from_schema_version=result["schema_version"], schema_version=db.SCHEMA_VERSION,
-                  schema_family=db.SCHEMA_FAMILY, migration_required=False, tables=sorted(db.V5_TABLES))
+                  schema_family=db.SCHEMA_FAMILY, migration_required=False, tables=sorted(db.V6_TABLES))
     return tx, result
 
 

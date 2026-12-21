@@ -41,6 +41,14 @@ main :is(button,select,input), #draft-bar button, #slot-modal button { line-heig
 #add-card:enabled, #confirm-pick:enabled, form button[type=submit]:enabled { background:var(--dv-accent); color:var(--dv-accent-ink); font-weight:650; border-color:transparent }
 :is(#add-card,#confirm-pick,form button[type=submit]):enabled:hover { filter:brightness(1.1) }
 #scope-title { margin:0; font:650 18px/1.4 system-ui,sans-serif; max-width:30%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+#scope-tags { max-width:42% }
+.tag-bar { display:inline-flex; flex-wrap:wrap; align-items:center; gap:4px }
+.badge.tag-badge { margin:0; padding:1px 7px; border-radius:999px; border:1px solid var(--dv-line); background:var(--dv-tint); color:var(--dv-accent); font-size:11px; font-weight:600; line-height:1.45; white-space:nowrap; max-width:100%; overflow:hidden; text-overflow:ellipsis }
+.badge.tag-badge[data-tag-key="牌盒"],.badge.tag-badge[data-tag-key="用途"] { color:var(--dv-purple); border-color:color-mix(in srgb,var(--dv-purple) 42%,var(--dv-line)) }
+.entry-table .tag-bar { margin-top:3px }
+.tile-tags { gap:3px }
+.album-tags { padding:0 2px }
+.tray-tags { justify-content:center; padding:1px 6px 2px }
 #scope-count, .filter-panel small,#occupants,#printing-status { color:var(--dv-muted) }
 #scope-count { margin-right:auto }
 .view-controls { min-height:54px; padding:8px 0 }

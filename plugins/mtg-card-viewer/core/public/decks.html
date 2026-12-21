@@ -15,6 +15,7 @@
   <script src="/mana_symbols.js" defer></script>
   <script src="/keyword_tooltips.js" defer></script>
   <script src="/card_detail.js" defer></script>
+  <script src="/tag_utils.js" defer></script>
   <script src="/decks.js" defer></script>
 </head>
 <body class="deck-view">
@@ -42,6 +43,7 @@
           <select id="deck-select" aria-label="选择套牌"></select>
         </div>
         <p id="byline"></p>
+        <div class="bar deck-tag-row"><div id="deck-tags" class="bar tag-bar" hidden></div><button id="edit-deck-tags" type="button" class="ghost-btn" hidden>标签 / 牌盒</button></div>
       </div>
     </div>
     <div id="overview" hidden>
@@ -218,6 +220,36 @@
       <button id="slot-reload" type="button" hidden>刷新页面</button>
       <button id="slot-preview" type="button">预演变更</button>
       <button id="slot-confirm" type="button" class="slot-primary" disabled>确认写入</button>
+    </div>
+  </footer>
+</dialog>
+<dialog id="deck-tags-modal" aria-labelledby="deck-tags-heading">
+  <header class="modal-nav">
+    <h2 id="deck-tags-heading">编辑套牌标签与牌盒</h2>
+    <button id="deck-tags-dismiss" type="button">关闭 ×</button>
+  </header>
+  <div class="slot-body">
+    <p id="deck-tags-context"></p>
+    <fieldset id="deck-tags-fields">
+      <legend>套牌标签</legend>
+      <div class="slot-grid">
+        <label>牌盒标签<input id="deck-tag-box" maxlength="50" placeholder="如：红盒 A"></label>
+        <label>存放位置<input id="deck-tag-location" maxlength="50" placeholder="如：书架第二层"></label>
+        <label>用途<select id="deck-tag-purpose">
+          <option value="">未设置</option><option value="自用">自用</option><option value="交换">交换</option><option value="展示">展示</option>
+        </select></label>
+        <label class="slot-wide">其他标签<input id="deck-tags-extra" maxlength="300" placeholder="逗号分隔，如：主力, 高强"></label>
+      </div>
+    </fieldset>
+    <section id="deck-tags-summary" class="slot-notice" aria-live="polite" hidden></section>
+  </div>
+  <footer class="slot-actions">
+    <p id="deck-tags-feedback" role="alert"></p>
+    <div class="bar">
+      <button id="deck-tags-refresh" type="button" hidden>刷新最新数据</button>
+      <button id="deck-tags-reload" type="button" hidden>刷新页面</button>
+      <button id="deck-tags-preview" type="button">预演变更</button>
+      <button id="deck-tags-confirm" type="button" class="slot-primary" disabled>确认写入</button>
     </div>
   </footer>
 </dialog>
