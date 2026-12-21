@@ -1,0 +1,21 @@
+plugins/mtg-card-viewer/engine/card_vault/deck_input.py
+  s_f44b04cc9d41ae::t_0d4c748c076f54 397,399,403,406-415,452-459
+tests/engine/test_card_vault.py
+  s_f44b04cc9d41ae::t_1b5319105c3fff 1144-1165
+---
+{
+  "schema_version": "authorship/3.0.0",
+  "git_ai_version": "1.7.8",
+  "base_commit_sha": "b3ac9902c0fa5510dd89107a0b24c2aad87ceb9c",
+  "prompts": {},
+  "sessions": {
+    "s_f44b04cc9d41ae": {
+      "agent_id": {
+        "tool": "codex",
+        "id": "01a29681-0249-7182-85ac-0461e1db4b68",
+        "model": "gpt-6.3-astra"
+      },
+      "human_author": "MageTech Studio <366828612+magetechstudio-GH@users.noreply.github.com>"
+    }
+  }
+}
