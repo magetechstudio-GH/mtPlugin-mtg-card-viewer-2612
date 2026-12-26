@@ -6,7 +6,7 @@
 
 1. **MCP 服务与本地面板（`server/` + `core/`，Node.js 20+）**：
    - `server/mcp_server.mjs` 通过 stdio 向 WorkBuddy 暴露 10 个只读/聚焦工具（`mtg_vault_status`、`mtg_lookup_card`、`mtg_get_rulings`、`mtg_open_viewer`、`mtg_vault_search`、`mtg_record_mentions`、`mtg_list_decks`、`mtg_open_deck_viewer`、`mtg_list_binders`、`mtg_open_binder_viewer`），启动时从 `.codebuddy-plugin/plugin.json` 动态读取版本号。
-   - `server/http_server.mjs` 仅在 `127.0.0.1` 监听本地端口，提供查牌面板静态资源、REST API 及 `GET /api/events` SSE 推送。对话中的链接按页面类型复用面板并原地聚焦。HTTP 与 MCP 的单卡详情和裁定入口共用 `createApi` 提供的 `cardDetail` 和 `rulings` 业务函数。
+   - `server/http_server.mjs` 仅在 `127.0.0.1` 监听本地端口，提供查牌面板静态资源、REST API 及 `GET /api/events` SSE 推送。对话中的单卡链接为逐牌直达链接，携带 `?card=<en_name>&project=<project_id>`，`panel_url`/`viewer_url` 保留为项目面板基础入口；同一本地服务实例内按页面类型至多登记一条参与仲裁的活跃顶层 SSE 连接（新页接管、旧页休眠），宿主复用窗口，或命中同源就绪命名窗口且对方接受聚焦指令时才原地聚焦。HTTP 与 MCP 的单卡详情和裁定入口共用 `createApi` 提供的 `cardDetail` 和 `rulings` 业务函数。
    - `core/scryfall_client.mjs` 与 `core/cache_store.mjs` 负责 Scryfall 卡面/官方裁定拉取与本地持久化缓存；`core/translator.mjs` 仅负责可选的官方裁定 AI 简体中文翻译（卡面中文依序查询 Scryfall 简中、mtgch.com 与 Scryfall 繁中）。
 2. **WorkBuddy 技能层（`skills/`）**：
    - `skills/mtg-card-viewer/SKILL.md`：规范工作区确认、默认正文牌名加链、单标签页原地聚焦与查牌体验。
@@ -175,6 +175,7 @@ mtgch 返回 429 时，后台立即将当前牌和本轮其余未解决牌交给
 | D2 建册恢复修订 | 建册检查递归识别投影目录中的文件，恢复保留所有目录。 |
 | 引擎读库链路复审 | 共享锁内直读并使用单一读事务。缺锁时复制读取。提交后保留成功回执，迁移恢复时整组移开主库和日志。 |
 | 引擎写入路径 | 排他锁内校验主库并拍下写前快照。旧日志仍在时先校验私有副本。迁移复用投影回滚函数。 |
+| v1.9.1 单卡直达链接 | 对话单卡链接 `card_links[].url` 改为逐牌直达 `/?card=<en_name>&project=<project_id>`，与 `direct_url` 一致；`panel_url`/`viewer_url` 保留为项目面板基础入口。 |
 
 本人套牌取得在途牌时，按订单 ID 顺序认领同牌名、未绑定的有效订单。部分认领保留原单余量，已绑定同套牌的订单合并数量，只有缺口增加全库在途总量。
 

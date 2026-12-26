@@ -8,6 +8,7 @@
   const validKind = kind => typeof kind === 'string' && Object.hasOwn(paths, kind);
   const validDeck = id => typeof id === 'string' && /^[A-Za-z0-9_]{1,32}$/.test(id);
   const validBinder = id => ['pool', 'decks', 'all'].includes(id) || (typeof id === 'string' && /^bd_[0-9a-f]{2,29}$/.test(id));
+  // Keep in sync with sanitizeCardParam() in app.js.
   function cardName(raw) {
     if (typeof raw !== 'string' || /[\r\n\t\0]/.test(raw)) return '';
     const name = raw.trim();

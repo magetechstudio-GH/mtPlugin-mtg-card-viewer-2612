@@ -473,6 +473,13 @@ document.addEventListener('visibilitychange', () => {
   else if (!suspended && !singleton?.isDormant() && !connection.streamConnected) void poll();
 });
 if (host.hidePaste) $('paste').hidden = true;
-if (params('card')) selectCard(params('card'));
+// Keep in sync with cardName() in viewer_singleton.js (app.js may run without viewer_singleton.js).
+function sanitizeCardParam(raw) {
+  if (typeof raw !== 'string' || /[\r\n\t\0]/.test(raw)) return '';
+  const name = raw.trim();
+  return name.length <= 200 ? name : '';
+}
+const initialCard = sanitizeCardParam(params('card'));
+if (initialCard) selectCard(initialCard);
 poll();
 void subscribe();

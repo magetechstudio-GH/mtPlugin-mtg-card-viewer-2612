@@ -5,6 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.9.1] - 2026-12-26
+
+- Change conversation card links so every `card_links[].url` is a per-card direct link `/?card=<en_name>&project=<project_id>` (identical to the retained `direct_url`), while `panel_url` / `viewer_url` remain the project panel entry; misspelled or unknown card names behave exactly as the existing `direct_url`.
+- Update both skill documents to link each card name to its own `card_links[].url`, validate the initial `card` URL parameter in the card page with the same rules as the singleton `cardName()` check, and add regression tests.
+
 ## [1.9.0] - 2026-12-21
 
 - Introduce the Schema v6 underlying tag system (`vault_tags` table and explicit `schema migrate` v5 -> v6 upgrade with read-only in-memory compatibility for legacy schemas) across physical binders (`entity_type='binder'`), owner decks (`entity_type='deck'`), and binder/pool entries (`entity_type='entry'`), supporting built-in single-value structured keys (`位置:`, `牌盒:`, `用途:` with in-place replacement) alongside open `key:value` and free tags (Unicode NFC + fullwidth colon `：` canonicalization, up to 20 tags per entity, and `audit` invariants `ORPHAN_TAG`, `FRIEND_DECK_TAG`, `INVALID_TAG`).
