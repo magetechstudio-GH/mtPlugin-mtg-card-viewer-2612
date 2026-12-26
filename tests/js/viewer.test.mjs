@@ -1117,6 +1117,60 @@ test('单牌直达链接忽略首屏已有焦点，后续新焦点照常切换',
   assert.equal(ui.byId('conversation').open, false);
 });
 
+test('单牌直达链接在 SSE 快照先于轮询到达时保持目标牌，后续新焦点照常切换', async () => {
+  let stream;
+  const pendingPoll = deferred();
+  let releasePoll = false;
+  const ui = await viewer(null, {}, { skipSelect: true, getCard: namedCard, search: '?card=CardB',
+    getMentions: () => (releasePoll ? { cards: [], focus: { card: 'CardA', seq: 1 }, conversationId: 'a', etag: '1' } : pendingPoll.promise),
+    events: () => ({ ok: true, body: new ReadableStream({ start(c) { stream = c; } }) }),
+  });
+  await nextRender();
+  assert.equal(ui.subtitle(), 'CardB');
+  const send = async chunk => { stream.enqueue(new TextEncoder().encode(chunk)); await nextRender(); await nextRender(); };
+  await send('event: snapshot\ndata: {"focus":{"card":"CardA","seq":1},"mentions_version":1}\n\n');
+  assert.equal(ui.subtitle(), 'CardB');
+  await send('event: focus\ndata: {"card":"CardA","seq":1}\n\n');
+  assert.equal(ui.subtitle(), 'CardB');
+  assert.deepEqual(cardRequests(ui), ['CardB']);
+  releasePoll = true;
+  pendingPoll.resolve({ cards: [], focus: { card: 'CardA', seq: 1 }, conversationId: 'a', etag: '1' });
+  await nextRender();
+  await nextRender();
+  assert.equal(ui.subtitle(), 'CardB');
+  assert.deepEqual(cardRequests(ui), ['CardB']);
+  await send('event: focus\ndata: {"card":"CardC","seq":2}\n\n');
+  assert.equal(ui.subtitle(), 'CardC');
+  assert.deepEqual(cardRequests(ui), ['CardB', 'CardC']);
+  ui.dispatch('pagehide');
+});
+
+test('无效 card 参数与单页接管 cardName() 规则一致地被忽略，不发起 /api/card 并回退到会话焦点', async () => {
+  const extract = (source, name) => source.match(new RegExp('function ' + name + '\\(raw\\) \\{[\\s\\S]*?\\n\\s*\\}'))[0];
+  const sanitize = runInNewContext('(' + extract(app, 'sanitizeCardParam') + ')');
+  const cardName = runInNewContext('(' + extract(asset('viewer_singleton.js'), 'cardName') + ')');
+  const long = 'A'.repeat(201);
+  for (const raw of [' ', 'Sol\nRing', 'Sol\rRing', 'Sol\tRing', 'Sol\0Ring', long, 'A'.repeat(200), '  Opt  ', 'Sol Ring', '', null, undefined, 42]) {
+    assert.equal(sanitize(raw), cardName(raw), JSON.stringify(raw));
+  }
+  for (const search of ['?card=%20', '?card=Sol%0ARing', '?card=Sol%09Ring', '?card=' + long, '?project=project-a&card=%20%20']) {
+    const ui = await viewer(null, {}, { skipSelect: true, getCard: namedCard, search,
+      getMentions: () => ({ cards: [], focus: { card: 'Brainstorm', seq: 1 }, conversationId: 'a', etag: '1' }),
+    });
+    await nextRender();
+    await nextRender();
+    assert.deepEqual(cardRequests(ui), ['Brainstorm'], search);
+    assert.equal(ui.subtitle(), 'Brainstorm', search);
+    assert.equal(ui.byId('status').textContent, '', search);
+  }
+  const ui = await viewer(null, {}, { skipSelect: true, getCard: namedCard, search: '?card=%20%20Opt%20',
+    getMentions: () => ({ cards: [], focus: { card: 'Brainstorm', seq: 1 }, conversationId: 'a', etag: '1' }),
+  });
+  await nextRender();
+  assert.deepEqual(cardRequests(ui), ['Opt']);
+  assert.equal(ui.subtitle(), 'Opt');
+});
+
 test('事件流不可用时每 1.5 秒轮询并重连，离开页面取消连接和计时器', async () => {
   const pending = new Map();
   const ui = await viewer(null, {}, { skipSelect: true, timers: {

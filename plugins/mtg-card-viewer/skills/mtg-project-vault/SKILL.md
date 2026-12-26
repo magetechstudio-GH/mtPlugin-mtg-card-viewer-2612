@@ -11,7 +11,7 @@ description: 当用户说“检查项目牌册”“创建本地牌册”“初�
 
 **2. 工作区内牌名默认带查牌链接。** 查库存、套牌录入汇报、卡本重叠清单、换牌结果和预组候选都适用。回复前必须调用 `mtg_open_viewer`，将本轮正文提及的全部单卡英文名放入 `cards`，主讨论牌放入 `card`。即使本轮已逐张查过，也要在最终回复前登记完整清单，使「本对话提及」覆盖每一张牌，并让已开的面板原地切到主讨论牌。
 
-正文中每一张单卡的牌名本身都要链接到工具返回的固定 `panel_url`（或 `viewer_url`）。双名写作 `[中文名 (English Name)](<panel_url>)`，单名写作 `[English Name](<panel_url>)` 或 `[中文名](<panel_url>)`。用实际返回的 `http://127.0.0.1:<port>/?project=<project_id>` 替换占位符，所有牌名复用同一个右侧预览标签页。文末单放入口不能替代正文逐牌加链。仅平原、海岛、沼泽、山脉、树林这五种基本地可省略链接，代码块与纯英文牌表块保留原样。同一段内紧邻重复的同一张牌可只在首次出现时加链。
+正文中每一张单卡的牌名本身都要链接到工具返回 `card_links` 中该牌对应的 `url`（按 `en_name` 或 `zh_name` 匹配），格式为 `http://127.0.0.1:<port>/?card=<URL编码英文牌名>&project=<project_id>`。双名写作 `[中文名 (English Name)](<card_url>)`，单名写作 `[English Name](<card_url>)` 或 `[中文名](<card_url>)`。逐字复制工具返回的 `card_links[].url` 替换占位符，禁止手工拼接或自行 URL 编码。若正文提到的某张牌不在本次 `card_links` 中，先调用 `mtg_record_mentions` 补登记并取得该牌 `url`，不得退回使用不带 `?card=` 的 `panel_url`。点击任意牌名即展示对应单卡；宿主若新开顶层页，由单页接管机制让新页接管并使旧单卡页休眠，同一项目保持一个活跃单卡页；`panel_url` / `viewer_url` 仅作面板总入口，不替代逐牌链接。文末单放入口不能替代正文逐牌加链。仅平原、海岛、沼泽、山脉、树林这五种基本地可省略链接，代码块与纯英文牌表块保留原样。同一段内紧邻重复的同一张牌可只在首次出现时加链。
 
 使用 `mtg-card-viewer` 连接器。若宿主提示需要授权，停止重试并提示用户检查连接器状态。核对 `python_available`。所有写操作都从状态工具取本项目最新的 `write_command_shell_prefix`，在 POSIX shell 原样作为命令前缀，再追加下面的子命令与 `--agent WorkBuddy --reason "实际业务依据" --json`。Windows 程序化调用请传递 `write_command_prefix` 的可执行文件与分段参数。前缀为空时先解决 Python 或项目绑定。用户数据只在项目内，SQLite 由引擎管理，查看标准 Markdown 请打开 `vault/我的牌册.md`、`vault/套牌总览.md` 和 `vault/套牌/`。
 

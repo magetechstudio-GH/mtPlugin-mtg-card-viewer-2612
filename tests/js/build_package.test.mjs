@@ -31,7 +31,7 @@ test('仓库与门禁脚本自身通过全量脱敏校验，零依赖且无硬�
   assert.equal(Object.keys(pkg.dependencies || {}).length, 0);
   assert.equal(pkg.scripts?.test, undefined);
   const res = validateRepository(root);
-  assert.equal(res.version, '1.9.0');
+  assert.equal(res.version, '1.9.1');
   assert.equal(res.marketplace, marketName);
 });
 
@@ -42,7 +42,7 @@ test('构建确定性市场 zip、校验 Unix 权限、独立目录启动 MCP �
   const manifest = JSON.parse(readFileSync(join(distPlugin, '.codebuddy-plugin/plugin.json'), 'utf8'));
   assert.equal(manifest.$schema, 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json');
   assert.equal(manifest.name, basename(distPlugin));
-  assert.equal(manifest.version, '1.9.0');
+  assert.equal(manifest.version, '1.9.1');
   assert.equal(manifest.license, 'MIT');
   assert.equal(manifest.author?.name, 'MageTech Studio');
 
@@ -100,7 +100,14 @@ test('构建确定性市场 zip、校验 Unix 权限、独立目录启动 MCP �
     assert.match(body, /用户明确确认后.*`init`/);
     assert.match(body, /牌名默认带查牌链接/);
     assert.match(body, /回复前必须调用 `mtg_open_viewer`.*全部单卡英文名.*`cards`.*`card`/);
-    assert.ok(body.includes('[中文名 (English Name)](<panel_url>)'));
+    assert.ok(body.includes('[中文名 (English Name)](<card_url>)'));
+    assert.ok(!body.includes('](<panel_url>)'), skill);
+    assert.match(body, /`card_links` 中该牌对应的 `url`（按 `en_name` 或 `zh_name` 匹配）/, skill);
+    assert.ok(body.includes('禁止手工拼接或自行 URL 编码'), skill);
+    assert.match(body, /逐字复制工具返回的 `card_links\[\]\.url`/, skill);
+    assert.match(body, /先调用 `mtg_record_mentions` 补登记.*不得退回.*`panel_url`/, skill);
+    assert.ok(!body.includes('direct_url'), skill);
+    assert.ok(!body.includes('或重新调用 `mtg_open_viewer`'), skill);
     for (const trigger of triggers) {
       assert.ok(description.includes(trigger), trigger);
       if (trigger.startsWith('/')) assert.ok(body.includes(trigger), trigger);

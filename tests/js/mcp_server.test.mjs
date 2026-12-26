@@ -123,20 +123,54 @@ test('真实 stdio 初始化、链接、建册与库存变化，原面板及项�
   const panel = before.base_url + '/?project=' + project;
   assert.equal(open.viewer_url, panel);
   assert.equal(open.panel_url, panel);
-  assert.deepEqual(open.card_links, [{ en_name: 'Sol Ring', zh_name: '阳光戒', url: panel,
-    direct_url: before.base_url + '/?card=Sol+Ring&project=' + project }]);
+  const solRingUrl = before.base_url + '/?card=Sol+Ring&project=' + project;
+  const cardUrl = name => before.base_url + '/?' + new URLSearchParams({ card: name, project });
+  const assertDirectLinks = links => {
+    assert.ok(links.length > 0);
+    for (const link of links) {
+      assert.equal(link.url, cardUrl(link.en_name), link.en_name);
+      assert.equal(link.direct_url, link.url, link.en_name);
+      assert.notEqual(link.url, panel);
+    }
+  };
+  assert.deepEqual(open.card_links, [{ en_name: 'Sol Ring', zh_name: '阳光戒', url: solRingUrl, direct_url: solRingUrl }]);
   assert.deepEqual((await api('conversation-cards')).focus, { card: 'Sol Ring', seq: 1 });
   assert.equal((await api('conversation-cards')).cards[0].mentions,1);
-  assert.equal((await client.call('mtg_record_mentions',{cards:['Sol Ring']})).card_links[0].url,open.viewer_url);
+  const recorded = await client.call('mtg_record_mentions',{cards:['Sol Ring']});
+  assert.equal(recorded.card_links[0].url, solRingUrl);
+  assert.equal(recorded.card_links[0].direct_url, solRingUrl);
+  assert.equal(recorded.panel_url, panel);
+  assert.equal(recorded.viewer_url, panel);
   const batch = await client.call('mtg_open_viewer', { cards: ['Counterspell', 'Brainstorm'] });
-  assert.ok(batch.card_links.every(link => link.url === panel));
+  assertDirectLinks(batch.card_links);
+  assert.deepEqual(batch.card_links.map(link => link.url), [
+    before.base_url + '/?card=Counterspell&project=' + project,
+    before.base_url + '/?card=Brainstorm&project=' + project,
+  ]);
+  assert.equal(new Set(batch.card_links.map(link => link.url)).size, 2);
+  assert.equal(batch.panel_url, panel);
+  assert.equal(batch.viewer_url, panel);
+  assert.deepEqual((await api('conversation-cards')).focus, { card: 'Counterspell', seq: 2 });
+  const tricky = await client.call('mtg_record_mentions', { cards: ['Jace, Vryn\'s Prodigy // Jace, Telepath Unbound', "Urza's Saga"] });
+  assertDirectLinks(tricky.card_links);
+  const trickyByName = Object.fromEntries(tricky.card_links.map(link => [link.en_name, link.url]));
+  assert.equal(trickyByName["Jace, Vryn's Prodigy // Jace, Telepath Unbound"],
+    before.base_url + '/?card=Jace%2C+Vryn%27s+Prodigy+%2F%2F+Jace%2C+Telepath+Unbound&project=' + project);
+  assert.equal(trickyByName["Urza's Saga"], before.base_url + '/?card=Urza%27s+Saga&project=' + project);
   assert.deepEqual((await api('conversation-cards')).focus, { card: 'Counterspell', seq: 2 });
   const lookup = await client.call('mtg_lookup_card',{card:'Sol Ring'});
   assert.equal(lookup.panel_url, panel);
   assert.equal(lookup.viewer_url, panel);
+  assertDirectLinks(lookup.card_links);
+  assert.equal(lookup.card_links[0].url, solRingUrl);
   assert.deepEqual((await api('conversation-cards')).focus, { card: 'Sol Ring', seq: 3 });
   assert.equal(lookup.vault.vault_initialized,false);assert.equal(lookup.rulings_count,1);
-  assert.equal((await client.call('mtg_get_rulings',{card:'Sol Ring'})).rulings[0].comment_zh,'原文无中文，AI 翻译\n中文裁定');
+  const rulings = await client.call('mtg_get_rulings',{card:'Sol Ring'});
+  assert.equal(rulings.rulings[0].comment_zh,'原文无中文，AI 翻译\n中文裁定');
+  assert.equal(rulings.panel_url, panel);
+  assert.equal(rulings.viewer_url, panel);
+  assertDirectLinks(rulings.card_links);
+  assert.equal(rulings.card_links[0].url, solRingUrl);
   assert.equal((await api('conversation-cards')).cards[0].mentions,4);
   assert.deepEqual((await api('conversation-cards')).focus, { card: 'Sol Ring', seq: 4 });
   const pasted = await fetch(before.base_url+'/api/mentions/extract?project='+project,{

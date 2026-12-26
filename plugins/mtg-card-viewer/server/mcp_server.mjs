@@ -28,10 +28,10 @@ const tools = [
   tool('mtg_open_deck_viewer', '打开卡表面板并聚焦指定套牌', {
     deck_id: string('要聚焦的套牌 ID'), deck_ids: { type: 'array', items: string('套牌 ID') },
   }),
-  tool('mtg_open_viewer', '打开面板，登记本轮回复提及的全部单卡并在原面板聚焦主牌，返回固定面板链接', { card, cards }),
-  tool('mtg_lookup_card', '读取单卡规则、裁定概览和项目库存，登记提及', { card }, ['card']),
-  tool('mtg_get_rulings', '读取官方裁定及可用的简体中文翻译，登记提及', { card }, ['card']),
-  tool('mtg_record_mentions', '登记本轮牌名并返回项目链接', { cards }, ['cards']),
+  tool('mtg_open_viewer', '登记本轮回复提及的全部单卡并设置会话主牌焦点，返回面板与逐牌直达链接', { card, cards }),
+  tool('mtg_lookup_card', '读取单卡规则、裁定概览和项目库存，登记提及并返回该牌直达链接', { card }, ['card']),
+  tool('mtg_get_rulings', '读取官方裁定及可用的简体中文翻译，登记提及并返回该牌直达链接', { card }, ['card']),
+  tool('mtg_record_mentions', '登记本轮牌名并返回逐牌直达链接与项目面板链接', { cards }, ['cards']),
   tool('mtg_vault_search', '搜索卡本、套牌、代牌、在途与含出处的预组可能清单', {
     query: { type: 'string', description: '牌名片段，留空返回全部' },
     color: string('指定颜色'), within_colors: string('限定标识色范围'),
@@ -397,9 +397,10 @@ async function call(name, args, ctx) {
   const base = { binders_url: binderLink(), decks_url: deckLink(), base_url: http.baseUrl, project_id: projectId, panel_url: panelUrl, viewer_url: panelUrl };
   await session.ensureRefreshed();
   ctx.signal.throwIfAborted();
-  const record = (names, focusCard) => api.record(names, name, { focusCard }).map(row => ({
-    en_name: row.en_name, zh_name: row.zh_name || '', url: panelUrl, direct_url: link(row.en_name),
-  }));
+  const record = (names, focusCard) => api.record(names, name, { focusCard }).map(row => {
+    const cardUrl = link(row.en_name);
+    return { en_name: row.en_name, zh_name: row.zh_name || '', url: cardUrl, direct_url: cardUrl };
+  });
   const status = api.vaultStatus();
   switch (name) {
     case 'mtg_vault_status': {

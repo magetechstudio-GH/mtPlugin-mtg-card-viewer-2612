@@ -25,7 +25,7 @@ class TagUnitTest(unittest.TestCase):
     def test_constants_and_version_bump(self):
         self.assertEqual(tags.SINGLE_VALUE_KEYS, ("位置", "牌盒", "用途"))
         self.assertEqual(tags.PURPOSE_PRESETS, ("自用", "交换", "展示"))
-        self.assertEqual(PLUGIN_VERSION_FALLBACK, "1.9.0")
+        self.assertEqual(PLUGIN_VERSION_FALLBACK, "1.9.1")
         self.assertEqual(ENGINE_VERSION, 6)
         self.assertEqual(DEFAULT_CONFIG["engine_min_version"], "6")
         self.assertEqual(db.SCHEMA_VERSION, "6")
